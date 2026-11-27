@@ -25,8 +25,8 @@ tensor4all), in plain language.
 
 You can also open the project's other rooms to watch what an agent is doing.
 Writing there wakes nobody: instructions go through the chief room only.
-Several chosen people per project (the **operators**) can give instructions;
-everyone else has no access.
+Several chosen people per project (the **operators**) can give instructions,
+with the Matrix account they already have; everyone else has no access.
 
 ## A morning with the swarm
 
@@ -80,6 +80,7 @@ order a chief around: each project's operators stay in charge of their project.
 | `#<p>-host-<machine>`, one per machine | workers do jobs, one thread each | read |
 | `#swarm-owner` | the owner talks to the owner chief | the owner |
 | `#swarm-chiefs` | chiefs report, the owner chief relays | read |
+| `#swarm-hosts` | brokers; the owner chief or owner pauses machines | the owner |
 
 `<p>` is the project's prefix: `t4a`, `koushi`, `sir`. Each project's rooms are
 one Matrix space. Jobs are threads, so the number of rooms does not grow with
@@ -96,11 +97,11 @@ ordinary programs that always behave the same way.
 | host broker: starts and stops containers, reserves machines | no, a daemon | one per machine |
 | host scheduler: starts patrols at set times | no, systemd timers / launchd | one per machine |
 | Koushi: holds the Matrix accounts, wakes agents | no, a daemon | one per machine |
-| management machine: image registry, package caches, memory repositories, Matrix server | no, services | one, on the LAN |
+| management machine: image registry, package caches, memory repositories | no, services | one, on the LAN |
 
-A superagent asks its own machine's broker for a job; the brokers talk to each
-other over our private network, so the job can run on any machine that fits
-(for example, a quiet one for a benchmark). Images and packages come from the
+A superagent asks for a job by mentioning a machine's broker in that
+machine's room, so the job can run on any machine that fits (for example, a
+quiet one for a benchmark), even one outside our LAN. No VPN is needed. Images and packages come from the
 management machine over the LAN, so a job never waits for a download from the
 internet. Details: [Host brokers](docs/design.md#host-brokers),
 [The management machine](docs/design.md#the-management-machine).
@@ -140,8 +141,10 @@ Details: [Memory](docs/design.md#memory).
   agent's role allows.
 - LLM access uses API keys held by the host, one per project and role, each
   with a spending limit. No agent uses anyone's personal subscription.
-- The Matrix server is ours and is reachable only on our private network
-  (Tailscale). Nobody outside can message an agent.
+- The agents live on our own Matrix homeserver with end-to-end encryption.
+  Their rooms do not federate, invites from outside are refused, and an agent
+  wakes only for people on its list. A machine acts only on requests from
+  devices the owner has verified.
 - Decisions that need a human (public APIs, releases) are still made by a
   maintainer on GitHub.
 
@@ -153,9 +156,10 @@ Details: [Memory](docs/design.md#memory).
 - agents and profiles: residents and jobs, worker slots, host brokers
 - placement: machine labels, exclusive leases for benchmarks
 - memory: what the chief and superagents keep, and where
-- Matrix: rooms, who may wake whom, the homeserver without end-to-end
+- Matrix: rooms, who may wake whom, the homeserver with end-to-end
   encryption, operators, thread-and-tag rules, one device per account
-- networks (control on the tailnet, data on the LAN) and the management machine
+- networks (control over Matrix, data on the LAN, no VPN) and the management
+  machine
 - security: threat model, containers, proxies, LLM credentials, merge broker
 - the agent image, build order and cutover per project, requests to Koushi,
   open decisions

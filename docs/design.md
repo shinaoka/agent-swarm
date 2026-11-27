@@ -58,7 +58,7 @@ So it has two layers.
 
 | Layer | Owned by | Holds |
 | --- | --- | --- |
-| **Infrastructure** | the owner of the swarm | the machines, host brokers, proxies, Koushi on each machine, the Matrix homeserver, the management machine (registry, caches, state repositories), the owner chief |
+| **Infrastructure** | the owner of the swarm | the machines, host brokers, proxies, Koushi on each machine, the management machine (registry, caches, state repositories), the owner chief, and the agent accounts on the owner's Matrix homeserver |
 | **Project** | the project's owner and operators | one chief, its superagents, its profiles and judgment pack, its rooms (one Matrix space), its state repository, its GitHub App installation, its LLM keys and budget, its share of the machines, its operator list |
 
 Nothing in one project can read or write another project's repositories, rooms,
@@ -75,7 +75,7 @@ of the infrastructure, with deliberately little power:
 | --- | --- |
 | read every chief's `handoff.md` and open questions, and answer "what is going on everywhere" | read a project's repositories beyond what a chief wrote, or its rooms other than `#swarm-chiefs` |
 | relay between chiefs in `#swarm-chiefs` ("sparse-ir-rs 1.3 is out; tensor4all can bump") | instruct a chief: a chief treats its messages as requests, like an issue from another project, and its own operators decide |
-| pause or stop jobs of one project or all, through the brokers (the safe direction) | start jobs, write to GitHub, change any project's priority or pack |
+| pause or stop jobs of one project or all, by telling the brokers in `#swarm-hosts` (the safe direction) | start jobs, write to GitHub, change any project's priority or pack |
 
 Its memory is the owner's instructions to it and the relays it still owes,
 kept like a chief's. Real cross-project work is still an issue in the other
@@ -90,15 +90,15 @@ project's repository, so it is recorded where that project looks.
 | hosts used | 3 | 3 | 3 |
 
 With one owner chief, three chiefs, seven superagents and three hosts (each
-with two slots and a broker account), the swarm has 20 Matrix accounts and 24
+with two slots and a broker account), the swarm has 20 Matrix accounts and 25
 rooms (see "Rooms").
 
 ### Letting other people in
 
-A person joins one project: an account on the swarm homeserver, access to the
-homeserver on the tailnet (for example through Tailscale node sharing), and an
-entry in that project's operator list. They see that project's Matrix space
-and nothing else. A project whose community does not want to depend on one
+A person joins one project with the Matrix account they already have, on any
+server: they are added to that project's operator list and invited to its
+rooms, which then federate (see "The homeserver"). They see that project's
+Matrix space and nothing else. A project whose community does not want to depend on one
 person's machines can later run its own copy of the infrastructure: everything
 in this design is per machine or per project, so it splits cleanly.
 
@@ -215,7 +215,7 @@ on a machine is an ordinary program with fixed behaviour:
 
 | On every machine | Kind | Runs as | Does |
 | --- | --- | --- | --- |
-| host broker | program (daemon), no LLM | systemd service (launchd on macOS), outside any container | starts and stops containers, holds slots and leases, forwards requests to other machines, posts lease notices |
+| host broker | program (daemon), no LLM | systemd service (launchd on macOS), outside any container | starts and stops containers, holds slots and leases, answers requests in Matrix, posts the host state and lease notices |
 | host scheduler | OS feature, not a separate program | systemd timers (launchd on macOS) | at set times runs `swarm-broker launch --profile triage ...`; nothing else |
 | Koushi Core | program (daemon) | the headless `koushi` daemon (the desktop app on macOS) | holds the Matrix sessions of the accounts on this machine, wakes agents |
 | proxies, merge broker | programs (daemons) | systemd services | add credentials to allowed requests, check merge rules |
@@ -225,56 +225,66 @@ So "the broker decides" always means fixed code decides, never a model.
 
 #### How they talk
 
+There is no network path between brokers and no VPN. Everything that crosses
+machines goes through Matrix, where the homeserver already authenticates every
+sender and, with end-to-end encryption, every sender's device.
+
 | From → to | Channel | How the caller is identified |
 | --- | --- | --- |
-| agent → its machine's broker | a Unix socket the broker creates for that container and mounts into it; JSON requests | by the socket itself: the broker made it for one container and one profile |
-| broker → broker on another machine | HTTPS over the tailnet | the peer machine's Tailscale identity, checked against the host list |
-| host scheduler → broker | the broker's command line on the same machine | local root/user permission |
+| superagent → a broker on any machine | a message in the project's host room for that machine, mentioning `@<machine>-broker`, in a fixed request grammar | the Matrix sender, from a device the owner has verified |
+| broker → everyone | replies in the job's thread, and a state event `org.swarm.host` in each of its host rooms | its bot account (`@<machine>-broker`) through the local Koushi |
+| owner chief or owner → all brokers | `pause` / `resume` / `stop` in `#swarm-hosts` | the Matrix sender |
+| host scheduler → broker | the broker's command line on the same machine | local user permission |
 | agent ↔ Matrix | Koushi's IPC socket mounted into the container, bound to one account | Koushi profile |
-| broker → Matrix | the broker's own bot account (`@<machine>-broker`) through the local Koushi | Koushi profile |
 
-The broker's interface is small:
+A broker is not an LLM agent: it is a Koushi client program that is woken by
+mentions like any agent, parses the request with a strict grammar, and ignores
+everything else. Its requests and answers are ordinary text, so people read
+them in the thread like any other message:
 
-| Call | Meaning |
+| Request (a superagent writes) | Meaning |
 | --- | --- |
-| `launch(profile, repo, task, host?)` | start a job on a free slot of a matching machine; the broker chooses image, mounts, runtime, egress and GitHub capabilities from the profile, never from the caller |
-| `list()` | jobs this caller started, with state (`queued`, `running`, `done`, `failed`) and a heartbeat |
-| `interrupt(job)` / `stop(job)` | only for jobs this caller started |
-| `hosts()` | the machines, their labels, free slots and current leases |
-| `pause(project?)` / `resume(project?)` | stop admitting jobs of one project, or of all; owner chief and owner only |
+| `[tenferro-rs#2709] @minipc-1-broker launch profile=bench repo=tensor4all/tenferro-rs` | start a job on a free slot of this machine; the broker chooses image, mounts, runtime, egress and GitHub capabilities from the profile, never from the request. The message becomes the job's thread root |
+| `@minipc-1-broker interrupt` / `stop`, in a job's thread | only for jobs the sender started |
+| (no request) | the state event `org.swarm.host` in the host room always shows the machine's labels, free slots, current lease, queue length and whether it is paused |
+| `@minipc-1-broker pause project=t4a` / `resume`, in `#swarm-hosts` | stop admitting jobs of one project, or of all; owner chief and owner only |
+
+The broker checks every request against its own copy of the profiles: the
+sender must be a superagent of the project that owns the room, and the profile
+must be in its `may_launch`. A request from an unverified device is refused, so
+a stolen access token used from a new device cannot start anything.
 
 #### A superagent can place work on any machine
 
 A superagent may launch the profiles its own profile lists (`may_launch`), of
-its own project only, on any machine of the swarm whose labels satisfy the profile's `needs`. It does not
-need to know where the machines are or have any network access:
+its own project only, on any machine whose labels satisfy the profile's
+`needs`. It reads the machines' state events to choose, and needs no network
+access of its own:
 
 ```mermaid
 sequenceDiagram
   participant SA as tenferro-sa (container on the laptop)
-  participant BL as broker (laptop)
+  participant HS as homeserver
   participant BM as broker (minipc-1)
-  participant K as Koushi (minipc-1)
   participant W as worker container (slot minipc-1-w1)
-  SA->>BL: launch(bench, tenferro-rs, #2709) over its socket
-  BL->>BL: may tenferro-sa launch "bench"? yes
-  BL->>BM: which machines match "quiet", exclusive? (hosts)
-  BL->>BM: launch(...) over the tailnet
+  SA->>HS: read org.swarm.host in the t4a host rooms: minipc-1 is quiet and free
+  SA->>HS: in #t4a-host-minipc-1: "[tenferro-rs#2709] @minipc-1-broker launch profile=bench ..."
+  HS->>BM: wake (via Koushi on minipc-1)
+  BM->>BM: verified device? t4a superagent? bench in may_launch? yes
   BM->>BM: take exclusive lease, quiet checks
   BM->>W: docker run (runsc), worktree + Koushi socket for minipc-1-w1
-  BM->>K: post "[tenferro-rs#2709] minipc-1 reserved" as @minipc-1-broker
-  BM-->>BL: job id
-  BL-->>SA: job id, host minipc-1
-  SA->>K: (via Matrix) mention @minipc-1-w1 in the job thread with the task
-  K->>W: wake the worker
+  BM->>HS: in the thread: "[tenferro-rs#2709] accepted, slot minipc-1-w1, exclusive until 10:30"
+  SA->>HS: in the thread: mention @minipc-1-w1 with the task
+  HS->>W: wake the worker (via Koushi)
 ```
 
-- With no `host`, the local broker picks the least busy matching machine. With
-  `host`, it uses that machine if its labels match, and refuses otherwise.
-- If no machine is free, the job is queued on one that matches, and the
-  superagent sees `queued` in `list()`.
+- If the machine is busy, the broker queues the job and says so in the thread.
+  If its labels do not match, it refuses. Two superagents choosing the same
+  free slot at once is resolved the same way: the second one is queued.
 - The superagent cannot ask for a mount, a network or a credential; those come
   from the profile on the machine that runs the job.
+- A machine outside the LAN (a remote GPU server) joins the same way: it needs
+  only to reach the homeserver over HTTPS.
 
 Scheduled patrols are launched by the host scheduler (systemd timers or launchd)
 through the same broker, so they get the same containers and the same audit
@@ -318,8 +328,8 @@ single session, and a container only talks to Core over the IPC socket. So:
   Koushi, which keeps the device ID and keys in its encrypted store and never
   recreates crypto under a saved device ID (missing or wrong state fails closed
   instead);
-- on the swarm's own homeserver (see "The homeserver") there is no end-to-end
-  encryption, so there are no device keys to verify or back up;
+- each device is verified once by the owner when the account is first signed
+  in (see "The homeserver"); a reused device needs no new verification;
 - signing an account out through Koushi removes its device on the homeserver, so
   retiring a slot leaves nothing behind.
 
@@ -378,8 +388,8 @@ lifetime = "job"
 needs = { labels = ["quiet"], exclusive = true }
 ```
 
-A superagent never names a machine. It asks for a profile; its broker forwards
-the request to a host whose labels match.
+A superagent picks a machine whose labels match from the host state events;
+that machine's broker refuses the request if they do not.
 
 ### The host broker owns its host's lease
 
@@ -564,24 +574,26 @@ one Matrix space per project. Two rooms belong to the swarm as a whole.
 | --- | --- | --- |
 | `#swarm-owner` | the owner, owner chief | owner chief, by every message from the owner |
 | `#swarm-chiefs` | owner chief, every chief | owner chief, by every message (room set to `all`) |
+| `#swarm-hosts` | every broker, owner chief, the owner | a broker, by a `pause` / `resume` / `stop` mention from the owner chief or the owner |
 | `#<p>-chief` | the project's operators, its chief | the chief, by every message from an operator (room set to `all`) |
 | `#<p>-status` | the chief, the project's superagents, operators (read) | the chief, by every message (room set to `all`) |
 | `#<p>-<repo>` | the chief, that repository's superagent, operators (read) | the superagent, by a mention from the chief |
 | `#<p>-host-<name>` | that host's slots and broker, the project's superagents, operators (read) | a slot, by a mention from a superagent (one thread per job) |
 
-The number of rooms is fixed by the setup, not by the amount of work: **2 for
+The number of rooms is fixed by the setup, not by the amount of work: **3 for
 the swarm, and per project 2 + one per superagent + one per host it uses**. In
-the example of "Projects and the infrastructure" that is 2 + (2+5+3) +
-(2+1+3) + (2+1+3) = 24 rooms. Jobs are threads, so a thousand jobs add no rooms.
+the example of "Projects and the infrastructure" that is 3 + (2+5+3) +
+(2+1+3) + (2+1+3) = 25 rooms. Jobs are threads, so a thousand jobs add no rooms.
 
-All rooms are invite-only and live on the swarm's own homeserver, unencrypted
-(see "The homeserver"). A person accepts every invite for an agent account;
-agents cannot join rooms by themselves (#2124).
+All rooms are invite-only, encrypted, and do not federate unless a project has
+operators on other servers (see "The homeserver"). A person accepts every
+invite for an agent account; agents cannot join rooms by themselves (#2124).
 
 ### Operators: humans speak only in `#<p>-chief`
 
 Each project has a short list of **operators**: its maintainers, chosen by the
-project's owner. Each has an account on the swarm homeserver. A person can be
+project's owner. Each uses their own Matrix account, on the owner's homeserver
+or another server such as matrix.org. A person can be
 an operator of several projects. The owner of the infrastructure additionally
 speaks to the owner chief in `#swarm-owner`; that room gives no authority over
 a project's work beyond relaying and pausing (see "Projects and the
@@ -611,7 +623,7 @@ infrastructure").
   the owner stops jobs or a whole host with the host broker's command line.
 - Adding or removing an operator is a project-owner action: the account is
   created or
-  deactivated on the homeserver and the operator list is changed in the chief's
+  invited or removed and the operator list is changed in the chief's
   profile.
 
 ### Job messages: thread and tag
@@ -670,46 +682,44 @@ second guard; that is also a request to Koushi.
 
 ### The homeserver
 
-The swarm runs its own homeserver, on the management machine, reachable only on
-the tailnet:
+The swarm uses the owner's existing homeserver, which federates with the rest
+of Matrix (matrix.org and others). That brings two things: operators keep their
+own accounts, on any server, and there is no second server to run. It also
+means the agents' accounts can be reached from outside, so the design closes
+that off and turns end-to-end encryption on.
 
-- **Not on the internet, no federation, no open registration.** The admin
-  creates every account. Nobody outside the tailnet can DM, invite or mention an
-  agent, so Matrix stops being a channel for outside prompt injection; the
-  remaining untrusted input is GitHub and the web.
-- **Tailscale ACLs** let only the operators' devices and the agent hosts reach the
-  homeserver port. HTTPS comes from Tailscale's certificates for the tailnet
-  name (`tailscale serve`), so clients see a normal `https://` server.
-- **A small server.** Tuwunel or Synapse; Koushi's own QA already runs against
-  both.
-- **Operators** join by being added to the tailnet (or by node sharing) and
-  getting an account. Each keeps their main account on their usual homeserver
-  and adds the swarm account as a second account in Koushi or Element.
+**Keeping outsiders away from agents**
 
-**End-to-end encryption is off** in every swarm room. Rooms are created
-unencrypted (encryption cannot be turned off later), and the server's default
-for new rooms is set to unencrypted. What this buys:
+- The owner creates the agent accounts as admin; there is no open registration
+  for them.
+- Rooms with agents are created with `m.federate: false`, so they exist only on
+  the owner's server, unless the project has operators on other servers. Then
+  only the rooms those operators need (at least `#<p>-chief`) federate.
+- Invites and DMs from other servers to agent accounts are refused by the
+  homeserver's invite policy (for Synapse, a spam-checker module); a person
+  accepts every invite for an agent account anyway (#2124).
+- Koushi wakes an agent only for senders on its allow-list, so a message from
+  anyone else never starts work.
 
-- no device verification, no recovery keys, no key backup for agent accounts,
-  and the open Koushi question of where a headless Linux host keeps its key
-  store mostly disappears (Koushi still keeps each account's access token);
-- the homeserver's database is a complete, searchable audit log of what every
-  agent was told and said;
-- debugging and admin tools can read rooms directly.
+**End-to-end encryption is on** in every swarm room.
 
-What it costs, and the rules that follow:
+- Every agent account sets up cross-signing at its first sign-in. The owner
+  verifies each agent account once from their own account: 20 verifications in
+  the example, once.
+- Each agent account's recovery key is kept offline by the owner, not on any
+  host; it is needed only when a host's Koushi store is lost.
+- Brokers act only on requests from verified devices (see "How they talk"),
+  so a leaked access token alone cannot launch jobs.
+- Koushi keeps the keys in its store; on a headless Linux host where that store
+  key lives matters again (Koushi #2109, see "Requests to Koushi").
 
-- Anyone who gets the homeserver's database or a backup reads every message.
-  Transport is still encrypted (WireGuard and TLS), but storage is not. Keep the
-  server and its backups on a machine only the owner administers.
+What it costs: the homeserver's database is no longer an audit log, and admin
+tools cannot read rooms. The record is in the operators' own clients and in
+each Koushi host's local history. The rules stay:
+
 - **No secret ever goes into a Matrix message**, from a person or an agent.
-  This was already true; now it matters more.
 - Code under embargo (a security fix before disclosure) is not discussed in
-  swarm rooms.
-
-Using the owner's existing public homeserver instead would also work, but then
-outsiders can reach the agents' accounts, and E2EE would be needed again. The
-private server is the simpler and safer default.
+  rooms that federate.
 
 ### What stays on GitHub
 
@@ -719,33 +729,25 @@ the record for code: issues, pull requests, reviews, the `ai-ready`,
 decision made in Matrix that matters later is copied to the issue or pull
 request it concerns.
 
-## Networks: control on the tailnet, data on the LAN
+## Networks: no VPN
 
-Two kinds of traffic cross between machines, and they want different things.
+| Traffic | Examples | Path |
+| --- | --- | --- |
+| **Control** | launch and stop requests, instructions, reports | Matrix, over HTTPS to the owner's homeserver; authenticated by sender and verified device |
+| **Data** | image pulls, package caches and mirrors | the LAN, plain HTTP to the management machine |
+| **State** | pushes to the state repositories | git over SSH to the management machine; only the brokers hold the key |
 
-| Traffic | Examples | Volume | Path |
-| --- | --- | --- | --- |
-| **Control** | broker to broker, Matrix, pushes to the state repositories | small | the tailnet: every peer is identified by its Tailscale identity and limited by ACLs |
-| **Data** | image pulls, package caches and mirrors | gigabytes | the LAN, directly to the management machine, without Tailscale |
+Nothing needs a VPN, a private CA or client certificates:
 
-Tailscale already connects machines on the same LAN directly, but every byte is
-still encrypted by WireGuard. On a mini PC a 15 GB image pull then costs real
-CPU, and tailscaled's work during an exclusive lease is noise in a benchmark.
-The data plane therefore uses the LAN addresses:
-
-- the registry and caches listen on the management machine's LAN address, with
-  TLS from a small internal certificate authority whose root is installed on
-  every host;
+- integrity of data does not depend on the network: every host pulls images by
+  digest and checks the image signature (cosign), so a tampered byte on the LAN
+  is rejected, not run;
 - pulls need no authentication; pushes to the registry need the build
   credential, which only the image build job holds;
-- integrity does not depend on the network: every host pulls by digest and
-  checks the image signature (cosign), so a tampered byte on the LAN is
-  rejected, not run;
-- a machine that is not on the LAN (a remote GPU host) reaches the same
-  services over the tailnet, more slowly.
-
-Nothing that carries authority (launching a job, a Matrix message, a merge)
-goes over the plain LAN.
+- nothing that carries authority crosses the plain LAN unauthenticated: control
+  is Matrix, state is SSH;
+- a machine outside the LAN pulls the same signed images from a public mirror
+  (GHCR), checked the same way, and talks to everything else through Matrix.
 
 ## The management machine
 
@@ -757,7 +759,6 @@ One machine on the LAN runs the shared services and no agents:
 | the image builds | a 15 GB image is built next to the registry and never uploaded over the internet |
 | package caches and mirrors (crates, PyPI, Julia packages) | builds inside jobs fetch from the LAN; the egress proxy's build allow-list shrinks to these mirrors plus a few upstreams |
 | Forgejo, for the state repositories | memory stays on the LAN; nothing private goes to GitHub |
-| the Matrix homeserver | the swarm's control channel |
 | backups of all of the above | |
 
 The code stays on GitHub: reviews, CI and the merge broker are built around it,
@@ -769,8 +770,8 @@ memory, so it is treated like one:
 
 - no agent runs on it, and no agent can push to its registry or to another
   agent's state;
-- only the owner administers it; Tailscale ACLs allow agent hosts to reach only
-  the ports they need;
+- only the owner administers it; its firewall lets agent hosts reach only the
+  registry, the mirrors and SSH for the brokers;
 - it is backed up, and a host can be rebuilt from it.
 
 
@@ -824,14 +825,12 @@ flowchart LR
     LP["LLM proxy<br/>adds provider key"]
     GP["GitHub proxy<br/>adds App token,<br/>checks repo/branch/op"]
     MB["Merge broker<br/>checks superagent rules"]
-    LB["Launch broker<br/>starts worker containers"]
     KC["Koushi Core<br/>Matrix sessions, keys"]
   end
   A --> EP --> Internet[("allowed hosts:<br/>crates.io, PyPI, Julia pkg, ...")]
   A --> LP --> LLM[("Anthropic, DeepSeek, ...")]
   A --> GP --> GH[("GitHub")]
   A --> MB --> GH
-  A --> LB
   A --- SOCK --- KC --> HS[("Matrix homeserver")]
 ```
 
@@ -1020,19 +1019,19 @@ land, the current fleet keeps running unchanged.
 **Build, in this order, while the current fleet keeps running:**
 
 0. The management machine: registry, package caches, Forgejo for the state
-   repositories, the homeserver, and its backups.
+   repositories, and its backups.
 1. The agent image family and its weekly rebuild.
 2. The host proxies (egress, LLM, GitHub) with one Console key per project and
    role, and the GitHub App installed on each project's organisation.
-3. The host broker: profiles, slots, launch/interrupt/stop, forwarding over the
-   tailnet, exclusive leases and quiet checks.
+3. The host broker: profiles, slots, requests over Matrix, the host state
+   event, exclusive leases and quiet checks.
 4. The merge broker, enforcing `superagent.md`.
-5. Matrix: the owner chief, chief, superagent, slot and broker accounts signed
-   in on their Koushi hosts, the unencrypted rooms and
-   allow-lists.
+5. Matrix: the owner chief, chief, superagent, slot and broker accounts on the
+   owner's homeserver, signed in on their Koushi hosts and verified by the
+   owner; the invite policy; the encrypted, unfederated rooms and allow-lists.
 
-Each piece is tested on its own against a disposable repository and a test
-homeserver before the cutover; nothing above touches the live repositories.
+Each piece is tested on its own against a disposable repository and a
+throwaway homeserver before the cutover; nothing above touches the live repositories.
 
 Projects move one at a time: tensor4all first, then Koushi and sparse-ir.
 Each project's move is one cutover day.
@@ -1068,20 +1067,22 @@ Most of what the swarm needs is already in the #2124 plan. Missing or open:
    chosen by the operator who signs the account in, so every agent device
    follows the `swarm:<host>:<account>` pattern (see "One Matrix device per
    account, reused forever").
-6. **Agent accounts on a homeserver without E2EE**: sign-in and the agent path
-   must work when the account never sets up cross-signing or key backup, and
-   the agent must be able to create unencrypted rooms and DMs.
-7. The open decisions already recorded in #2140 matter here too: cursor
-   acknowledgement for the push subscription (#2132), and store-key storage on a
-   headless Linux host (#2109), which matters less without E2EE but still
-   protects the access token.
+6. **The sender's device trust in each wake row**, so a broker can refuse a
+   request that does not come from a verified device.
+7. **Room state from the IPC**: a broker must set and read its
+   `org.swarm.host` state event, and a superagent must read it.
+8. **Agent accounts with end-to-end encryption on a headless host**: cross-signing
+   set up at first sign-in, verification by the owner from another account, and
+   the store key on a headless Linux host (#2109), which matters fully again.
+9. The open decision already recorded in #2140 about cursor acknowledgement for
+   the push subscription (#2132).
 
 ## Open decisions
 
 1. The split of repositories among superagents, and which patrols are jobs of
    their own from the start (issue triage is the first candidate).
-2. Tuwunel or Synapse for the swarm homeserver, and which machine hosts it and
-   its backups.
+2. The invite policy on the owner's homeserver: which module or setting
+   refuses remote invites and DMs to agent accounts.
 3. Whether the chief runs on the laptop (as today) or on a Linux host under the
    headless daemon.
 4. gVisor for GPU and benchmark roles, or `runc` with the other layers only.
@@ -1092,12 +1093,7 @@ Most of what the swarm needs is already in the #2124 plan. Missing or open:
 6. Whether review workers may add `xreview:done` themselves (as the rules say
    today) or the merge broker verifies the review comment instead of trusting
    the label.
-7. Options other than Tailscale for the control network (headscale, plain
-   WireGuard, a reverse proxy with client certificates). Deferred: Tailscale
-   first.
-8. Which machine is the management machine, and how it is backed up.
-9. How a person who is not on the owner's tailnet joins as an operator
-   (Tailscale node sharing, or a second network).
+7. Which machine is the management machine, and how it is backed up.
 
 ## References
 
