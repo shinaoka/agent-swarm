@@ -1049,31 +1049,32 @@ the old setup is the one that holds secrets on the hosts.
 
 ## Requests to Koushi
 
-Most of what the swarm needs is already in the #2124 plan. Missing or open:
+Most of what the swarm needs is already in the #2124 plan. The rest is filed in
+shinaoka/koushi-matrix and listed on the umbrella #2140:
 
-1. **Explicit `m.mentions` on send and reply**, so an agent can reply without
+1. **Explicit `m.mentions` on send and reply** (#2154), so an agent can reply without
    waking the sender (see "No reply loops").
-2. **A wake budget per account and room** in Core, as a loop guard independent
+2. **A wake budget per account and room** (#2155) in Core, as a loop guard independent
    of agent behaviour.
-3. **The IPC socket inside a container**: a per-profile socket path that can be
+3. **The IPC socket inside a container** (#2156): a per-profile socket path that can be
    bind-mounted, and a check that the socket works across the Docker Desktop VM
    boundary on macOS and under gVisor on Linux.
-4. **Per-profile send restrictions**: a profile may send only in the rooms its
+4. **Per-profile send restrictions** (#2157): a profile may send only in the rooms its
    role names, so a taken-over superagent cannot post elsewhere as its account.
    For worker slots, which are shared by all projects, the restriction must be
    settable per job by the broker: a job may send only in its project's host
    room.
-5. **A device display name set at sign-in** (`initial_device_display_name`),
+5. **A device display name set at sign-in** (#2158) (`initial_device_display_name`),
    chosen by the operator who signs the account in, so every agent device
    follows the `swarm:<host>:<account>` pattern (see "One Matrix device per
    account, reused forever").
-6. **The sender's device trust in each wake row**, so a broker can refuse a
+6. **The sender's device trust in each wake row** (#2159), so a broker can refuse a
    request that does not come from a verified device.
-7. **Room state from the IPC**: a broker must set and read its
+7. **Room state from the IPC** (#2160): a broker must set and read its
    `org.swarm.host` state event, and a superagent must read it.
 8. **Agent accounts with end-to-end encryption on a headless host**: cross-signing
    set up at first sign-in, verification by the owner from another account, and
-   the store key on a headless Linux host (#2109), which matters fully again.
+   the store key on a headless Linux host (added to #2109), which matters fully again.
 9. The open decision already recorded in #2140 about cursor acknowledgement for
    the push subscription (#2132).
 
