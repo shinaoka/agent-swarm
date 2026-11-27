@@ -324,8 +324,23 @@ single session, and a container only talks to Core over the IPC socket. So:
   retiring a slot leaves nothing behind.
 
 A new device appears only if a host's Koushi store is lost and the account is
-signed in again. The old device should then be removed on the homeserver; that is
-part of the host-rebuild checklist.
+signed in again, or a resident is moved to another host. The old device should
+then be removed on the homeserver; that is part of the host-rebuild checklist.
+
+Two guards keep this true without anyone remembering it:
+
+- **Fixed device names.** Every agent device is named `swarm:<host>:<account>`
+  (for example `swarm:minipc-1:minipc-1-w1`), set by Koushi at sign-in. In any
+  device list a stray or foreign device stands out at once.
+- **A daily device check.** A timer on the management machine lists every
+  agent account's devices through the homeserver's admin API. It reports to the
+  owner when an account has more than one device, or a device whose name does
+  not match the host the account is assigned to. The report is a server notice
+  (Synapse) or a message in the server's admin room (Tuwunel), so the check
+  needs no Matrix account of its own, and the admin token stays on the
+  management machine. The check only reports; removing a device is the owner's
+  decision, since an unexpected device may also mean a stolen access token, in
+  which case the account's tokens are revoked too.
 
 ### Do we still need herdr?
 
@@ -1049,10 +1064,14 @@ Most of what the swarm needs is already in the #2124 plan. Missing or open:
    For worker slots, which are shared by all projects, the restriction must be
    settable per job by the broker: a job may send only in its project's host
    room.
-5. **Agent accounts on a homeserver without E2EE**: sign-in and the agent path
+5. **A device display name set at sign-in** (`initial_device_display_name`),
+   chosen by the operator who signs the account in, so every agent device
+   follows the `swarm:<host>:<account>` pattern (see "One Matrix device per
+   account, reused forever").
+6. **Agent accounts on a homeserver without E2EE**: sign-in and the agent path
    must work when the account never sets up cross-signing or key backup, and
    the agent must be able to create unencrypted rooms and DMs.
-6. The open decisions already recorded in #2140 matter here too: cursor
+7. The open decisions already recorded in #2140 matter here too: cursor
    acknowledgement for the push subscription (#2132), and store-key storage on a
    headless Linux host (#2109), which matters less without E2EE but still
    protects the access token.
