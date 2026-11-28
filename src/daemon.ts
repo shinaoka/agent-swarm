@@ -1,0 +1,264 @@
+import { readdirSync, rmSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { StreamFn } from "@mariozechner/pi-agent-core";
+import { Model, getModel } from "@mariozechner/pi-ai";
+import { LoadedConfig, loadConfig } from "./config.js";
+import { GateRunner, gateExitCode, makeGateRunner } from "./gates/run.js";
+import { GhCli, GithubApi, GithubReader, HttpRegistry, PackageRegistry } from "./github.js";
+import { Lanes } from "./lanes.js";
+import { World } from "./ledger/checks.js";
+import { buildDigest } from "./ledger/digest.js";
+import { Ledger } from "./ledger/ledger.js";
+import { stallCheck } from "./ledger/stall.js";
+import { MatrixPort, Mention } from "./matrix/types.js";
+import { ThreadLog } from "./matrix/threadlog.js";
+import { Memory } from "./memory.js";
+import { InboundItem } from "./run.js";
+import { Job, Scheduler } from "./scheduler.js";
+import { makeLanes, SessionDeps } from "./session.js";
+import { cursorState, jobState } from "./state.js";
+import { SubagentRunner } from "./subagents.js";
+import { WorkerPort } from "./tools/context.js";
+import { Clock, sleep, systemClock } from "./util.js";
+
+export interface DaemonOptions {
+  configDir: string;
+  memoryDir: string;
+  stateDir: string;
+  matrix: MatrixPort;
+  gh?: GithubApi & GithubReader;
+  packages?: PackageRegistry;
+  gateRunner?: GateRunner;
+  workers?: WorkerPort;
+  resolveModel?: (spec: string) => Model<any>;
+  streamFn?: StreamFn;
+  clock?: Clock;
+  log?: (m: string) => void;
+}
+
+export function defaultResolveModel(spec: string): Model<any> {
+  const i = spec.indexOf("/");
+  const m = i > 0 ? (getModel as any)(spec.slice(0, i), spec.slice(i + 1)) : undefined;
+  if (!m) throw new Error(`unknown model "${spec}": use provider/model-id as pi-ai knows it`);
+  return m;
+}
+
+/** Delete scratch directories whose run ended more than `days` ago. */
+export function cleanupScratch(stateDir: string, now: Date, days = 30): string[] {
+  const dir = join(stateDir, "scratch");
+  const gone: string[] = [];
+  try {
+    for (const n of readdirSync(dir)) {
+      if (now.getTime() - statSync(join(dir, n)).mtimeMs > days * 86_400_000) { rmSync(join(dir, n), { recursive: true, force: true }); gone.push(n); }
+    }
+  } catch { /* no scratch yet */ }
+  return gone;
+}
+
+/** The resident program: Matrix in, scheduler, ledger checks, lanes. Not a model. */
+export class Daemon {
+  cfg!: LoadedConfig;
+  readonly memory: Memory;
+  readonly ledger: Ledger;
+  readonly lanes: Lanes;
+  readonly scheduler: Scheduler;
+  readonly subagents: SubagentRunner;
+  readonly clock: Clock;
+  private cursors;
+  private threadLog: ThreadLog;
+  private gh: GithubApi & GithubReader;
+  private world: World;
+  private ownerEventIds = new Set<string>();
+  /** Feed entries in arrival order; the committed cursor advances over the handled prefix. */
+  private pending: Array<{ cursor: string; eventId: string | null; done: boolean }> = [];
+  private abort = new AbortController();
+  private timers: NodeJS.Timeout[] = [];
+  private log: (m: string) => void;
+  private lastStallText = new Map<string, string>();
+
+  constructor(private o: DaemonOptions) {
+    this.clock = o.clock ?? systemClock;
+    this.log = o.log ?? ((m) => console.error(`[superagent] ${m}`));
+    this.cfg = loadConfig(o.configDir);
+    this.memory = new Memory(o.memoryDir, this.clock);
+    this.memory.init();
+    this.ledger = new Ledger(o.memoryDir, this.clock);
+    this.cursors = cursorState(o.stateDir);
+    this.threadLog = new ThreadLog(o.stateDir);
+    this.gh = o.gh ?? new GhCli();
+    for (const i of this.memory.instructions()) this.ownerEventIds.add(i.event_id);
+    this.ledger.ownerEvents = (id) => this.ownerEventIds.has(id);
+
+    const gateRunner = o.gateRunner ?? makeGateRunner(o.configDir, this.gh);
+    this.world = { gh: this.gh, packages: o.packages ?? new HttpRegistry(), gate: gateExitCode(gateRunner) };
+    const resolveModel = o.resolveModel ?? defaultResolveModel;
+
+    this.subagents = new SubagentRunner({
+      cfg: this.cfg, memory: this.memory, ledger: this.ledger, gh: this.gh, reader: this.gh, clock: this.clock,
+      resolveModel, streamFn: o.streamFn, log: this.log,
+      deliver: (thread, item) => this.lanes.dispatch(thread ? `thread:${thread}` : "job:system", item),
+    });
+    const deps: SessionDeps = {
+      getConfig: () => this.cfg, memory: this.memory, ledger: this.ledger, gh: this.gh, matrix: o.matrix, threadLog: this.threadLog,
+      cursors: this.cursors, subagents: this.subagents, workers: o.workers, stateDir: o.stateDir, clock: this.clock,
+      resolveModel, streamFn: o.streamFn, log: this.log, onHandled: (items) => this.markHandled(items), signal: this.abort.signal,
+    };
+    this.lanes = makeLanes(deps);
+    this.scheduler = new Scheduler({
+      memory: this.memory, state: jobState(o.stateDir), clock: this.clock, runGate: gateRunner, log: this.log,
+      busy: (id) => this.lanes.isBusy(`job:${id}`),
+      start: ({ job, text }) => this.lanes.dispatch(`job:${job.id}`, { kind: "gate", text }),
+    });
+    this.applyJobs();
+  }
+
+  private jobs(): Job[] {
+    const c = this.cfg;
+    const gates: Job[] = c.schedules.map((s) => ({ id: s.id, schedule: s.schedule, gate: s.gate, prompt: s.prompt, report: s.report }));
+    return [
+      ...gates,
+      { id: "stall-check", schedule: "*/10 * * * *", prompt: "", report: "on-change", internal: () => this.stallTick() },
+      { id: "digest", schedule: c.project.digestCron, prompt: "", report: "on-change", internal: () => this.digest() },
+      { id: "scratch-cleanup", schedule: "17 3 * * *", prompt: "", report: "on-change", internal: async () => { cleanupScratch(this.o.stateDir, this.clock()); } },
+    ];
+  }
+
+  private applyJobs(): void {
+    this.scheduler.setJobs(this.jobs());
+  }
+
+  /** Re-read the configuration; when it changed, new schedules apply. Runs keep the config they started with. */
+  reloadConfig(): boolean {
+    const next = loadConfig(this.o.configDir);
+    if (next.fingerprint === this.cfg.fingerprint) return false;
+    this.cfg = next;
+    this.applyJobs();
+    this.log(`configuration changed (rules ${next.rulesHash.slice(0, 12)}): schedules reloaded`);
+    return true;
+  }
+
+  // ---- Matrix in -------------------------------------------------------------
+
+  async handleMention(m: Mention): Promise<void> {
+    const entry = { cursor: m.cursor, eventId: m.eventId, done: false };
+    this.pending.push(entry);
+    try {
+      const { matrix } = this.cfg.project;
+      const rooms = [matrix.ownerRoom, matrix.workRoom];
+      if (!m.eventId || m.kind === "invite" || !rooms.includes(m.roomId) || this.cursors.value.handled.includes(m.eventId)) return this.finish(entry);
+      const msg = await this.o.matrix.getMessage(m.roomId, m.eventId);
+      if (msg.body === null) return this.finish(entry);
+      const root = m.threadRoot ?? m.eventId;
+      const fromOwner = m.senderId === matrix.ownerId;
+      // Only the owner instructs. In the owner's room nobody else is heard.
+      if (m.roomId === matrix.ownerRoom && !fromOwner) return this.finish(entry);
+      this.threadLog.add(root, { eventId: m.eventId, senderId: m.senderId, timestampMs: m.timestampMs, body: msg.body, from: fromOwner ? "owner" : "other" });
+      if (fromOwner && m.roomId === matrix.ownerRoom) {
+        this.ownerEventIds.add(m.eventId);
+        this.memory.appendJsonl("instructions.jsonl", { event_id: m.eventId, time: new Date(m.timestampMs).toISOString(), thread: root, body: msg.body, status: "open" });
+      }
+      this.lanes.dispatch(`thread:${root}`, { kind: fromOwner ? "owner" : "other", text: msg.body, eventId: m.eventId, senderId: m.senderId, thread: root });
+    } catch (e) {
+      // Not marked handled: it is read again after a restart.
+      this.log(`mention ${m.eventId}: ${(e as Error).message}`);
+      entry.done = false;
+      this.pending.splice(this.pending.indexOf(entry), 1);
+    }
+  }
+
+  private finish(e: { done: boolean }): void {
+    e.done = true;
+    this.commitFeed();
+  }
+
+  private markHandled(items: InboundItem[]): void {
+    const c = this.cursors.value;
+    for (const i of items) {
+      if (!i.eventId) continue;
+      c.handled.push(i.eventId);
+      if (i.thread) c.threads[i.thread] = i.eventId;
+      const p = this.pending.find((x) => x.eventId === i.eventId);
+      if (p) p.done = true;
+    }
+    if (c.handled.length > 2000) c.handled.splice(0, c.handled.length - 2000);
+    this.commitFeed();
+  }
+
+  /** The feed cursor moves only over entries every one of which has been handled. */
+  private commitFeed(): void {
+    while (this.pending[0]?.done) this.cursors.value.feed = this.pending.shift()!.cursor;
+    this.cursors.save();
+  }
+
+  /** Poll the mention feed until stopped. */
+  async feedLoop(): Promise<void> {
+    while (!this.abort.signal.aborted) {
+      try {
+        const r = await this.o.matrix.waitForMentions(this.cursors.value.feed, 25_000, this.abort.signal);
+        for (const m of r.mentions) await this.handleMention(m);
+        if (!this.pending.length && r.cursor) { this.cursors.value.feed = r.cursor; this.cursors.save(); }
+      } catch (e) {
+        if (this.abort.signal.aborted) return;
+        this.log(`matrix feed: ${(e as Error).message}`);
+        await sleep(5_000);
+      }
+    }
+  }
+
+  // ---- ledger checks ------------------------------------------------------------
+
+  /** The ten-minute check. Wakes lanes only when there is something to act on. */
+  async stallTick(): Promise<void> {
+    const rep = await stallCheck(this.ledger, this.world, this.memory, this.cfg.project.stall, this.clock());
+    const byLane = new Map<string, string[]>();
+    const add = (thread: string | undefined, line: string) => {
+      const k = thread ? `thread:${thread}` : "job:system";
+      byLane.set(k, [...(byLane.get(k) ?? []), line]);
+    };
+    const threadOf = (plan: string) => this.ledger.plan(plan)?.thread;
+    for (const s of rep.finished) add(threadOf(s.plan), `Step ${s.id} "${s.title}" is done (the program checked it).`);
+    for (const s of rep.ready) add(threadOf(s.plan), `Start step ${s.id} of plan ${s.plan}: "${s.title}". ${s.detail}`);
+    for (const s of rep.stalled) add(s.thread, `STALLED: ${s.detail}`);
+    for (const [lane, lines] of byLane) {
+      const text = lines.join("\n");
+      if (this.lastStallText.get(lane) === text && this.lanes.isBusy(lane)) continue; // already in that run's inbox
+      this.lastStallText.set(lane, text);
+      const stalled = lines.some((l) => l.startsWith("STALLED"));
+      this.lanes.dispatch(lane, { kind: stalled ? "stall" : "step_ready", text: (stalled ? "The stall check reports. For each stalled step: act, set waiting with a reason and until, or move it to needs_owner with one question.\n" : "") + text });
+    }
+  }
+
+  async digest(): Promise<void> {
+    const stalled = (await stallCheck(this.ledger, this.world, this.memory, this.cfg.project.stall, this.clock())).stalled;
+    const text = buildDigest(this.ledger, this.memory, stalled);
+    if (!text) return;
+    this.ledger.digestPosted();
+    this.lanes.dispatch("job:digest", { kind: "digest", text: `Post the morning digest to the owner, new top-level message. Say only what changed overnight, what is stalled, what needs the owner.\n\n${text}` }, { skipIfBusy: true });
+  }
+
+  // ---- life cycle ---------------------------------------------------------------
+
+  async start(): Promise<void> {
+    this.log(`serving "${this.cfg.project.name}", rules ${this.cfg.rulesHash.slice(0, 12)}`);
+    const missed = await this.scheduler.catchUp();
+    if (missed.length) this.log(`caught up jobs: ${missed.join(", ")}`);
+    this.timers.push(setInterval(() => { void this.tickSafe(); }, 30_000));
+    void this.feedLoop();
+  }
+
+  async tickSafe(): Promise<void> {
+    try {
+      this.reloadConfig();
+      await this.scheduler.tick();
+    } catch (e) {
+      this.log(`tick: ${(e as Error).message}`);
+    }
+  }
+
+  async stop(): Promise<void> {
+    this.abort.abort();
+    for (const t of this.timers) clearInterval(t);
+    await this.lanes.idle();
+    this.memory.commit("stop");
+  }
+}

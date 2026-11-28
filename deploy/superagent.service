@@ -1,0 +1,15 @@
+# systemd keeps the program alive; it knows nothing about jobs.
+# Install as a user unit: ~/.config/systemd/user/superagent.service, then
+#   systemctl --user enable --now superagent
+[Unit]
+Description=superagent (agent-swarm)
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/node --disable-warning=ExperimentalWarning /PATH/TO/agent-swarm/dist/cli.js --config /PATH/TO/example-project-config --memory /PATH/TO/example-project-memory
+EnvironmentFile=-%h/.config/superagent.env
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

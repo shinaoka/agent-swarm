@@ -1,0 +1,5 @@
+name     = "issue and PR patrol"
+schedule = "*/10 * * * *"
+gate     = "github-patrol --repos example-org/example-repo,example-org/example-docs"
+prompt   = "Report what changed. Mark contributions from outside the organisation first. Do not repeat what was already reported."
+report   = "on-change"

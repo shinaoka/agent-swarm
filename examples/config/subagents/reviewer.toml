@@ -1,0 +1,5 @@
+role   = "Review a PR against the project's rules. Judge correctness, tests and API changes; do not restyle."
+model  = "anthropic/claude-sonnet-4-5"
+tools  = ["pr_read", "ci_logs", "repo_read"]
+budget = { tool_calls = 40 }
+result = "review"

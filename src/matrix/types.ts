@@ -1,0 +1,38 @@
+/** Matrix, as the superagent needs it. Koushi is one implementation; switching to its push feed is local to it. */
+export interface Mention {
+  cursor: string;
+  roomId: string;
+  eventId: string | null;
+  senderId: string;
+  timestampMs: number;
+  /** Null for a top-level message: it starts its own thread. */
+  threadRoot: string | null;
+  kind: "mention" | "dm" | "invite";
+}
+
+export interface MatrixMessage {
+  eventId: string;
+  roomId: string;
+  senderId: string;
+  timestampMs: number;
+  body: string | null;
+  threadRoot?: string | null;
+}
+
+export interface SendRequest {
+  roomId: string;
+  /** Thread root event id; omit for a new top-level message. */
+  threadRoot?: string;
+  body: string;
+  /** Matrix user ids this message is meant to wake. Always stated, possibly empty. */
+  mentions: string[];
+}
+
+export interface MatrixPort {
+  /** Long-poll for mentions after `cursor`; resolves with an empty list on timeout. */
+  waitForMentions(cursor: string | undefined, timeoutMs: number, signal?: AbortSignal): Promise<{ mentions: Mention[]; cursor: string }>;
+  getMessage(roomId: string, eventId: string): Promise<MatrixMessage>;
+  /** Recent messages of a thread, oldest first, if the transport can tell. */
+  readThread(roomId: string, threadRoot: string, limit: number): Promise<MatrixMessage[]>;
+  send(req: SendRequest): Promise<{ eventId: string }>;
+}

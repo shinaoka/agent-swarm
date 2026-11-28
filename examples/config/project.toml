@@ -1,0 +1,31 @@
+# Placeholder values only. Copy this directory, edit it, keep it in your own private git repository.
+name    = "example-project"
+purpose = "Maintain the example-org/example-repo library: triage issues and pull requests, keep releases moving."
+
+# Repositories the superagent may look at, as owner/name.
+repositories = ["example-org/example-repo", "example-org/example-docs"]
+
+[models]
+# provider/model-id, as known to pi's model registry. The API key comes from the environment
+# (for example ANTHROPIC_API_KEY, OPENAI_API_KEY).
+superagent = "anthropic/claude-sonnet-4-5"
+
+[matrix]
+command    = "koushi"                      # the Koushi command-line client
+account_id = "ACCOUNT_ID_OF_THE_SUPERAGENT" # from `koushi list_accounts`
+owner      = "@owner:example.org"          # the only person who can instruct
+owner_room = "!ownerroom:example.org"
+work_room  = "!workroom:example.org"       # phase 2
+
+[budget]
+tool_calls_per_message  = 20
+tool_seconds_per_message = 120
+
+[stall]
+active_silent_hours = 6
+pr_ready_hours      = 6
+ci_red_hours        = 1
+instruction_minutes = 10
+
+[digest]
+schedule = "0 8 * * *"   # morning digest, local time

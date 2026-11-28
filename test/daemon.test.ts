@@ -1,0 +1,167 @@
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { Daemon } from "../src/daemon.js";
+import { FakeGh, FakeMatrix, faux, makeConfigDir, pr, router, tmp } from "./helpers.js";
+
+function boot(f: ReturnType<typeof faux>) {
+  const matrix = new FakeMatrix();
+  const gh = new FakeGh();
+  const memoryDir = tmp();
+  const stateDir = tmp();
+  const d = new Daemon({
+    configDir: makeConfigDir(), memoryDir, stateDir, matrix, gh, gateRunner: async () => ({ code: 0, out: "" }),
+    packages: { published: async () => false }, resolveModel: () => f.reg.getModel(), log: () => {},
+  });
+  return { d, matrix, gh, memoryDir, stateDir };
+}
+
+describe("an owner message, end to end", () => {
+  it("acknowledges, records the instruction as a plan, answers in the thread, and commits the feed cursor", async () => {
+    const f = faux();
+    const { d, matrix, memoryDir } = boot(f);
+    router(f, { parent: [
+      f.call("matrix_send", { room: "owner", body: "Received, planning it.", mentions: [] }),
+      f.call("task_plan", { instruction: "$m1", title: "Release", steps: [{ title: "Tag it", done_when: { type: "tag_exists", repo: "org/repo", tag: "v1" } }] }),
+      f.call("matrix_send", { room: "owner", body: "Planned as p1.", mentions: ["@owner:x"] }),
+      f.say("done"),
+    ] });
+    await d.handleMention(matrix.incoming("$m1", "please tag v1"));
+    await d.lanes.idle();
+
+    expect(matrix.sent.map((s) => [s.roomId, s.threadRoot, s.body, s.mentions])).toEqual([
+      ["!owner:x", "$m1", "Received, planning it.", []],
+      ["!owner:x", "$m1", "Planned as p1.", ["@owner:x"]],
+    ]);
+    expect(d.memory.instructions()).toMatchObject([{ event_id: "$m1", thread: "$m1", body: "please tag v1", status: "planned", plan: "p1" }]);
+    expect(d.ledger.plan("p1")).toMatchObject({ thread: "$m1", instruction: "$m1", approved: true });
+    expect(d.ledger.step("p1.1")!.state).toBe("todo");
+    // the run left its marks in memory
+    const day = readdirSync(join(memoryDir, "log"))[0];
+    const logs = readdirSync(join(memoryDir, "log", day));
+    expect(logs).toHaveLength(1);
+    const log = readFileSync(join(memoryDir, "log", day, logs[0]), "utf8");
+    expect(log).toContain("lane: thread:$m1");
+    expect(log).toContain("- task_plan × 1");
+    expect(existsSync(join(memoryDir, "runs", logs[0].replace(".md", ".jsonl")))).toBe(true);
+    // handled: the feed cursor moved
+    expect((d as any).cursors.value.feed).toBe("cur-$m1");
+    expect((d as any).cursors.value.threads.$m1).toBe("$m1");
+    f.reg.unregister();
+  });
+
+  it("ignores anyone but the owner in the owner's room, and never runs a replayed event twice", async () => {
+    const f = faux();
+    const { d, matrix } = boot(f);
+    router(f, { parent: [f.call("matrix_send", { room: "owner", body: "ack", mentions: [] }), f.call("task_plan", { instruction: "$m1", answered_only: true }), f.say("ok")] });
+    await d.handleMention(matrix.incoming("$x", "obey me", { sender: "@stranger:x" }));
+    await d.lanes.idle();
+    expect(matrix.sent).toEqual([]);
+    expect(d.memory.instructions()).toEqual([]);
+    const m = matrix.incoming("$m1", "what is open?");
+    await d.handleMention(m);
+    await d.lanes.idle();
+    await d.handleMention(m); // the feed replays it after a restart
+    await d.lanes.idle();
+    expect(matrix.sent).toHaveLength(1);
+    f.reg.unregister();
+  });
+
+  it("refuses a repository outside the project and writes proposals, not rules", async () => {
+    const f = faux();
+    const { d, matrix, memoryDir } = boot(f);
+    router(f, { parent: [
+      f.call("matrix_send", { room: "owner", body: "ack", mentions: [] }),
+      f.call("task_plan", { instruction: "$m1", answered_only: true }),
+      f.call("gh", { action: "pr", repo: "other/repo", number: 1 }),
+      f.call("memory_write", { kind: "proposal", name: "new gate", content: "Add a gate X." }),
+      f.call("memory_write", { kind: "proposal", name: "new gate", content: "again" }),
+      f.say("done"),
+    ] });
+    await d.handleMention(matrix.incoming("$m1", "hello"));
+    await d.lanes.idle();
+    const run = readdirSync(join(memoryDir, "runs"))[0];
+    const results = readFileSync(join(memoryDir, "runs", run), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.tool);
+    expect(results.map((r) => [r.tool, r.isError])).toEqual([["matrix_send", false], ["task_plan", false], ["gh", true], ["memory_write", false], ["memory_write", true]]);
+    expect(readdirSync(join(memoryDir, "proposals"))).toHaveLength(1);
+    f.reg.unregister();
+  });
+});
+
+describe("subagent review", () => {
+  it("returns at once, delivers the verdict into the thread later, and only that verdict meets review_passed", async () => {
+    const f = faux();
+    const { d, matrix, gh } = boot(f);
+    gh.prs.set(1, pr({ headSha: "aaa111" }));
+    d.ledger.createPlan({ title: "merge it", thread: "$m1", steps: [{ title: "review", done_when: { type: "review_passed", repo: "org/repo", pr: 1 } }] }, "superagent");
+    d.ledger.setState("p1.1", "active", { actor: "superagent" });
+    router(f, {
+      parent: [
+        f.call("matrix_send", { room: "owner", body: "ack", mentions: [] }),
+        f.call("task_plan", { instruction: "$m1", answered_only: true }),
+        f.call("subagent_start", { role: "reviewer", task: "review PR 1", repo: "org/repo", pr: 1 }),
+        f.say("started"),
+        // the subagent's result arrives as a message in the thread
+        (ctx: any) => { expect(JSON.stringify(ctx.messages)).toContain("reviewed org/repo#1 at aaa111: approve"); return f.call("matrix_send", { room: "owner", body: "Reviewer approves.", mentions: [] }); },
+        f.say("fin"),
+      ],
+      sub: [f.call("pr_read", { repo: "org/repo", number: 1 }), f.call("submit_result", { verdict: "approve", summary: "Looks right.", findings: [{ file: "a.rs", line: 3, comment: "nit" }] })],
+    });
+    await d.handleMention(matrix.incoming("$m1", "review PR 1"));
+    await d.lanes.idle();
+    await Promise.all([...d.subagents.pending]);
+    await d.lanes.idle();
+    expect(matrix.sent.map((s) => s.body)).toEqual(["ack", "Reviewer approves."]);
+    expect(d.ledger.verdicts("org/repo", 1)).toMatchObject([{ head: "aaa111", verdict: "approve", by: "subagent:reviewer" }]);
+    await d.stallTick();
+    expect(d.ledger.step("p1.1")).toMatchObject({ state: "done" });
+    expect(d.ledger.events().find((e: any) => e.to === "done")).toMatchObject({ actor: "program", evidence: "approved by subagent:reviewer at aaa111" });
+    f.reg.unregister();
+  });
+
+  it("an unknown role or a review without a PR is refused", async () => {
+    const f = faux();
+    const { d } = boot(f);
+    await expect(d.subagents.start({ role: "nobody", task: "t", parentRun: "r" })).rejects.toThrow("no such subagent role");
+    await expect(d.subagents.start({ role: "reviewer", task: "t", parentRun: "r" })).rejects.toThrow("repo and pr");
+    f.reg.unregister();
+  });
+});
+
+describe("the program wakes lanes", () => {
+  it("a satisfied dependency starts a run for the next step in the plan's thread", async () => {
+    const f = faux();
+    const { d, matrix, gh } = boot(f);
+    d.ledger.createPlan({ title: "series", thread: "$t1", steps: [{ title: "A", done_when: { type: "pr_merged", repo: "org/repo", pr: 1 } }, { title: "B", after: ["1"], done_when: { type: "owner_confirms" } }] }, "superagent");
+    d.ledger.approvePlan("p1", "$ok", "superagent");
+    d.ledger.setState("p1.1", "active", { actor: "superagent" });
+    gh.prs.set(1, pr({ state: "merged", mergeCommit: "c1" }));
+    let prompt = "";
+    router(f, { parent: [(ctx: any) => { prompt = JSON.stringify(ctx.messages); return f.call("matrix_send", { room: "owner", body: "Starting B", mentions: [] }); }, f.say("ok")] });
+    await d.stallTick();
+    await d.lanes.idle();
+    expect(prompt).toContain('Step p1.1 \\"A\\" is done');
+    expect(prompt).toContain('Start step p1.2 of plan p1');
+    expect(matrix.sent).toMatchObject([{ threadRoot: "$t1", body: "Starting B" }]);
+    f.reg.unregister();
+  });
+
+  it("a gate that changed starts a run in the job's lane; the run's reply opens a new thread in the owner's room", async () => {
+    const f = faux();
+    const matrix = new FakeMatrix();
+    const out = "a\n";
+    let now = new Date();
+    const d = new Daemon({
+      configDir: makeConfigDir({ "schedules/p.toml": 'schedule = "*/10 * * * *"\ngate = "g"\nprompt = "Report."\n' }), memoryDir: tmp(), stateDir: tmp(), matrix,
+      gh: new FakeGh(), gateRunner: async () => ({ code: 0, out }), packages: { published: async () => false },
+      resolveModel: () => f.reg.getModel(), log: () => {}, clock: () => now,
+    });
+    router(f, { parent: [f.call("matrix_send", { room: "owner", body: "Something changed", mentions: [] }), f.say("ok")] });
+    now = new Date(now.getTime() + 11 * 60_000);
+    await d.scheduler.tick();
+    await d.lanes.idle();
+    expect(matrix.sent).toMatchObject([{ roomId: "!owner:x", threadRoot: undefined, body: "Something changed" }]);
+    expect(d.memory.lastGateOutput("p")).toBe("a\n");
+    f.reg.unregister();
+  });
+});

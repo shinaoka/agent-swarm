@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- launchd keeps the program alive; it knows nothing about jobs. Copy to ~/Library/LaunchAgents/ after editing the paths. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>org.example.superagent</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/node</string>
+    <string>--disable-warning=ExperimentalWarning</string>
+    <string>/PATH/TO/agent-swarm/dist/cli.js</string>
+    <string>--config</string><string>/PATH/TO/example-project-config</string>
+    <string>--memory</string><string>/PATH/TO/example-project-memory</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin</string>
+    <key>ANTHROPIC_API_KEY</key><string>SET-ME</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>StandardOutPath</key><string>/tmp/superagent.log</string>
+  <key>StandardErrorPath</key><string>/tmp/superagent.log</string>
+</dict>
+</plist>
