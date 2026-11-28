@@ -36,6 +36,7 @@ replaces only the parts that keep breaking:
 | Talking | Matrix through Koushi, for the owner, the superagent and the workers. |
 | Starting workers | SSH to the machine, then `agentd`, a minimal daemon. |
 | Data | Three places: the framework (public), the project configuration (private git), the memory (local git). |
+| Judgment | The superagent does not review. Reviews and other judgment go to a **subagent** (a child run in the harness) or a worker, as the project's policy says. |
 | Tasks | A structured ledger kept by the program; the model plans and explains, the program checks completion and stalls. |
 | First project | sparse-ir. tensor4all and the others move only after sparse-ir runs well. |
 
@@ -98,13 +99,15 @@ Three boundary rules keep the layers from mixing again:
 ```text
 sparse-ir-swarm/                 private git repository
   project.toml                   name, purpose, repositories, Matrix rooms,
-                                 allow-list (the owner), models
+                                 allow-list (the owner), models, policies
+                                 (who reviews)
   rules/                         persona, numbered rules, facts, knowledge,
                                  precedents, the owner's decision profile
   schedules/<job>.toml           one file per scheduled job
   gates/                         project-specific gate scripts, if any
   workers.toml                   worker kinds: command, working directory,
                                  Koushi profile
+  subagents/<role>.toml          subagent roles: prompt, model, tools, budget
   machines.toml                  where workers may run (phase 3)
 ```
 
@@ -159,7 +162,8 @@ work itself. Its tools are fixed:
 | --- | --- |
 | `matrix_read`, `matrix_send` | the owner's room and the workers' threads; `matrix_send` always states whom it mentions |
 | `worker_spawn`, `worker_list`, `worker_tail`, `worker_send`, `worker_kill` | `agentd` over SSH |
-| `gh` (read; comments and labels) | GitHub |
+| `gh` (metadata only: state, checks, reviews, labels; comments and labels) | GitHub; no diffs or file contents |
+| `subagent_start` | hand a review or other judgment to a subagent role; the result arrives later as an event |
 | `task_plan`, `task_add`, `task_update`, `task_query` | the task ledger; the program checks every change |
 | `memory_read`, `memory_write`, `memory_search` | its memory directory |
 | `config_read` | the project configuration |
@@ -289,6 +293,69 @@ its job is the event loop above, the fixed tools and the context assembly.
 - **Events in:** Koushi's agent IPC push subscription (#2132) for Matrix; a
   local socket for timer triggers.
 
+## Subagents
+
+The superagent sometimes starts reviewing a worker's PR itself. That is the
+same failure as doing the work itself: the diff fills its context, it is busy
+while it reads, and the one who planned the work also judges it. A worker
+just for reviewing is heavy for most PRs. So the harness has a lighter way to
+hand off judgment: **subagents**.
+
+A subagent is a child run inside the harness:
+
+- **its own context:** it starts empty, with a role prompt, the task and the
+  material it is given (a PR, an issue, a log), never the superagent's
+  conversation;
+- **its own tools**, chosen per role from a fixed catalogue, read-only by
+  default: read a PR's diff and files, read CI logs, read a repository at a
+  commit, post one review or comment. **No shell**: anything that needs to
+  build or run tests is a worker's job;
+- **its own model and budget:** a role can use a stronger or a cheaper model
+  than the superagent, with a limit on tool calls and tokens;
+- **a structured result:** for a review, a verdict (`approve`,
+  `request_changes`, `comment`) and a list of findings with file and line.
+
+It runs **asynchronously**. The superagent starts it and goes on; the result
+arrives as an event in the plan's thread, like a worker's report, and wakes a
+run there. A subagent never makes the superagent wait.
+
+Its transcript goes to `runs/` and its result to the run log, like any run.
+
+### Roles are defined per project
+
+```toml
+# subagents/reviewer.toml
+role   = "Review a PR against the project's rules. Judge correctness, tests and API changes; do not restyle."
+model  = "claude-opus"
+tools  = ["pr_read", "ci_logs", "repo_read", "review_post"]
+budget = { tool_calls = 60 }
+result = "review"
+```
+
+```toml
+# project.toml
+[policy.review]
+default   = "subagent:reviewer"
+# a PR that needs building or benchmarking goes to a worker
+when_labels = { "needs-bench" = "worker:claude-review" }
+```
+
+The framework provides the mechanism (child runs, the tool catalogue, the
+result types). Whether a review goes to a subagent or a worker, and with which
+model and rules, is the project's decision in its configuration. The same
+mechanism serves other judgment that should not sit in the superagent's
+context, such as triaging a long issue or reading a failed CI log.
+
+### Keeping the superagent out of reviews
+
+A rule in the prompt is not enough; the tools make it impossible:
+
+- the superagent's `gh` tool reads metadata only (state, checks, reviews,
+  labels, titles, comment threads), **not diffs or file contents**;
+- a review step in the ledger can be done only by the role the project's
+  policy names (`done_when: review_passed`), and the program records which
+  subagent or worker produced the verdict.
+
 ## Tasks: the ledger the program keeps
 
 The biggest problem of the current setup: work the owner asked for gets
@@ -351,6 +418,7 @@ Completion conditions are typed so that the program can check them:
 | `issue_closed {repo, issue}` | the issue is closed as completed |
 | `tag_exists {repo, tag}`, `release_published {...}`, `package_published {registry, name, version}` | it exists |
 | `ci_green {repo, ref, workflow}` | the latest run passed |
+| `review_passed {repo, pr}` | the role named by the project's review policy recorded `approve` for the PR's head commit |
 | `gate {script}` | a project gate script exits 0 |
 | `owner_confirms` | the owner said so in Matrix; the event id is recorded |
 
@@ -521,7 +589,8 @@ current orchestrator until its own move.
 1. **Superagent only.** On the MacBook Pro that runs the current orchestrator:
    the harness, the sparse-ir configuration and memory, the two active
    patrols (issue/PR patrol, working-tree drift), and talking to the owner in
-   `#sir`, with the task ledger and the stall check complete from the start.
+   `#sir`, with the task ledger, the stall check and subagents (a reviewer
+   for outside PRs) complete from the start.
    No workers yet. For a week it runs beside the current jobs and only
    reports; when the two agree, the current sparse-ir jobs are paused.
 2. **Workers on the same Mac.** `agentd` (tmux wrapper), one Claude Code
@@ -555,8 +624,11 @@ profile) and #2160 (room state over IPC) are not needed by v2.
    merges.
 5. **Stall thresholds:** the defaults per kind of wait (CI red, PR ready to
    merge, review, worker silent), and whether a plan can override them.
-6. **Names** of the framework, the harness and the daemon.
-7. **Koushi issues no longer needed:** close #2156, #2157 and #2160, or keep
+6. **Subagent reviews on GitHub:** a reviewer posts its review on the PR
+   itself (with the AI provenance line), or only reports in Matrix and the
+   superagent decides what to post.
+7. **Names** of the framework, the harness and the daemon.
+8. **Koushi issues no longer needed:** close #2156, #2157 and #2160, or keep
    them for later.
 
 ## References
