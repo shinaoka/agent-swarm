@@ -48,11 +48,11 @@ flowchart LR
   subgraph mac["superagent machine (MacBook Pro)"]
     sa[superagent harness]
     k1[Koushi]
-    cron[launchd timers]
+    svc[launchd / systemd]
     mem[(memory, local git)]
     cfg[(project config)]
     sa --- k1
-    cron -- trigger --> sa
+    svc -- keeps alive --> sa
     sa --- mem
     cfg --> sa
   end
@@ -127,6 +127,7 @@ sparse-ir-memory/                local git repository, no remote
   ledger/decisions/*.jsonl       consequential decisions with the rule ids used
   ledger/verdicts/*.jsonl        rejections confirmed by the owner
   log/<date>/<run-id>.md         one file per run: what it did and why
+  gates/<job>/<time>.out         a gate's output, saved only when it changed
   runs/<run-id>.jsonl            the full transcript of a run; not read normally
   threads/<thread-id>.md         summary of a long thread, written at handover
   index.sqlite                   full-text index; not in git; rebuilt from files
@@ -177,8 +178,8 @@ Two things are easy to confuse:
 
 - **Resident:** the `superagent` program. One small process on the
   superagent machine, always running. It is not a model. It waits for events,
-  keeps the table of active runs, and starts runs. While it waits it costs
-  nothing.
+  keeps the table of active runs, runs the scheduled gates, and starts runs.
+  While it waits it costs nothing.
 - **Not resident:** the conversation with the model. "Waking the superagent"
   means that the program starts a **run** inside itself: it builds the
   context, calls the LLM API in a loop with the fixed tools, and ends. The
@@ -218,9 +219,9 @@ sequenceDiagram
   K-->>O: cause and fix PR
 ```
 
-A scheduled job takes the same path from step 3 on: launchd runs the gate
-every ten minutes; only when its output changed does it tell the
-`superagent` program (over a local socket) to start a run in the job's lane.
+A scheduled job takes the same path from step 3 on: the `superagent`
+program's own scheduler runs the gate every ten minutes, and only when its
+output changed does it start a run in the job's lane.
 
 ### Runs, not a long-lived session
 
@@ -289,8 +290,8 @@ its job is the event loop above, the fixed tools and the context assembly.
   ordinary package dependencies. pi's CLI is neither used nor modified. The
   alternative is the DeepSeek Harness framework that runs today, used the
   same way; see [Open decisions](#open-decisions).
-- **Events in:** Koushi's agent IPC push subscription (#2132) for Matrix; a
-  local socket for timer triggers.
+- **Events in:** Koushi's agent IPC push subscription (#2132) for Matrix;
+  its own scheduler for `schedules/` (see [Schedules](#schedules)).
 
 ## Subagents
 
@@ -498,13 +499,29 @@ prompt   = "Report what changed. Mark contributions from outside the org first. 
 report   = "on-change"
 ```
 
-- launchd (macOS) or a systemd timer (Linux) runs the gate at the schedule.
+- **Adding a patrol is adding a file.** The owner writes
+  `schedules/<job>.toml` in the configuration and commits it. Nothing is
+  registered with the operating system per job.
+- **The program runs the schedule itself.** launchd (macOS) or systemd
+  (Linux) has one entry: keep the `superagent` program running. The program
+  reads `schedules/` at start and when the configuration's git tree hash
+  changes, and runs each gate at its time with its own scheduler. One place
+  knows every job, on both systems, and the program can tell when it missed
+  one.
 - The gate prints the current state, deterministically: no times, no
   durations, no random order.
-- If the output differs from the last run's, the harness starts a run in the
-  job's lane with the difference in the prompt. If not, nothing else happens
-  and no model is called.
-- A missed or failed run may be backfilled without asking; it is reported
+- **The last output is in memory.** When the output differs from the newest
+  file in `gates/<job>/`, the program writes it as a new file
+  `gates/<job>/<time>.out` and starts a run in the job's lane with the
+  difference in the prompt. When it is the same, nothing is written and no
+  model is called. Files are added, never overwritten, so the history of what
+  a patrol saw is kept with the rest of the memory and costs little: a file
+  appears only when something changed.
+- A gate that fails (non-zero exit, timeout) does not count as a change; the
+  program records the failure and reports it when the same gate has failed
+  three times in a row.
+- Runs missed while the program or the machine was down are not replayed one
+  by one: at start, each job whose time passed runs once. This is reported
   afterwards.
 
 Generic gates (GitHub patrol, working-tree drift) belong to the framework and
