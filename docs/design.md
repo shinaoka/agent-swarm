@@ -36,6 +36,7 @@ replaces only the parts that keep breaking:
 | Talking | Matrix through Koushi, for the owner, the superagent and the workers. |
 | Starting workers | SSH to the machine, then `agentd`, a minimal daemon. |
 | Data | Three places: the framework (public), the project configuration (private git), the memory (local git). |
+| Tasks | A structured ledger kept by the program; the model plans and explains, the program checks completion and stalls. |
 | First project | sparse-ir. tensor4all and the others move only after sparse-ir runs well. |
 
 ## How it fits together
@@ -119,6 +120,8 @@ sparse-ir-memory/                local git repository, no remote
   handoff.md                     the current picture; read by every run
   instructions.jsonl             every owner instruction, verbatim, with time
                                  and Matrix event id, and its status
+  tasks/events.jsonl             the task ledger: plans and steps, as events
+  tasks/state.sqlite             current task state; not in git; rebuilt from events
   ledger/decisions/*.jsonl       consequential decisions with the rule ids used
   ledger/verdicts/*.jsonl        rejections confirmed by the owner
   log/<date>/<run-id>.md         one file per run: what it did and why
@@ -157,6 +160,7 @@ work itself. Its tools are fixed:
 | `matrix_read`, `matrix_send` | the owner's room and the workers' threads; `matrix_send` always states whom it mentions |
 | `worker_spawn`, `worker_list`, `worker_tail`, `worker_send`, `worker_kill` | `agentd` over SSH |
 | `gh` (read; comments and labels) | GitHub |
+| `task_plan`, `task_add`, `task_update`, `task_query` | the task ledger; the program checks every change |
 | `memory_read`, `memory_write`, `memory_search` | its memory directory |
 | `config_read` | the project configuration |
 
@@ -229,6 +233,7 @@ What wakes a run, and which **lane** it runs in:
 | a message in the owner's room | the message's thread | one run per thread; threads run in parallel |
 | a worker's message | the job's thread | same |
 | a scheduled job fired | that job | one run per job; if the last run is still going, this one is skipped |
+| a step became ready, or the stall check reported | the plan's thread | one run per thread, as above |
 
 The rules for a thread:
 
@@ -283,6 +288,134 @@ its job is the event loop above, the fixed tools and the context assembly.
   same way; see [Open decisions](#open-decisions).
 - **Events in:** Koushi's agent IPC push subscription (#2132) for Matrix; a
   local socket for timer triggers.
+
+## Tasks: the ledger the program keeps
+
+The biggest problem of the current setup: work the owner asked for gets
+dropped. A series A, B, C, D is requested; A ends with a PR, the PR is never
+merged, and B, C and D are forgotten. The owner ends up remembering what was
+asked, which is exactly the attention the system should save.
+
+Three causes, all the same mistake:
+
+1. **The model decides when a step is done.** "Opened the PR" passes for "A is
+   done".
+2. **The model must remember what comes next.** B, C and D exist only in its
+   context or a handoff note, and vanish when the context does.
+3. **Nobody notices a stall.** Nothing happens until someone asks.
+
+So v2 takes the books away from the model. **The program keeps a structured
+task ledger; the model plans, executes and explains.** The ledger is complete
+from the start; how it is shown is the model's job (it reads the data and
+formats it for Matrix: a list, a table, a text Gantt chart, whatever the owner
+asks for).
+
+### Every instruction becomes a task
+
+When the owner asks for something, the superagent records it in the ledger
+before anything else: as a plan with steps, as a single task, or as an
+explicit "declined, because ...". An instruction that is in neither state is a
+bug that the stall check reports. The owner never has to remember what was
+asked.
+
+For a series of steps, the superagent writes the plan and shows it to the
+owner in the thread; work starts when the owner agrees.
+
+### The data
+
+Two kinds of records, both in the memory directory:
+
+- **Plans** group steps toward one goal ("sparse-ir-rs 0.4 release").
+- **Steps** are the units that get done. A single request is a plan with one
+  step.
+
+A step has:
+
+| Field | Meaning |
+| --- | --- |
+| `id`, `plan`, `title`, `detail` | what it is |
+| `after` | step ids it depends on |
+| `done_when` | the completion condition, typed (below) |
+| `state` | exactly one of `todo`, `active`, `waiting`, `needs_owner`, `done`, `dropped` |
+| `owner_of_step` | `superagent`, a worker job, or the owner |
+| `waiting_on`, `until` | for `waiting`: what, and the time to check again; required |
+| `links` | PRs, issues, the Matrix thread, the worker job |
+| `instruction` | the owner's Matrix event that asked for it |
+| `planned_start`, `planned_end` | optional, for Gantt-style views |
+
+Completion conditions are typed so that the program can check them:
+
+| `done_when` | Checked by the program as |
+| --- | --- |
+| `pr_merged {repo, pr}` | the PR is merged (opening it is not enough) |
+| `issue_closed {repo, issue}` | the issue is closed as completed |
+| `tag_exists {repo, tag}`, `release_published {...}`, `package_published {registry, name, version}` | it exists |
+| `ci_green {repo, ref, workflow}` | the latest run passed |
+| `gate {script}` | a project gate script exits 0 |
+| `owner_confirms` | the owner said so in Matrix; the event id is recorded |
+
+The PR number for `pr_merged` is filled in when the step's PR is opened. A step
+whose condition cannot be checked by a program must say `owner_confirms`.
+
+### Events, not edits
+
+The ledger is an append-only event log, `tasks/events.jsonl`: plan created,
+step added, state changed, link added, condition met. Each event has a time,
+an actor (`program`, `superagent`, `owner`, a worker) and evidence (a merge
+commit, a Matrix event id, a gate's output). The current state is derived from
+the log and cached in SQLite (`tasks/state.sqlite`, rebuilt from the log at
+any time).
+
+The log keeps what a Gantt chart or a review needs: when each step started,
+how long it waited and on what, who moved it, and why.
+
+### What the program enforces
+
+The superagent changes the ledger only through task tools, and the program
+refuses what would break it:
+
+- **`done` needs evidence.** For a checkable condition, only the program sets
+  `done`, after checking it. `owner_confirms` needs the owner's Matrix event.
+- **`waiting` needs `until`.** No step waits without a time at which it is
+  checked again.
+- **Dependents start by themselves.** When a step becomes `done`, the program
+  starts a run for each step whose `after` is now satisfied ("start step B of
+  plan X"). The model does not need to remember B.
+- **Dropping needs a reason**, and a dropped step that others depend on puts
+  the plan in `needs_owner`.
+
+### The stall check
+
+A gate in the framework, run every ten minutes like the patrols:
+
+- checks every `active` and `waiting` step against the world: is the worker
+  alive, did the PR or CI move, is a condition now met, has `until` passed;
+- marks steps `done` when their condition is met, and starts dependents;
+- reports a step as **stalled** when nothing has moved past its threshold (for
+  example a merged-ready PR not merged for six hours, a red CI not touched for
+  one hour, a dead worker at once);
+- reports owner instructions that have no task.
+
+When it reports something, a run in the stall lane wakes the superagent with
+the list. For each stalled step the superagent must do one of: act (nudge or
+restart the worker, merge, fix), set `waiting` with a reason and an `until`,
+or move it to `needs_owner` with one question to the owner. Leaving it as it
+was is not an option; the next check reports it again.
+
+### What the owner sees
+
+Everything is a question to the superagent in `#sir`, answered from the
+ledger:
+
+- "What is open?" — plans and steps by state.
+- "What is stuck?" — stalled steps and why.
+- "What do you need from me?" — every `needs_owner` step, each with its
+  question.
+- "Show the 0.4 plan as a Gantt chart." — formatted from `planned_*` and the
+  event history.
+
+Each morning the superagent posts, unasked, only what changed overnight, what
+is stalled, and what needs the owner.
 
 ## Schedules
 
@@ -388,7 +521,8 @@ current orchestrator until its own move.
 1. **Superagent only.** On the MacBook Pro that runs the current orchestrator:
    the harness, the sparse-ir configuration and memory, the two active
    patrols (issue/PR patrol, working-tree drift), and talking to the owner in
-   `#sir`. No workers yet. For a week it runs beside the current jobs and only
+   `#sir`, with the task ledger and the stall check complete from the start.
+   No workers yet. For a week it runs beside the current jobs and only
    reports; when the two agree, the current sparse-ir jobs are paused.
 2. **Workers on the same Mac.** `agentd` (tmux wrapper), one Claude Code
    worker kind, Koushi slot accounts, jobs as threads in `#sir-work`. No SSH
@@ -419,8 +553,10 @@ profile) and #2160 (room state over IPC) are not needed by v2.
    summary itself, or proposes and the owner confirms.
 4. **The superagent on GitHub:** comments and labels only (proposed), or also
    merges.
-5. **Names** of the framework, the harness and the daemon.
-6. **Koushi issues no longer needed:** close #2156, #2157 and #2160, or keep
+5. **Stall thresholds:** the defaults per kind of wait (CI red, PR ready to
+   merge, review, worker silent), and whether a plan can override them.
+6. **Names** of the framework, the harness and the daemon.
+7. **Koushi issues no longer needed:** close #2156, #2157 and #2160, or keep
    them for later.
 
 ## References
