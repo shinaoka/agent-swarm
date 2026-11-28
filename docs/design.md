@@ -36,7 +36,7 @@ replaces only the parts that keep breaking:
 | Talking | Matrix through Koushi, for the owner, the superagent and the workers. |
 | Starting workers | SSH to the machine, then `agentd`, a minimal daemon. |
 | Data | Three places: the framework (public), the project configuration (private git), the memory (local git). |
-| Judgment | The superagent does not review. Reviews and other judgment go to a **subagent** (a child run in the harness) or a worker, as the project's policy says. |
+| Judgment | The superagent does not review. Reviews and other judgment go to a **subagent** (a child run in the harness) or a worker, as the project's rules say. |
 | Tasks | A structured ledger kept by the program; the model plans and explains, the program checks completion and stalls. |
 | First project | sparse-ir. tensor4all and the others move only after sparse-ir runs well. |
 
@@ -99,8 +99,7 @@ Three boundary rules keep the layers from mixing again:
 ```text
 sparse-ir-swarm/                 private git repository
   project.toml                   name, purpose, repositories, Matrix rooms,
-                                 allow-list (the owner), models, policies
-                                 (who reviews)
+                                 allow-list (the owner), models
   rules/                         persona, numbered rules, facts, knowledge,
                                  precedents, the owner's decision profile
   schedules/<job>.toml           one file per scheduled job
@@ -332,17 +331,17 @@ budget = { tool_calls = 60 }
 result = "review"
 ```
 
-```toml
-# project.toml
-[policy.review]
-default   = "subagent:reviewer"
-# a PR that needs building or benchmarking goes to a worker
-when_labels = { "needs-bench" = "worker:claude-review" }
-```
+The framework provides only the mechanism: child runs, the tool catalogue,
+the result types, and role files like the one above. **Who reviews what is not
+configuration.** It is written in plain words in the project's rules, like any
+other rule, for example:
 
-The framework provides the mechanism (child runs, the tool catalogue, the
-result types). Whether a review goes to a subagent or a worker, and with which
-model and rules, is the project's decision in its configuration. The same
+> R12. Every PR is reviewed before merge, never by the superagent. A
+> reviewer subagent is enough for most PRs. A PR that needs building,
+> benchmarking or running notebooks goes to a Claude Code worker.
+
+The superagent follows that rule when it plans; nothing in the program
+encodes it. The same
 mechanism serves other judgment that should not sit in the superagent's
 context, such as triaging a long issue or reading a failed CI log.
 
@@ -352,9 +351,9 @@ A rule in the prompt is not enough; the tools make it impossible:
 
 - the superagent's `gh` tool reads metadata only (state, checks, reviews,
   labels, titles, comment threads), **not diffs or file contents**;
-- a review step in the ledger can be done only by the role the project's
-  policy names (`done_when: review_passed`), and the program records which
-  subagent or worker produced the verdict.
+- a review step (`done_when: review_passed`) is met only by a verdict from a
+  subagent or a worker, never from the superagent, and the program records
+  which one produced it.
 
 ## Tasks: the ledger the program keeps
 
@@ -418,7 +417,7 @@ Completion conditions are typed so that the program can check them:
 | `issue_closed {repo, issue}` | the issue is closed as completed |
 | `tag_exists {repo, tag}`, `release_published {...}`, `package_published {registry, name, version}` | it exists |
 | `ci_green {repo, ref, workflow}` | the latest run passed |
-| `review_passed {repo, pr}` | the role named by the project's review policy recorded `approve` for the PR's head commit |
+| `review_passed {repo, pr}` | a subagent or worker (not the superagent) recorded `approve` for the PR's head commit |
 | `gate {script}` | a project gate script exits 0 |
 | `owner_confirms` | the owner said so in Matrix; the event id is recorded |
 
