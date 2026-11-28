@@ -1,0 +1,99 @@
+import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { Ledger, LedgerError } from "../src/ledger/ledger.js";
+import { tmp } from "./helpers.js";
+
+const T0 = new Date("2026-03-01T00:00:00Z");
+const mk = (clock = () => T0) => new Ledger(tmp(), clock);
+const merged = (pr?: number) => ({ type: "pr_merged" as const, repo: "org/repo", pr });
+
+describe("ledger rules", () => {
+  it("a one-step plan needs no approval; a multi-step plan does, and its steps wait for it", () => {
+    const l = mk();
+    const one = l.createPlan({ title: "one", steps: [{ title: "a", done_when: { type: "owner_confirms" } }] }, "superagent");
+    expect(one.plan.approved).toBe(true);
+    const many = l.createPlan({ title: "many", steps: [{ title: "A", done_when: merged() }, { title: "B", after: ["1"], done_when: merged() }] }, "superagent");
+    expect(many.plan.approved).toBe(false);
+    expect(() => l.setState("p2.1", "active", { actor: "superagent" })).toThrow("not approved");
+    l.approvePlan("p2", "$ok", "superagent");
+    expect(l.setState("p2.1", "active", { actor: "superagent" }).state).toBe("active");
+    expect(() => l.setState("p2.2", "active", { actor: "superagent" })).toThrow("waits for p2.1");
+  });
+
+  it("only the program sets a checkable step done, and done needs evidence", () => {
+    const l = mk();
+    l.createPlan({ title: "x", steps: [{ title: "a", done_when: merged(5) }] }, "superagent");
+    l.setState("p1.1", "active", { actor: "superagent" });
+    expect(() => l.setState("p1.1", "done", { actor: "superagent", evidence: "I opened the PR" })).toThrow("only the program");
+    expect(() => l.setState("p1.1", "done", { actor: "program" })).toThrow("needs evidence");
+    expect(l.setState("p1.1", "done", { actor: "program", evidence: "merged abc" }).state).toBe("done");
+    expect(() => l.setState("p1.1", "active", { actor: "superagent" })).toThrow("cannot change");
+  });
+
+  it("owner_confirms needs an event that is the owner's", () => {
+    const l = mk();
+    l.ownerEvents = (id) => id === "$owner1";
+    l.createPlan({ title: "x", steps: [{ title: "a", done_when: { type: "owner_confirms" } }] }, "superagent");
+    l.setState("p1.1", "active", { actor: "superagent" });
+    expect(() => l.setState("p1.1", "done", { actor: "superagent", evidence: "$forged" })).toThrow("owner's Matrix event");
+    expect(l.setState("p1.1", "done", { actor: "superagent", evidence: "$owner1" }).state).toBe("done");
+  });
+
+  it("waiting needs until in the future and waiting_on; needs_owner needs a question; dropping needs a reason", () => {
+    const l = mk();
+    l.createPlan({ title: "x", steps: [{ title: "a", done_when: merged() }] }, "superagent");
+    l.setState("p1.1", "active", { actor: "superagent" });
+    expect(() => l.setState("p1.1", "waiting", { actor: "superagent", waiting_on: "CI" })).toThrow("until");
+    expect(() => l.setState("p1.1", "waiting", { actor: "superagent", waiting_on: "CI", until: "2026-02-01T00:00:00Z" })).toThrow("future");
+    expect(() => l.setState("p1.1", "waiting", { actor: "superagent", until: "2026-03-02T00:00:00Z" })).toThrow("waiting_on");
+    expect(l.setState("p1.1", "waiting", { actor: "superagent", waiting_on: "CI", until: "2026-03-02T00:00:00Z" }).until).toBe("2026-03-02T00:00:00Z");
+    expect(() => l.setState("p1.1", "needs_owner", { actor: "superagent" })).toThrow("question");
+    expect(() => l.setState("p1.1", "dropped", { actor: "superagent" })).toThrow("reason");
+  });
+
+  it("dropping a step others depend on flags the plan for the owner", () => {
+    const l = mk();
+    l.createPlan({ title: "x", steps: [{ title: "A", done_when: merged() }, { title: "B", after: ["1"], done_when: merged() }] }, "superagent");
+    l.approvePlan("p1", "$ok", "superagent");
+    l.setState("p1.1", "dropped", { actor: "superagent", reason: "obsolete" });
+    expect(l.plan("p1")!.needs_owner).toContain("p1.2 depend on it");
+    expect(l.isStartable(l.step("p1.2")!)).toBe(false);
+  });
+
+  it("dependents become ready once, only when their dependencies are done", () => {
+    const l = mk();
+    l.createPlan({ title: "x", steps: [{ title: "A", done_when: merged(1) }, { title: "B", after: ["1"], done_when: merged() }] }, "superagent");
+    l.approvePlan("p1", "$ok", "superagent");
+    expect(l.readySteps().map((s) => s.id)).toEqual(["p1.1"]);
+    l.markReady("p1.1");
+    l.setState("p1.1", "active", { actor: "superagent" });
+    l.setState("p1.1", "done", { actor: "program", evidence: "e" });
+    expect(l.readySteps().map((s) => s.id)).toEqual(["p1.2"]);
+    l.markReady("p1.2");
+    expect(l.readySteps()).toEqual([]);
+  });
+
+  it("unknown dependency and malformed conditions are refused", () => {
+    const l = mk();
+    expect(() => l.createPlan({ title: "x", steps: [{ title: "a", after: ["9"], done_when: merged() }] }, "superagent")).toThrow(LedgerError);
+    expect(() => l.createPlan({ title: "x", steps: [{ title: "a", done_when: { type: "issue_closed", repo: "o/r" } as any }] }, "superagent")).toThrow("issue");
+  });
+
+  it("the state is rebuilt from the event log", () => {
+    const root = tmp();
+    const a = new Ledger(root, () => T0);
+    a.createPlan({ title: "x", steps: [{ title: "A", done_when: merged(1) }] }, "superagent");
+    a.setState("p1.1", "active", { actor: "superagent" });
+    a.addLink("p1.1", "https://example.org/pr/1", "superagent");
+    const before = a.steps();
+    a.close();
+    const b = new Ledger(root, () => T0); // replays events.jsonl
+    expect(b.steps()).toEqual(before);
+    expect(readFileSync(b.eventsPath, "utf8").trim().split("\n")).toHaveLength(4);
+  });
+
+  it("the superagent cannot record a verdict as its own", () => {
+    const l = mk();
+    expect(() => l.recordVerdict({ repo: "o/r", pr: 1, head: "h", verdict: "approve", by: "superagent" }, "superagent")).toThrow("does not review");
+  });
+});
