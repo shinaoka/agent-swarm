@@ -315,11 +315,11 @@ its job is the event loop above, the fixed tools and the context assembly.
   Someone who prefers Claude uses a Claude API key (the API credits included
   in the Max plan count).
 - **Built on an existing agent core, used as a library**, so that provider
-  support, streaming and tool calling are not ours to maintain. Proposed:
-  pi's libraries (the multi-provider LLM API layer and the agent loop), as
-  ordinary package dependencies. pi's CLI is neither used nor modified. The
-  alternative is the DeepSeek Harness framework that runs today, used the
-  same way; see [Open decisions](#open-decisions).
+  support, streaming and tool calling are not ours to maintain. Decided
+  (2026-11-28): pi's libraries (the multi-provider LLM API layer and the
+  agent loop), as ordinary package dependencies, in TypeScript. pi's CLI is
+  neither used nor modified. The ledger, the scheduler and `agentd` are
+  written in TypeScript too, so the framework is one package.
 - **Events in:** Koushi's agent IPC push subscription (#2132) for Matrix;
   its own scheduler for `schedules/` (see [Schedules](#schedules)).
 
@@ -661,7 +661,7 @@ profile) and #2160 (room state over IPC) are not needed by v2.
 
 ## Open decisions
 
-1. **Harness base:** pi's agent core, or the DeepSeek Harness framework.
+1. ~~**Harness base**~~ — decided: pi's libraries, TypeScript.
 2. **Run transcripts:** keep `runs/*.jsonl` forever (a few GB a year), or a
    limited time.
 3. **Weekly curation:** the superagent updates `MEMORY.md` and the monthly
