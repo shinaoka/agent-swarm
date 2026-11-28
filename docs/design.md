@@ -164,6 +164,57 @@ It has no shell and cannot edit code. Anything longer than a quick look goes
 to a worker. This is what keeps it responsive: it cannot start ten minutes of
 work, because it has no tool to do it with.
 
+### What is resident, and what wakes
+
+Two things are easy to confuse:
+
+- **Resident:** the `superagent` program. One small process on the
+  superagent machine, always running. It is not a model. It waits for events,
+  keeps the table of active runs, and starts runs. While it waits it costs
+  nothing.
+- **Not resident:** the conversation with the model. "Waking the superagent"
+  means that the program starts a **run** inside itself: it builds the
+  context, calls the LLM API in a loop with the fixed tools, and ends. The
+  model works only while it is being called.
+
+Workers are different. A worker is a real CLI process (Claude Code, Codex,
+pi) kept running by `agentd` in a terminal. A Matrix message reaches it
+through Koushi's plugin for that harness (for Claude Code, Channels), which
+types the message into the running session.
+
+One request, end to end:
+
+```mermaid
+sequenceDiagram
+  actor O as owner
+  participant K as Koushi (superagent machine)
+  participant S as superagent program
+  participant L as LLM API
+  participant A as agentd (worker machine)
+  participant W as worker (Claude Code, account w1)
+  O->>K: "#sir: sparse-ir-rs CI on macOS is red, find out why"
+  K->>S: wake row over the agent IPC
+  S->>S: start a run for this thread; read memory and thread
+  S->>L: context + tools
+  L-->>S: call worker_spawn
+  S->>A: ssh host agentd spawn claude --name job-17
+  A->>W: start Claude Code in a terminal; it joins Matrix as w1
+  L-->>S: call matrix_send (brief in #sir-work, mention w1; ack to owner)
+  S->>K: send both messages
+  K-->>O: "Started a worker on it"
+  K->>W: brief, through the Channels plugin
+  W->>W: investigates, opens a PR
+  W->>K: report in the job thread, mentioning the superagent
+  K->>S: wake row
+  S->>L: run for the job thread: report + context
+  S->>K: summary to the owner's thread
+  K-->>O: cause and fix PR
+```
+
+A scheduled job takes the same path from step 3 on: launchd runs the gate
+every ten minutes; only when its output changed does it tell the
+`superagent` program (over a local socket) to start a run in the job's lane.
+
 ### Runs, not a long-lived session
 
 There is no process that holds a conversation for weeks. Something happens
@@ -224,10 +275,12 @@ its job is the event loop above, the fixed tools and the context assembly.
 - **API keys, any provider.** The owner chooses the model in `project.toml`.
   Someone who prefers Claude uses a Claude API key (the API credits included
   in the Max plan count).
-- **Built on an existing agent core**, so that provider support, streaming and
-  tool calling are not ours to maintain. Proposed: pi's agent core (minimal,
-  multi-provider, extensible). The alternative is the DeepSeek Harness
-  framework that runs today; see [Open decisions](#open-decisions).
+- **Built on an existing agent core, used as a library**, so that provider
+  support, streaming and tool calling are not ours to maintain. Proposed:
+  pi's libraries (the multi-provider LLM API layer and the agent loop), as
+  ordinary package dependencies. pi's CLI is neither used nor modified. The
+  alternative is the DeepSeek Harness framework that runs today, used the
+  same way; see [Open decisions](#open-decisions).
 - **Events in:** Koushi's agent IPC push subscription (#2132) for Matrix; a
   local socket for timer triggers.
 
