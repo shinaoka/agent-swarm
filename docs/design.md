@@ -126,6 +126,7 @@ sparse-ir-memory/                local git repository, no remote
   tasks/state.sqlite             current task state; not in git; rebuilt from events
   ledger/decisions/*.jsonl       consequential decisions with the rule ids used
   ledger/verdicts/*.jsonl        rejections confirmed by the owner
+  proposals/<date>-<name>.md     proposed rule, gate or schedule changes, for the owner
   log/<date>/<run-id>.md         one file per run: what it did and why
   gates/<job>/<time>.out         a gate's output, saved only when it changed
   runs/<run-id>.jsonl            the full transcript of a run; not read normally
@@ -166,11 +167,40 @@ work itself. Its tools are fixed:
 | `subagent_start` | hand a review or other judgment to a subagent role; the result arrives later as an event |
 | `task_plan`, `task_add`, `task_update`, `task_query` | the task ledger; the program checks every change |
 | `memory_read`, `memory_write`, `memory_search` | its memory directory |
+| `scratch_read`, `scratch_write` | drafts in this run's scratch directory; nothing there can be run |
 | `config_read` | the project configuration |
 
 It has no shell and cannot edit code. Anything longer than a quick look goes
 to a worker. This is what keeps it responsive: it cannot start ten minutes of
 work, because it has no tool to do it with.
+
+### Where files go
+
+The superagent writes files, but never runs them. A one-off script, even a
+short one, is a worker's job.
+
+| What | Who | Where |
+| --- | --- | --- |
+| a script to write and run once (collect data, check something) | a worker | the worker's working directory |
+| drafts: an issue text, a report, a plan | the superagent | `scratch/<run-id>/` |
+| what must be kept | the superagent | memory: `log/`, `MEMORY.md`, ... |
+| a new gate, rule or schedule | the superagent proposes, the owner adopts | memory `proposals/`, then the configuration |
+
+- **Scratch** is `~/.local/state/agent-swarm/<project>/scratch/<run-id>/`,
+  outside the memory, because the memory is never edited or deleted and
+  drafts are. A run writes only in its own directory. Scratch directories are
+  deleted 30 days after their run ends; a run copies whatever must stay into
+  the memory before it ends.
+- **A worker's working directory** comes from its kind in `workers.toml` (for
+  example `~/work/sparse-ir/<job>/`), or from `--cwd` when it is started.
+- **A useful script becomes a gate by proposal.** A worker that wrote a
+  script worth repeating says so in its report. The superagent writes a
+  proposal into `proposals/`, and the owner copies it into `gates/` and
+  `schedules/` in the configuration. The configuration never contains what an
+  agent wrote directly.
+- Starting a worker for a small script costs a few seconds. If that proves
+  too slow, a long-lived utility worker on the superagent's machine can be
+  reused; the superagent itself does not get a way to run code.
 
 ### What is resident, and what wakes
 
