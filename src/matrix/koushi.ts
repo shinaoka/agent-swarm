@@ -3,10 +3,20 @@ import { MatrixMessage, MatrixPort, Mention, SendRequest } from "./types.js";
 
 export type Exec = (cmd: string, args: string[], stdin: string, signal?: AbortSignal) => Promise<string>;
 
+/** A failed tool call. The CLI exits non-zero and writes `koushi: <code>` to stderr, nothing else. */
+export class KoushiError extends Error {
+  constructor(readonly tool: string, readonly code: string, detail?: string) {
+    super(`koushi ${tool}: ${code}${detail ? ` (${detail})` : ""}`);
+  }
+}
+
+/** The error code out of the CLI's stderr (`koushi: <code>`); undefined when stderr is something else. */
+export const koushiErrorCode = (stderr: string): string | undefined => /^koushi: (\S+)\s*$/m.exec(stderr)?.[1];
+
 export const execWithStdin: Exec = (cmd, args, stdin, signal) =>
   new Promise((resolve, reject) => {
     const child = execFile(cmd, args, { maxBuffer: 16 * 1024 * 1024, signal }, (err, stdout, stderr) =>
-      err ? reject(new Error(`${cmd} ${args[0]}: ${stderr || err.message}`.trim())) : resolve(stdout),
+      err ? reject(new KoushiError(args[0] ?? "", koushiErrorCode(String(stderr)) ?? "exec_failed", String(stderr || err.message).trim().slice(0, 300))) : resolve(stdout),
     );
     child.stdin?.end(stdin);
   });
@@ -22,8 +32,14 @@ export class KoushiCli implements MatrixPort {
   private async call(tool: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<any> {
     const exec = this.o.exec ?? execWithStdin;
     const out = await exec(this.o.command, [tool, "--args-stdin", "--json", "--timeout", "60"], JSON.stringify({ account_id: this.o.accountId, ...args }), signal);
-    const j = JSON.parse(out);
-    return j.structuredContent ?? j;
+    // `koushi --json` prints {"schema_version":1,"tool":<tool>,"result":<structuredContent>[,"account_id":..]}.
+    // A failed call never gets here: the exit code is non-zero (see execWithStdin).
+    let j: any;
+    try { j = JSON.parse(out); } catch { throw new KoushiError(tool, "bad_output", "not JSON"); }
+    if (j?.schema_version !== 1 || j.tool !== tool || typeof j.result !== "object" || j.result === null) {
+      throw new KoushiError(tool, "bad_output", "not a schema_version 1 envelope for this tool");
+    }
+    return j.result;
   }
 
   async waitForMentions(cursor: string | undefined, timeoutMs: number, signal?: AbortSignal) {
