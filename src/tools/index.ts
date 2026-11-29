@@ -341,10 +341,11 @@ function superagentOnly(ctx: ToolContext): AgentTool<any>[] {
   return tools;
 }
 
-/** The `worker_*` tools: the interface is fixed now; phase 2 supplies `agentd` behind it. */
+/** The `worker_*` tools: each is a request to the dispatcher, which checks it against the rules of its caller and answers a refusal with its reason. */
 export function workerTools(w: WorkerPort): AgentTool<any>[] {
   return [
-    mk("worker_spawn", "Start a worker of a kind from workers.toml.", Type.Object({ kind: Type.String(), name: Type.String(), cwd: opt(Type.String()) }), (a) => w.spawn(a)),
+    mk("worker_spawn", "Start a worker of a kind. The dispatcher gives it a Koushi account and room first and refuses, with the reason, what its rules do not allow. A kind that needs the owner's yes takes the token the owner gave you as `approval`.",
+      Type.Object({ kind: Type.String(), name: Type.String({ description: "lower-case letters, digits, - and _" }), cwd: opt(Type.String({ description: "absolute; must lie under the directory the rules allow (default: that directory)" })), approval: opt(Type.String({ description: "the owner's approval token, for a kind that needs it" })) }), (a) => w.spawn(a)),
     mk("worker_list", "List workers: name, kind, state.", Type.Object({}), () => w.list()),
     mk("worker_tail", "The current screen and recent scrollback of a worker.", Type.Object({ name: Type.String(), lines: opt(Type.Integer()) }), (a) => w.tail(a)),
     mk("worker_send", "Type into a worker, for a stuck prompt. Conversation goes through Matrix.", Type.Object({ name: Type.String(), text: Type.String() }), (a) => w.send(a)),

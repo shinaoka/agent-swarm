@@ -709,6 +709,22 @@ needs_owner    = ["advisor"]       # a new advisor needs the owner's yes
 No judgment is made here: whether to start an agent at all, and for what, is
 the superagent's decision. The dispatcher only checks and carries it out.
 
+**Implementation decisions** (the contract above is unchanged; these are what the first implementation had to choose).
+
+- `dispatch.toml` also holds what the example above leaves out: `[koushi] owner_dir`, `[machine.*]` (local, or `ssh` and
+  `key`), `[kind.*]` (machine, Koushi template, slot accounts, senders, rooms) and an optional `cwd_root`. A kind is
+  known only if a `[kind.*]` defines it; `max_concurrent` may not exceed a kind's slots; `cwd_under` is required and
+  absolute. A broken file stops the dispatcher.
+- A caller is identified by a per-caller secret file (`callers/<caller>.secret`). The superagent has no more than its own.
+- `needs_owner` is an approval token the owner creates (`--dispatcher --approve kind:name`), for one kind and name, one
+  use, 24 hours. It is a bearer token, like the other secrets.
+- A worker's slot is chosen by the dispatcher from the kind's pool (a `slot_held` or `slot_in_use` slot is skipped).
+  The rooms are the kind's standing rooms: Koushi requires the owner to have joined the slot to them (owner-surface D15).
+- The agent is stopped before its profile is revoked, and its record is written before it is started, so an agent that
+  runs always has a profile and a crash leaves a record the dispatcher can reconcile. A worker `agentd` no longer runs
+  keeps its record (to be read) and loses its profile and its place in a limit.
+- It relies on `agentd list --json`.
+
 ### Where permissions are enforced
 
 | What | Where | Strength |

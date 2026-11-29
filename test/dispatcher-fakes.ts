@@ -1,0 +1,54 @@
+import { AgentdEntry, AgentdPort } from "../src/dispatcher/agentd.js";
+import { CreateProfile, OwnerPort, OwnerSurfaceError } from "../src/dispatcher/koushi-owner.js";
+
+/** Koushi's owner surface, in memory: the rules that matter here (a held slot, one profile per slot). */
+export class FakeOwner implements OwnerPort {
+  profiles = new Map<string, CreateProfile>();
+  held = new Set<string>();
+  creates: CreateProfile[] = [];
+  revokes: string[] = [];
+  failCreate?: Error;
+  failRevoke?: Error;
+  private n = 0;
+  async status() { return { role: "owner_surface", pool: [] }; }
+  async profileList() { return { profiles: [...this.profiles.keys()].map((id) => ({ profile_id: id, label: this.profiles.get(id)!.label })), held_slots: [...this.held] }; }
+  async create(p: CreateProfile) {
+    this.creates.push(p);
+    if (this.failCreate) throw this.failCreate;
+    if (this.held.has(p.slotAccount)) throw new OwnerSurfaceError("profile/create", "conflict", "slot_held");
+    if ([...this.profiles.values()].some((q) => q.slotAccount === p.slotAccount)) throw new OwnerSurfaceError("profile/create", "conflict", "slot_in_use");
+    const id = `prof_${++this.n}`;
+    this.profiles.set(id, p);
+    return { profileId: id };
+  }
+  async setSenders() {}
+  async setRooms() {}
+  async setWake() {}
+  async revoke(id: string) {
+    this.revokes.push(id);
+    if (this.failRevoke) throw this.failRevoke;
+    return this.profiles.delete(id);
+  }
+}
+
+export class FakeAgentd implements AgentdPort {
+  running = new Map<string, { machine: string; kind: string; cwd?: string }>();
+  starts: any[] = [];
+  killed: string[] = [];
+  sent: Array<[string, string]> = [];
+  fail?: Error;
+  listFails = false;
+  async spawn(machine: string, a: { kind: string; name: string; cwd?: string }) {
+    if (this.fail) throw this.fail;
+    this.starts.push({ machine, ...a });
+    this.running.set(a.name, { machine, kind: a.kind, cwd: a.cwd });
+  }
+  async list(machine: string): Promise<AgentdEntry[]> {
+    if (this.listFails) throw new Error("ssh: timeout");
+    return [...this.running].filter(([, v]) => v.machine === machine).map(([name, v]) => ({ name, kind: v.kind, state: "running" }));
+  }
+  async tail(_m: string, name: string) { return `screen of ${name}`; }
+  async send(_m: string, name: string, text: string) { this.sent.push([name, text]); }
+  async kill(_m: string, name: string) { this.killed.push(name); this.running.delete(name); }
+}
+
