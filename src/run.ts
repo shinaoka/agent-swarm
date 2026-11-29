@@ -7,18 +7,26 @@ import { dirname } from "node:path";
 
 /** One thing that reached a lane: a message, a gate's diff, a result, a ready step, a stall report. */
 export interface InboundItem {
-  kind: "owner" | "other" | "gate" | "subagent_result" | "step_ready" | "stall" | "digest" | "system";
+  kind: "owner" | "other" | "gate" | "subagent_result" | "step_ready" | "stall" | "digest" | "system"
+  // advisor lanes: a question, a worker's report to record, the difference a patrol gate found
+  | "ask" | "debrief" | "patrol_diff";
   text: string;
   eventId?: string;
   senderId?: string;
+  /** The room the message came in; an advisor replies there. */
+  roomId?: string;
   /** The thread the message belongs to; its cursor moves when the message is handled. */
   thread?: string;
 }
 
 export function formatItem(i: InboundItem): string {
-  const who = i.kind === "owner" ? `owner, event ${i.eventId}` : i.kind === "other" ? `${i.senderId}, event ${i.eventId}` : i.kind;
+  const from = `${i.senderId}, event ${i.eventId}`;
+  const who = i.kind === "owner" ? `owner, event ${i.eventId}` : i.kind === "other" || i.kind === "ask" ? from : i.kind === "debrief" || i.kind === "patrol_diff" ? `${i.kind} from ${from}` : i.kind;
   return `[${who}]\n${i.text}`;
 }
+
+/** A message the run must answer: the owner's, or an advisor's question. */
+export const needsAnswer = (i: InboundItem): boolean => i.kind === "owner" || i.kind === "ask";
 
 export interface RunOptions {
   id: string;
@@ -107,7 +115,7 @@ export async function executeRun(o: RunOptions): Promise<RunOutcome> {
   let answerNudged = false;
   const told = new Set<string>();
   const sentAt = new Map<InboundItem, number>(); // owner items -> owner-room sends when they reached the context
-  const track = (items: InboundItem[]) => { if (o.answers) for (const i of items) if (i.kind === "owner") sentAt.set(i, o.answers.sends()); };
+  const track = (items: InboundItem[]) => { if (o.answers) for (const i of items) if (needsAnswer(i)) sentAt.set(i, o.answers.sends()); };
   track(delivered);
   let exemptUsed = 0; // exempt calls made since the budget ran out
   const exempt = new Set(o.budgetExempt ?? ["matrix_send", "task_update", "task_add", "memory_write"]);
@@ -162,9 +170,9 @@ export async function executeRun(o: RunOptions): Promise<RunOutcome> {
     const items = o.inbox.drain();
     if (!items.length) return [];
     delivered.push(...items);
-    if (items.some((i) => i.kind === "owner")) answerNudged = false;
+    if (items.some(needsAnswer)) answerNudged = false;
     track(items);
-    if (items.some((i) => i.kind === "owner")) { calls = 0; toolMs = 0; exemptUsed = 0; o.onOwnerArrived?.(); }
+    if (items.some(needsAnswer)) { calls = 0; toolMs = 0; exemptUsed = 0; o.onOwnerArrived?.(); }
     return items.map((i) => userMsg(formatItem(i), now()));
   };
 
@@ -197,7 +205,7 @@ export async function executeRun(o: RunOptions): Promise<RunOutcome> {
       if (open.length && out.status === "idle") {
         if (!answerNudged) {
           answerNudged = true;
-          return [userMsg(`[system]\nThese owner messages have not been answered in the owner's room: ${open.map((i) => i.eventId).join(", ")}. Answer each with matrix_send to the owner room before you finish.`, now())];
+          return [userMsg(`[system]\nThese messages have not been answered: ${open.map((i) => i.eventId).join(", ")}. Answer each with matrix_send (to the owner room, if you are the superagent) before you finish.`, now())];
         }
         // Still unanswered: the program says so itself and ends the run.
         const sent = await fallbackAll("the model finished without sending a reply");
