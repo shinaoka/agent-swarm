@@ -360,3 +360,49 @@ describe("a failed read of a mention", () => {
     f.reg.unregister();
   });
 });
+
+describe("ticks", () => {
+  it("do not overlap: a tick that is still running makes the next one skip", async () => {
+    const f = faux();
+    let fire!: () => void;
+    const matrix = new FakeMatrix();
+    const d = new Daemon({
+      configDir: makeConfigDir(), memoryDir: tmp(), stateDir: tmp(), matrix, gh: new FakeGh(), gateRunner: async () => ({ code: 0, out: "" }),
+      packages: { published: async () => false }, resolveModel: () => f.reg.getModel(), log: () => {},
+      interval: (fn) => { fire = fn; return () => {}; },
+    });
+    let release!: () => void;
+    let started = 0;
+    d.scheduler.tick = async () => { started++; await new Promise<void>((r) => { release = r; }); return []; };
+    (d as any).reloadConfig = () => false;
+    (d as any).feedLoop = async () => {};
+    await d.start();
+    fire(); fire(); fire(); // the interval fires while the first tick is still going
+    await sleep(10);
+    expect(started).toBe(1);
+    release();
+    await sleep(10);
+    fire();
+    await sleep(10);
+    expect(started).toBe(2);
+    release();
+    await d.stop();
+    f.reg.unregister();
+  });
+
+  it("the digest only reads: it settles no step", async () => {
+    const f = faux();
+    const { d, gh } = boot(f);
+    gh.tags.add("v1");
+    d.ledger.createPlan({ title: "x", steps: [{ title: "A", done_when: { type: "tag_exists", repo: "org/repo", tag: "v1" } }] }, "superagent");
+    d.ledger.setState("p1.1", "active", { actor: "superagent" });
+    router(f, { parent: [f.say("posted")] });
+    await d.digest();
+    await d.lanes.idle();
+    expect(d.ledger.step("p1.1")!.state).toBe("active");
+    await d.stallTick();
+    await d.lanes.idle();
+    expect(d.ledger.step("p1.1")!.state).toBe("done");
+    f.reg.unregister();
+  });
+});

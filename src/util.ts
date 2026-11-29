@@ -121,6 +121,15 @@ export function lineDiff(prev: string, next: string): string {
   return [...a.filter((l) => !bs.has(l)).map((l) => `- ${l}`), ...b.filter((l) => !as.has(l)).map((l) => `+ ${l}`)].join("\n");
 }
 
+/** Reject with a plain Error when `p` has not settled in `ms`. The caller's work is not cancelled; pass a signal for that. */
+export function withTimeout<T>(p: Promise<T>, ms: number, what: string, onTimeout?: () => void): Promise<T> {
+  let t: NodeJS.Timeout;
+  const timer = new Promise<never>((_, rej) => {
+    t = setTimeout(() => { onTimeout?.(); rej(new Error(`${what} timed out after ${Math.round(ms / 1000)}s`)); }, ms);
+  });
+  return Promise.race([p, timer]).finally(() => clearTimeout(t));
+}
+
 export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 /** An async queue: push from anywhere, wait with a timeout. */

@@ -137,4 +137,17 @@ describe("a run", () => {
     expect(out.limit).toBe("ceiling");
     f.reg.unregister();
   });
+
+  it("turns a tool that hangs into a tool failure, and the run goes on", async () => {
+    const f = faux();
+    const { o } = opts(f, { requireAck: false, toolTimeoutMs: 50 });
+    let aborted = false;
+    o.tools = o.tools.map((t: any) => (t.name === "gh" ? { ...t, execute: (_i: string, _p: any, signal?: AbortSignal) => new Promise(() => { signal?.addEventListener("abort", () => { aborted = true; }); }) } : t));
+    f.reg.setResponses([f.call("gh", {}), f.say("recovered")]);
+    const out = await executeRun(o);
+    expect(out.tools).toEqual([{ name: "gh", ok: false }]);
+    expect(out.finalText).toBe("recovered");
+    expect(aborted).toBe(true);
+    f.reg.unregister();
+  });
 });

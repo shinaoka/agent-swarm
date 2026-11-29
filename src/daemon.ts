@@ -35,6 +35,10 @@ export interface DaemonOptions {
   resolveModel?: (spec: string) => Model<any>;
   streamFn?: StreamFn;
   clock?: Clock;
+  /** Kill a `gh` call after this long; default 60 s. */
+  ghTimeoutMs?: number;
+  /** Call `fn` every `ms`; returns the stop function. Tests inject one that fires by hand. */
+  interval?: (fn: () => void, ms: number) => () => void;
   log?: (m: string) => void;
 }
 
@@ -85,7 +89,8 @@ export class Daemon {
   /** Bumped when `polled` is reset, so a poll already in flight does not move it forward again. */
   private epoch = 0;
   private abort = new AbortController();
-  private timers: NodeJS.Timeout[] = [];
+  private stopTicks?: () => void;
+  private ticking = false;
   private log: (m: string) => void;
   private lastStallText = new Map<string, string>();
 
@@ -99,7 +104,7 @@ export class Daemon {
     this.cursors = cursorState(o.stateDir);
     this.spend = new Spend(spendState(o.stateDir), this.clock);
     this.threadLog = new ThreadLog(o.stateDir);
-    this.gh = o.gh ?? new GhCli();
+    this.gh = o.gh ?? new GhCli(o.ghTimeoutMs);
     for (const i of this.memory.instructions()) this.ownerEventIds.add(i.event_id);
     this.ledger.ownerEvents = (id) => this.ownerEventIds.has(id);
 
@@ -302,7 +307,7 @@ export class Daemon {
   }
 
   async digest(): Promise<void> {
-    const stalled = (await stallCheck(this.ledger, this.world, this.memory, this.cfg.project.stall, this.clock())).stalled;
+    const stalled = (await stallCheck(this.ledger, this.world, this.memory, this.cfg.project.stall, this.clock(), { readOnly: true })).stalled;
     const text = buildDigest(this.ledger, this.memory, stalled);
     if (!text) return;
     this.ledger.digestPosted();
@@ -315,22 +320,30 @@ export class Daemon {
     this.log(`serving "${this.cfg.project.name}", rules ${this.cfg.rulesHash.slice(0, 12)}`);
     const missed = await this.scheduler.catchUp();
     if (missed.length) this.log(`caught up jobs: ${missed.join(", ")}`);
-    this.timers.push(setInterval(() => { void this.tickSafe(); }, 30_000));
+    this.stopTicks = (this.o.interval ?? ((fn, ms) => { const t = setInterval(fn, ms); return () => clearInterval(t); }))(() => { void this.tickSafe(); }, 30_000);
     void this.feedLoop();
   }
 
+  /** One tick at a time: a tick that outlasts the interval is not joined by another (two settles would race). */
   async tickSafe(): Promise<void> {
+    if (this.ticking) {
+      this.log("tick: the previous one is still running, skipped");
+      return;
+    }
+    this.ticking = true;
     try {
       this.reloadConfig();
       await this.scheduler.tick();
     } catch (e) {
       this.log(`tick: ${(e as Error).message}`);
+    } finally {
+      this.ticking = false;
     }
   }
 
   async stop(): Promise<void> {
     this.abort.abort();
-    for (const t of this.timers) clearInterval(t);
+    this.stopTicks?.();
     await this.lanes.idle();
     this.memory.commit("stop");
   }

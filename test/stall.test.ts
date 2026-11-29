@@ -95,6 +95,23 @@ describe("stall check", () => {
   });
 });
 
+describe("a read-only check", () => {
+  it("settles nothing and marks nothing ready; the ten-minute check still does both afterwards", async () => {
+    const s = setup();
+    s.gh.tags.add("v1");
+    s.ledger.createPlan({ title: "x", steps: [{ title: "A", done_when: { type: "tag_exists", repo: "org/repo", tag: "v1" } }, { title: "B", after: ["1"], done_when: { type: "owner_confirms" } }] }, "superagent");
+    s.ledger.approvePlan("p1", "$ok", "superagent");
+    s.ledger.setState("p1.1", "active", { actor: "superagent" });
+    const ro = await stallCheck(s.ledger, s.world, s.memory, TH, at("2026-03-01T00:00:00Z"), { readOnly: true });
+    expect(ro.finished).toEqual([]);
+    expect(s.ledger.step("p1.1")!.state).toBe("active");
+    expect(s.ledger.step("p1.2")!.ready_notified).toBeFalsy();
+    const full = await s.tick("2026-03-01T00:10:00Z");
+    expect(full.finished.map((x) => x.id)).toEqual(["p1.1"]);
+    expect(full.ready.map((x) => x.id)).toEqual(["p1.2"]);
+  });
+});
+
 describe("morning digest", () => {
   it("says only what changed, what is stalled and what needs the owner; nothing when quiet", () => {
     const s = setup();
