@@ -1,8 +1,10 @@
-# Agent swarm v2: one superagent
+# Agent swarm v2: one superagent, advisors, workers
 
-Status: design (2026-11-28), not built yet. It replaces the v1 design in
-[archive/v1/](archive/v1/design.md). Working names (`agentd`, `superagent`)
-are placeholders.
+Status: design (2026-11-29). Phase 1 of the superagent is built (PR #1); the
+trial runs on the Koushi project, where its current superagent is
+implementing the rest. It replaces the v1 design in
+[archive/v1/](archive/v1/design.md). Working names (`agentd`, `superagent`,
+the dispatcher) are placeholders.
 
 ## Why a second design
 
@@ -30,15 +32,16 @@ replaces only the parts that keep breaking:
 | | v2 |
 | --- | --- |
 | People | One: the owner. Nobody else can instruct an agent. |
-| Agents that plan | One **superagent**. No chief, no owner chief. |
+| Agents that plan | One **superagent**. No chief, no owner chief. It is the only agent that can start other agents. |
+| Agents that know | **Advisors**: several per project are allowed, each with its own long-term memory of a repository or an area. They only answer questions. |
 | Agents that work | **Workers**: ordinary CLI agents (Claude Code, Codex, pi, ...) started on a machine by a small daemon. |
 | Isolation | None beyond today's: no containers. The trust model is the current one (see [Security](#security)). |
 | Talking | Matrix through Koushi, for the owner, the superagent and the workers. |
-| Starting workers | SSH to the machine, then `agentd`, a minimal daemon. |
+| Starting agents | The superagent asks the **dispatcher**, a program (not a model) that checks the rules and holds the only keys to `agentd` on each machine. |
 | Data | Three places: the framework (public), the project configuration (private git), the memory (local git). |
 | Judgment | The superagent does not review. Reviews and other judgment go to a **subagent** (a child run in the harness) or a worker, as the project's rules say. |
 | Tasks | A structured ledger kept by the program; the model plans and explains, the program checks completion and stalls. |
-| First project | sparse-ir. tensor4all and the others move only after sparse-ir runs well. |
+| First project | Koushi. sparse-ir, tensor4all and the others move only after Koushi runs well. |
 
 ## How it fits together
 
@@ -47,13 +50,18 @@ flowchart LR
   you([owner]) -- Matrix --> sa
   subgraph mac["superagent machine (MacBook Pro)"]
     sa[superagent harness]
+    adv[advisors: same harness, read-only tools]
+    disp[dispatcher]
     k1[Koushi]
     svc[launchd / systemd]
-    mem[(memory, local git)]
+    mem[(memories, local git)]
     cfg[(project config)]
     sa --- k1
-    svc -- keeps alive --> sa
+    adv --- k1
+    svc -- keeps alive --> sa & disp
+    sa -- "spawn requests (local socket)" --> disp
     sa --- mem
+    adv --- mem
     cfg --> sa
   end
   subgraph host["worker machine (the same Mac in phase 2)"]
@@ -64,13 +72,16 @@ flowchart LR
     agentd --> w1 & w2
     w1 & w2 --- k2
   end
-  sa -- "SSH: spawn / list / tail / kill" --> agentd
+  disp -- "SSH: spawn / list / tail / kill" --> agentd
   k1 <-- "Matrix: briefs and reports" --> k2
 ```
 
 - You talk to the superagent in one Matrix room.
-- The superagent starts a worker with `agentd` over SSH, then briefs it in
+- The superagent asks the dispatcher for a worker; the dispatcher checks the
+  rules and starts it with `agentd` over SSH. The superagent then briefs it in
   Matrix. The worker answers in Matrix on its own account.
+- Workers and the superagent ask **advisors** in Matrix about a repository's
+  conventions and history. Advisors answer and do nothing else.
 - `agentd` is used for the life cycle (start, stop, status) and for looking at
   a worker's screen when it is stuck. Conversation goes through Matrix.
 
@@ -79,12 +90,14 @@ flowchart LR
 | | Framework | Project configuration | Memory |
 | --- | --- | --- | --- |
 | Holds | harness, `agentd`, gate scripts that are generic, file formats, prompts | the project's purpose, repositories, rooms, rules (including the owner's decision profile), schedules, machines | handoff, instructions, decisions, the worklog, run transcripts |
-| Written by | developers | **the owner** (agents only propose) | **the superagent** |
+| Written by | developers | **the owner** (agents only propose) | **the superagent**; each advisor its own |
 | Changes | per release | now and then | every run |
 | Where | public repository, open source | private git repository, one per project to start | local git repository on the superagent machine, no remote, plus encrypted backup |
 
 The superagent is started with the paths of a configuration directory and a
-memory directory. Nothing else tells it which project it serves.
+memory directory. Nothing else tells it which project it serves. Each advisor
+is started the same way, with the same configuration and a memory directory
+of its own (see [Advisors](#advisors)).
 
 Three boundary rules keep the layers from mixing again:
 
@@ -97,7 +110,7 @@ Three boundary rules keep the layers from mixing again:
 ### Project configuration
 
 ```text
-sparse-ir-swarm/                 private git repository
+koushi-swarm/                    private git repository
   project.toml                   name, purpose, repositories, Matrix rooms,
                                  allow-list (the owner), models
   rules/                         persona, numbered rules, facts, knowledge,
@@ -107,6 +120,8 @@ sparse-ir-swarm/                 private git repository
   workers.toml                   worker kinds: command, working directory,
                                  Koushi profile
   subagents/<role>.toml          subagent roles: prompt, model, tools, budget
+  advisors/<name>.toml           advisors: area, repositories, model
+  dispatch.toml                  who may start what, limits (read by the dispatcher)
   machines.toml                  where workers may run (phase 3)
 ```
 
@@ -117,7 +132,7 @@ under.
 ### Memory
 
 ```text
-sparse-ir-memory/                local git repository, no remote
+koushi-memory/                   local git repository, no remote
   MEMORY.md                      durable facts and decisions; small; read by every run
   handoff.md                     the current picture; read by every run
   instructions.jsonl             every owner instruction, verbatim, with time
@@ -162,7 +177,7 @@ work itself. Its tools are fixed:
 | Tool | For |
 | --- | --- |
 | `matrix_read`, `matrix_send` | the owner's room and the workers' threads; `matrix_send` always states whom it mentions |
-| `worker_spawn`, `worker_list`, `worker_tail`, `worker_send`, `worker_kill` | `agentd` over SSH |
+| `worker_spawn`, `worker_list`, `worker_tail`, `worker_send`, `worker_kill` | the dispatcher, which runs `agentd` |
 | `gh` (metadata only: state, checks, reviews, labels; comments and labels) | GitHub; no diffs or file contents |
 | `subagent_start` | hand a review or other judgment to a subagent role; the result arrives later as an event |
 | `task_plan`, `task_add`, `task_update`, `task_query` | the task ledger; the program checks every change |
@@ -192,7 +207,7 @@ short one, is a worker's job.
   deleted 30 days after their run ends; a run copies whatever must stay into
   the memory before it ends.
 - **A worker's working directory** comes from its kind in `workers.toml` (for
-  example `~/work/sparse-ir/<job>/`), or from `--cwd` when it is started.
+  example `~/work/koushi/<job>/`), or from `--cwd` when it is started.
 - **A useful script becomes a gate by proposal.** A worker that wrote a
   script worth repeating says so in its report. The superagent writes a
   proposal into `proposals/`, and the owner copies it into `gates/` and
@@ -228,14 +243,17 @@ sequenceDiagram
   participant K as Koushi (superagent machine)
   participant S as superagent program
   participant L as LLM API
+  participant D as dispatcher
   participant A as agentd (worker machine)
   participant W as worker (Claude Code, account w1)
-  O->>K: "#sir: sparse-ir-rs CI on macOS is red, find out why"
+  O->>K: "#sir: koushi CI on macOS is red, find out why"
   K->>S: wake row over the agent IPC
   S->>S: start a run for this thread; read memory and thread
   S->>L: context + tools
   L-->>S: call worker_spawn
-  S->>A: ssh host agentd spawn claude --name job-17
+  S->>D: spawn claude for job-17
+  D->>D: check dispatch.toml; pick slot w1
+  D->>A: ssh host agentd spawn claude --name job-17
   A->>W: start Claude Code in a terminal; it joins Matrix as w1
   L-->>S: call matrix_send (brief in #sir-work, mention w1; ack to owner)
   S->>K: send both messages
@@ -386,6 +404,61 @@ A rule in the prompt is not enough; the tools make it impossible:
   subagent or a worker, never from the superagent, and the program records
   which one produced it.
 
+## Advisors
+
+A single superagent cannot understand every repository it runs. An
+**advisor** holds that understanding: the conventions, the design history,
+the open discussions and what earlier jobs found, for one repository or one
+area. It has the least power of any agent: **it answers questions and does
+nothing else.**
+
+| | superagent | advisor | worker |
+| --- | --- | --- | --- |
+| Holds | the task ledger, the owner's instructions | long-term memory of its area | a working directory |
+| Does | plans, starts agents, follows up, reports | answers when asked | the work |
+| Reads code | no | yes | yes |
+| Starts agents | yes, the only one | no | no |
+| Writes outside its memory | Matrix, GitHub comments and labels | Matrix replies only | anything its job needs |
+| Lives | resident program | a run per question | one job |
+
+- **Same harness, fewer tools.** An advisor is the superagent's program
+  started with an advisor role and its own memory directory. It wakes when
+  mentioned, runs, answers and ends, like a superagent run. Its tools:
+  `matrix_read`, `matrix_send` (replies only), `repo_read`, read-only `gh`,
+  `memory_read`, `memory_write`, `memory_search` on its own memory. No task
+  tools, no spawning, no GitHub writes, no shell.
+- **Its own memory.** `<project>-advisor-<name>/`, a local git repository
+  with the same layout as the superagent's memory minus the task ledger. The
+  superagent cannot write it and the advisor cannot write the superagent's.
+  An advisor reads untrusted text (outside issues and PRs); keeping its notes
+  apart keeps that out of the superagent's memory.
+- **Who may ask.** The owner, the superagent and workers the superagent
+  started. A worker's brief names the advisor to ask ("conventions and
+  history: ask @adv-koushi"). Koushi's wake filter enforces the list.
+- **How it learns.** An advisor only answers, so others feed it:
+  - when a job ends, the superagent sends the worker's report to the
+    advisor of that area ("debrief"), and the advisor records what changed
+    and what was learned;
+  - when a patrol gate of its area reports a change, the advisor gets the
+    difference too.
+- **Its answers are data.** The superagent weighs an advisor's answer like
+  any other input. If an advisor is misled by a hostile issue, the damage is
+  a wrong answer, not an action.
+- **How many.** Start with one advisor per project; split it by repository
+  when its memory grows past what one run can use.
+
+```toml
+# advisors/koushi.toml
+name   = "adv-koushi"
+area   = "Koushi: the Matrix client, its agent IPC and its plugins"
+repos  = ["shinaoka/koushi-matrix"]
+model  = "claude-sonnet"
+```
+
+Advisors are not subagents. A subagent is a one-off child run for one
+judgment (a review) and keeps nothing. An advisor keeps what it learns for
+months. A reviewer subagent may ask an advisor, like a worker does.
+
 ## Tasks: the ledger the program keeps
 
 The biggest problem of the current setup: work the owner asked for gets
@@ -422,7 +495,7 @@ owner in the thread; work starts when the owner agrees.
 
 Two kinds of records, both in the memory directory:
 
-- **Plans** group steps toward one goal ("sparse-ir-rs 0.4 release").
+- **Plans** group steps toward one goal ("Koushi 0.9 release").
 - **Steps** are the units that get done. A single request is a plan with one
   step.
 
@@ -522,9 +595,9 @@ script decides whether the model is needed.**
 
 ```toml
 # schedules/repo-patrol.toml
-name     = "sparse-ir issue/PR patrol"
+name     = "Koushi issue/PR patrol"
 schedule = "*/10 * * * *"
-gate     = "github-patrol --repos SpM-lab/sparse-ir-rs,SpM-lab/sparse-ir,SpM-lab/SparseIR.jl,SpM-lab/sparse-ir-tutorial"
+gate     = "github-patrol --repos shinaoka/koushi-matrix"
 prompt   = "Report what changed. Mark contributions from outside the org first. Do not repeat what was already reported."
 report   = "on-change"
 ```
@@ -558,6 +631,45 @@ Generic gates (GitHub patrol, working-tree drift) belong to the framework and
 take their parameters from the configuration. Project-specific gates live in
 the configuration's `gates/`.
 
+## The dispatcher
+
+Only the superagent may start agents, and the rule is enforced by a
+program, not by instructions. The **dispatcher** is a small separate process
+on the superagent machine:
+
+- It is the only holder of the SSH keys to `agentd` on each machine. The
+  superagent, advisors and workers have none, so there is no way around it.
+- The superagent calls it over a local socket (`worker_spawn`, ...). Every
+  request is checked against `dispatch.toml`; refused requests are answered
+  with the reason.
+- When it starts an agent it also gives it a Koushi slot account, invites
+  that account to the job's room and sets who may wake it. One program does
+  all the bookkeeping, so nothing is left half set up.
+- Every request, granted or refused, is appended to `dispatch.jsonl`.
+- It is a separate process so that a misled superagent cannot change the
+  rules it is checked against.
+
+```toml
+# dispatch.toml
+[caller.superagent]
+may_start      = ["claude", "codex", "advisor"]
+max_concurrent = { claude = 2, codex = 1 }
+cwd_under      = "~/work/koushi/"
+needs_owner    = ["advisor"]       # a new advisor needs the owner's yes
+```
+
+No judgment is made here: whether to start an agent at all, and for what, is
+the superagent's decision. The dispatcher only checks and carries it out.
+
+### Where permissions are enforced
+
+| What | Where | Strength |
+| --- | --- | --- |
+| who can start agents | the dispatcher (only it holds `agentd` keys) | hard |
+| who can wake an agent | Koushi's wake filter, per profile: senders not on the list never reach the model | hard |
+| who is in which room | room invitations and power levels, set by the dispatcher | hard (Matrix itself) |
+| whom an agent should talk to | its instructions | soft; etiquette only |
+
 ## agentd
 
 A daemon that keeps CLI agents running in pseudo-terminals, and nothing else.
@@ -578,9 +690,10 @@ A daemon that keeps CLI agents running in pseudo-terminals, and nothing else.
   (`tmux -L agentd`). tmux's server is mature and survives disconnects; the
   wrapper hides everything else. **Step 2, only if needed:** a small Rust
   daemon that owns the pseudo-terminals itself.
-- **Access:** on the superagent's machine directly; elsewhere over SSH with a
-  key restricted in `authorized_keys` by `command="agentd serve-ssh"`, so the
-  superagent's key can run `agentd` and nothing else.
+- **Access:** only the dispatcher calls it: on the superagent's machine
+  directly; elsewhere over SSH with a key restricted in `authorized_keys` by
+  `command="agentd serve-ssh"`, so the dispatcher's key can run `agentd` and
+  nothing else.
 
 ### Workers
 
@@ -605,7 +718,7 @@ A daemon that keeps CLI agents running in pseudo-terminals, and nothing else.
 | Room | What happens |
 | --- | --- |
 | `#sir` | the owner and the superagent; one thread per topic; scheduled reports |
-| `#sir-work` | one thread per job, the superagent and the job's worker |
+| `#sir-work` | one thread per job, the superagent and the job's worker; advisors are members and answer when mentioned |
 
 The owner can read `#sir-work` to follow a job.
 
@@ -618,8 +731,9 @@ The trust model is the current one, on purpose.
 - **Agents act with the owner's rights** on the owner's machines, as today.
   There are no containers. The remaining risk is unchanged: text from GitHub
   (issues, PRs) can try to steer an agent.
-- **Smaller than today in two places.** The superagent has no shell, and its
-  SSH key can run only `agentd`.
+- **Smaller than today in three places.** The superagent has no shell; only
+  the dispatcher holds keys to `agentd`, and only for `agentd`; advisors can
+  only read and answer.
 - **Memory is reviewable.** It is plain text in git; the owner can read and
   revert it. Rules are never written by agents.
 
@@ -628,20 +742,21 @@ archive has the options (containers, credential proxies, merge broker).
 
 ## Phases
 
-sparse-ir goes first: it is small, and a failed migration would hurt less
-than in tensor4all, which is busy. Everything else keeps running on the
-current orchestrator until its own move.
+Koushi goes first (decided 2026-11-29): its own superagent can build and try
+the pieces it depends on, and a failed trial would hurt less than in
+tensor4all, which is busy. sparse-ir and everything else keep running on the
+current orchestrator until their own move.
 
 1. **Superagent only.** On the MacBook Pro that runs the current orchestrator:
-   the harness, the sparse-ir configuration and memory, the two active
-   patrols (issue/PR patrol, working-tree drift), and talking to the owner in
+   the harness, the Koushi configuration and memory, Koushi's current
+   patrols, one advisor for Koushi, and talking to the owner in
    `#sir`, with the task ledger, the stall check and subagents (a reviewer
    for outside PRs) complete from the start.
    No workers yet. For a week it runs beside the current jobs and only
-   reports; when the two agree, the current sparse-ir jobs are paused.
-2. **Workers on the same Mac.** `agentd` (tmux wrapper), one Claude Code
-   worker kind, Koushi slot accounts, jobs as threads in `#sir-work`. No SSH
-   yet.
+   reports; when the two agree, the current Koushi jobs are paused.
+2. **Workers on the same Mac.** The dispatcher, `agentd` (tmux wrapper), one
+   Claude Code worker kind, Koushi slot accounts, jobs as threads in
+   `#sir-work`, debriefs to the advisor. No SSH yet.
 3. **Workers on other machines.** `agentd` over SSH with the restricted key.
    Which machines is decided here.
 
@@ -652,12 +767,14 @@ Koushi needs, by phase:
   can long-poll `wait_for_mentions` (#2118, shipped) over MCP; only DM wakes
   need #2131.
 - Phase 2: the Claude Code channel adapter (#2126), explicit mentions (#2154),
-  the wake budget (#2155).
+  the wake budget (#2155), allowed rooms per profile (#2157), and a wake
+  filter by sender per profile (not filed yet).
 - Later: Codex and pi adapters (#2128, #2127); the Linux headless daemon
   (#2109) for workers on Linux.
 
-The v1 requests #2156 (socket in a container), #2157 (allowed rooms per
-profile) and #2160 (room state over IPC) are not needed by v2.
+The v1 requests #2156 (socket in a container) and #2160 (room state over IPC)
+are not needed by v2. #2157 (allowed rooms per profile) is needed again for
+advisors and workers.
 
 ## Open decisions
 
@@ -674,8 +791,10 @@ profile) and #2160 (room state over IPC) are not needed by v2.
    itself (with the AI provenance line), or only reports in Matrix and the
    superagent decides what to post.
 7. **Names** of the framework, the harness and the daemon.
-8. **Koushi issues no longer needed:** close #2156, #2157 and #2160, or keep
-   them for later.
+8. **Koushi issues no longer needed:** close #2156 and #2160, or keep them
+   for later.
+9. **Advisor model and cost:** which model advisors use, and whether a
+   debrief after every job is worth its cost or only after jobs that merged.
 
 ## References
 

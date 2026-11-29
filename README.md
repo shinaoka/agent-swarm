@@ -7,12 +7,15 @@ Status: phase 1 (the superagent alone, no workers) is implemented; phases 2 and 
 One **superagent** runs a project for its owner. You talk to it in a Matrix
 room. It does not do the work itself: it starts **workers** (Claude Code,
 Codex, pi, ...) on your machines with a small daemon, briefs them in Matrix,
-follows up, and tells you the result. Scheduled patrols wake it only when
-something changed.
+follows up, and tells you the result. **Advisors** keep long-term knowledge of
+a repository and answer questions from the superagent and workers; they can
+do nothing else. Only the superagent can start agents, through the
+**dispatcher**, a program that enforces the rules. Scheduled patrols wake the
+superagent only when something changed.
 
 ## What it looks like
 
-- You write in `#sir`: "sparse-ir-rs: the CI on macOS is red since yesterday.
+- You write in `#sir`: "koushi: the CI on macOS is red since yesterday.
   Find out why." The superagent answers within seconds that it started a
   worker, and later reports the cause and the fix PR.
 - Every ten minutes a script checks the repositories. When something changed,
@@ -27,13 +30,17 @@ something changed.
 | | What it is |
 | --- | --- |
 | superagent | a small harness of our own on an LLM API; plans, delegates, reports; no shell |
+| advisors | the same harness with read-only tools and their own memory; answer questions only |
+| dispatcher | a small program, the only holder of `agentd` keys; checks who may start what |
 | `agentd` | a minimal daemon that keeps CLI agents running in terminals; reached over SSH |
 | workers | ordinary CLI agents, each with its own Matrix account through Koushi |
 | Koushi | holds the Matrix accounts and wakes agents |
 | project configuration | a private git repository: purpose, rules, schedules, machines |
 | memory | a local git repository written by the superagent, kept forever |
 
-sparse-ir is the first project. Others move after it runs well.
+Koushi is the first project; its current superagent is building the rest.
+Others move after it runs well. Advisors and the dispatcher are designed but
+not implemented yet.
 
 ## Phase 1: running it
 
