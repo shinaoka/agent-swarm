@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { Job, JobRunRequest, Scheduler } from "../src/scheduler.js";
 import { Memory } from "../src/memory.js";
 import { JsonState, JobData } from "../src/state.js";
-import { githubPatrol } from "../src/gates/patrol.js";
+import { githubPatrol, isMember } from "../src/gates/patrol.js";
 import { FakeGh, issue, pr, tmp } from "./helpers.js";
 
 function setup(outputs: Array<{ code: number; out: string }>) {
@@ -75,16 +75,35 @@ describe("scheduler and gates", () => {
 describe("github-patrol", () => {
   it("prints a stable, time-free list and marks outsiders", async () => {
     const gh = new FakeGh();
-    gh.prs.set(5, pr({ number: 5, title: "Fix", author: "ext", authorAssociation: "NONE", labels: ["b", "a"], comments: 2 }));
-    gh.prs.set(3, pr({ number: 3, draft: true, author: "m", authorAssociation: "MEMBER", checks: "pending" }));
+    gh.prs.set(5, pr({ number: 5, title: "Fix", author: "ext", labels: ["b", "a"], comments: 2 }));
+    gh.prs.set(3, pr({ number: 3, draft: true, author: "m", checks: "pending" }));
     gh.issues.set(9, issue({ number: 9, title: "Bug" }));
-    expect(await githubPatrol(["--repos", "org/repo"], gh)).toBe(
+    expect(await githubPatrol(["--repos", "org/repo"], gh, ["M", "b"])).toBe(
       [
         'PR org/repo#3 "T" by m (member) draft checks=pending review=none labels=- comments=0',
         'PR org/repo#5 "Fix" by ext (external) checks=success review=none labels=b,a comments=2',
         'ISSUE org/repo#9 "Bug" by b (member) labels=- comments=0',
       ].join("\n") + "\n",
     );
+    expect(gh.ownerCalls).toBe(0); // a configured list needs no lookup
     await expect(githubPatrol([], gh)).rejects.toThrow("--repos");
+  });
+
+  it("without a configured list, the repository owner is the only member (looked up once per repository)", async () => {
+    const gh = new FakeGh();
+    gh.owner = "shinaoka";
+    gh.prs.set(1, pr({ number: 1, author: "Shinaoka" }));
+    gh.prs.set(2, pr({ number: 2, author: "someone" }));
+    const out = await githubPatrol(["--repos", "shinaoka/x"], gh);
+    expect(out).toContain("#1 \"T\" by Shinaoka (member)");
+    expect(out).toContain("#2 \"T\" by someone (external)");
+    expect(gh.ownerCalls).toBe(1);
+  });
+
+  it("isMember: the list wins over the owner; logins compare case-insensitively", () => {
+    expect(isMember("Alice", ["alice"], "bob")).toBe(true);
+    expect(isMember("bob", ["alice"], "bob")).toBe(false);
+    expect(isMember("BOB", [], "bob")).toBe(true);
+    expect(isMember("eve", [], "bob")).toBe(false);
   });
 });

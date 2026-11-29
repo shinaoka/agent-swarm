@@ -87,6 +87,11 @@ State that is not memory (cursors, scheduler bookkeeping, scratch directories) g
 In `console` mode the GitHub tools and gates call the `gh` command-line client, so use a repository you can read,
 or remove the schedule files from the copy.
 
+`github-patrol` marks each PR and issue author `member` or `external`. That is a list you keep, `[github] members =
+[...]` in `project.toml` (logins, case-insensitive); it is not GitHub's author association, which `gh` no longer
+offers and which does not exist for repositories owned by a user. With no list, the repository owner
+(`gh api repos/<repo> --jq .owner.login`, read once per repository per patrol) is the only member.
+
 To keep it running: `deploy/superagent.plist` (launchd) or `deploy/superagent.service` (systemd). They only
 restart the program; every scheduled job is in the program's own scheduler.
 

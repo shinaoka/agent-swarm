@@ -45,5 +45,10 @@ pr_ready_hours      = 6
 ci_red_hours        = 1
 instruction_minutes = 10
 
+[github]
+# Logins that github-patrol labels `member`; everyone else is `external`. This is a list you keep,
+# not GitHub's author association. Omit it and the repository's owner is the only member.
+# members = ["example-user"]
+
 [digest]
 schedule = "0 8 * * *"   # morning digest, local time

@@ -7,7 +7,7 @@ export interface PrMeta {
   repo: string; number: number; title: string; url: string;
   state: "open" | "closed" | "merged";
   draft: boolean; headSha: string; mergeCommit?: string;
-  author: string; authorAssociation: string; labels: string[];
+  author: string; labels: string[];
   reviewDecision: string; // APPROVED | CHANGES_REQUESTED | REVIEW_REQUIRED | ""
   checks: "success" | "failure" | "pending" | "none";
   comments: number; updatedAt: string;
@@ -15,7 +15,7 @@ export interface PrMeta {
 export interface IssueMeta {
   repo: string; number: number; title: string; url: string;
   state: "open" | "closed"; completed: boolean;
-  author: string; authorAssociation: string; labels: string[]; comments: number; updatedAt: string;
+  author: string; labels: string[]; comments: number; updatedAt: string;
 }
 export interface RunMeta { conclusion: string; updatedAt: string; url: string }
 
@@ -29,6 +29,8 @@ export interface GithubApi {
   latestRun(repo: string, ref: string, workflow: string): Promise<RunMeta | undefined>;
   comment(repo: string, n: number, body: string): Promise<void>;
   addLabel(repo: string, n: number, label: string): Promise<void>;
+  /** Login of the repository's owner (a user or an organisation). */
+  repoOwner(repo: string): Promise<string>;
 }
 
 /** What a subagent may read in addition. Still read-only, plus one review. */
@@ -63,21 +65,21 @@ function rollup(items: any[] | undefined): PrMeta["checks"] {
   return pending ? "pending" : "success";
 }
 
-const PR_FIELDS = "number,title,url,state,isDraft,headRefOid,mergeCommit,author,authorAssociation,labels,reviewDecision,statusCheckRollup,comments,updatedAt";
-const ISSUE_FIELDS = "number,title,url,state,stateReason,author,authorAssociation,labels,comments,updatedAt";
+const PR_FIELDS = "number,title,url,state,isDraft,headRefOid,mergeCommit,author,labels,reviewDecision,statusCheckRollup,comments,updatedAt";
+const ISSUE_FIELDS = "number,title,url,state,stateReason,author,labels,comments,updatedAt";
 
 const toPr = (repo: string, j: any): PrMeta => ({
   repo, number: j.number, title: j.title, url: j.url,
   state: j.state === "MERGED" ? "merged" : j.state === "CLOSED" ? "closed" : "open",
   draft: !!j.isDraft, headSha: j.headRefOid ?? "", mergeCommit: j.mergeCommit?.oid,
-  author: j.author?.login ?? "", authorAssociation: j.authorAssociation ?? "", labels: (j.labels ?? []).map((l: any) => l.name).sort(),
+  author: j.author?.login ?? "", labels: (j.labels ?? []).map((l: any) => l.name).sort(),
   reviewDecision: j.reviewDecision ?? "", checks: rollup(j.statusCheckRollup),
   comments: j.comments?.length ?? j.comments ?? 0, updatedAt: j.updatedAt,
 });
 const toIssue = (repo: string, j: any): IssueMeta => ({
   repo, number: j.number, title: j.title, url: j.url,
   state: j.state === "CLOSED" ? "closed" : "open", completed: j.stateReason === "COMPLETED",
-  author: j.author?.login ?? "", authorAssociation: j.authorAssociation ?? "", labels: (j.labels ?? []).map((l: any) => l.name).sort(),
+  author: j.author?.login ?? "", labels: (j.labels ?? []).map((l: any) => l.name).sort(),
   comments: j.comments?.length ?? j.comments ?? 0, updatedAt: j.updatedAt,
 });
 
@@ -106,6 +108,7 @@ export class GhCli implements GithubApi, GithubReader {
     return r[0] as RunMeta | undefined;
   }
   async comment(repo: string, n: number, body: string) { await gh(["issue", "comment", String(n), "-R", checkRepo(repo), "--body", body]); }
+  async repoOwner(repo: string) { return (await gh(["api", `repos/${checkRepo(repo)}`, "--jq", ".owner.login"])).trim(); }
   async addLabel(repo: string, n: number, label: string) { await gh(["issue", "edit", String(n), "-R", checkRepo(repo), "--add-label", label]); }
 
   async prDiff(repo: string, n: number) { return gh(["pr", "diff", String(n), "-R", checkRepo(repo)]); }

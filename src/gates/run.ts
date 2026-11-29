@@ -15,11 +15,11 @@ export type GateRunner = (gate: string) => Promise<GateResult>;
  * Run a gate: a framework gate by name, or an executable in the configuration's `gates/`.
  * A gate that cannot run, or runs too long, is a failure (`code` ≠ 0), never output.
  */
-export function makeGateRunner(configDir: string, gh: GithubApi, timeoutMs = 120_000): GateRunner {
+export function makeGateRunner(configDir: string, gh: GithubApi, members: string[] = [], timeoutMs = 120_000): GateRunner {
   return async (gate) => {
     const [name, ...args] = shellSplit(gate);
     try {
-      if (name === "github-patrol") return { code: 0, out: await githubPatrol(args, gh) };
+      if (name === "github-patrol") return { code: 0, out: await githubPatrol(args, gh, members) };
       const script = join(configDir, "gates", name ?? "");
       if (!name || name.includes("/") || !existsSync(script)) return { code: 127, out: `unknown gate: ${name}` };
       const { stdout } = await exec(script, args, { cwd: configDir, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 });

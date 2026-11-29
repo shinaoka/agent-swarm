@@ -38,6 +38,8 @@ export interface ProjectConfig {
   handoverFraction: number;
   idleMinutes: number;
   stall: { activeSilentHours: number; prReadyHours: number; ciRedHours: number; instructionMinutes: number };
+  /** Logins counted as `member` by github-patrol. Empty: the repository owner. */
+  github: { members: string[] };
   digestCron: string;
 }
 
@@ -101,6 +103,12 @@ function parseCustom(c: any): CustomModel {
   };
 }
 
+function parseMembers(v: unknown): string[] {
+  if (v === undefined) return [];
+  if (!Array.isArray(v) || v.some((x) => typeof x !== "string" || !x)) throw new Error("config: github.members must be a list of logins");
+  return v;
+}
+
 export function parseProject(text: string): ProjectConfig {
   const t = parse(text) as any;
   const m = req(t.matrix, "[matrix]");
@@ -130,6 +138,7 @@ export function parseProject(text: string): ProjectConfig {
       ciRedHours: t.stall?.ci_red_hours ?? 1,
       instructionMinutes: t.stall?.instruction_minutes ?? 10,
     },
+    github: { members: parseMembers(t.github?.members) },
     digestCron: t.digest?.schedule ?? "0 8 * * *",
   };
 }

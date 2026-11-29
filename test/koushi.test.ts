@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { KoushiCli } from "../src/matrix/koushi.js";
-import { loadConfig } from "../src/config.js";
+import { loadConfig, parseProject } from "../src/config.js";
 
 describe("Koushi adapter", () => {
   it("long-polls wait_for_mentions with the cursor and maps the entries", async () => {
@@ -37,5 +37,13 @@ describe("example configuration", () => {
     expect(c.schedules.map((s) => [s.id, s.schedule])).toEqual([["repo-patrol", "*/10 * * * *"]]);
     expect(Object.keys(c.subagents)).toEqual(["reviewer"]);
     expect(c.rules).toContain("## rules/00-persona.md");
+    expect(c.project.github.members).toEqual([]);
+  });
+
+  it("reads [github] members, and rejects a malformed list", () => {
+    const base = 'name = "n"\n[models]\nsuperagent = "a/b"\n[matrix]\naccount_id = "A"\nowner = "@o:x"\nowner_room = "!r:x"\n';
+    expect(parseProject(base + '[github]\nmembers = ["alice", "bob"]\n').github.members).toEqual(["alice", "bob"]);
+    expect(parseProject(base).github.members).toEqual([]);
+    expect(() => parseProject(base + "[github]\nmembers = [1]\n")).toThrow("github.members");
   });
 });

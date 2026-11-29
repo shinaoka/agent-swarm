@@ -37,20 +37,23 @@ result = "review"
 
 export const pr = (o: Partial<PrMeta> = {}): PrMeta => ({
   repo: "org/repo", number: 1, title: "T", url: "u", state: "open", draft: false, headSha: "aaa111", author: "a",
-  authorAssociation: "NONE", labels: [], reviewDecision: "", checks: "success", comments: 0, updatedAt: "2026-01-01T00:00:00Z", ...o,
+  labels: [], reviewDecision: "", checks: "success", comments: 0, updatedAt: "2026-01-01T00:00:00Z", ...o,
 });
 export const issue = (o: Partial<IssueMeta> = {}): IssueMeta => ({
-  repo: "org/repo", number: 2, title: "I", url: "u", state: "open", completed: false, author: "b", authorAssociation: "MEMBER", labels: [], comments: 0, updatedAt: "2026-01-01T00:00:00Z", ...o,
+  repo: "org/repo", number: 2, title: "I", url: "u", state: "open", completed: false, author: "b", labels: [], comments: 0, updatedAt: "2026-01-01T00:00:00Z", ...o,
 });
 
 export class FakeGh implements GithubApi, GithubReader {
   prs = new Map<number, PrMeta>();
   issues = new Map<number, IssueMeta>();
   tags = new Set<string>();
+  owner = "org";
+  ownerCalls = 0;
   posted: string[] = [];
   async pr(_r: string, n: number) { const p = this.prs.get(n); if (!p) throw new Error("no pr"); return p; }
   async issue(_r: string, n: number) { const i = this.issues.get(n); if (!i) throw new Error("no issue"); return i; }
   async listOpen() { return { prs: [...this.prs.values()].filter((p) => p.state === "open"), issues: [...this.issues.values()].filter((i) => i.state === "open") }; }
+  async repoOwner() { this.ownerCalls++; return this.owner; }
   async tagExists(_r: string, t: string) { return this.tags.has(t); }
   async releasePublished() { return false; }
   async latestRun() { return undefined; }
