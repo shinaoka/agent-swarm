@@ -17,7 +17,8 @@ import { Memory } from "./memory.js";
 import { InboundItem } from "./run.js";
 import { Job, Scheduler } from "./scheduler.js";
 import { makeLanes, SessionDeps } from "./session.js";
-import { cursorState, jobState } from "./state.js";
+import { Spend } from "./spend.js";
+import { cursorState, jobState, spendState } from "./state.js";
 import { SubagentRunner } from "./subagents.js";
 import { WorkerPort } from "./tools/context.js";
 import { Clock, sleep, systemClock } from "./util.js";
@@ -62,6 +63,7 @@ export class Daemon {
   readonly scheduler: Scheduler;
   readonly subagents: SubagentRunner;
   readonly clock: Clock;
+  readonly spend: Spend;
   private cursors;
   private threadLog: ThreadLog;
   private gh: GithubApi & GithubReader;
@@ -88,6 +90,7 @@ export class Daemon {
     this.memory.init();
     this.ledger = new Ledger(o.memoryDir, this.clock);
     this.cursors = cursorState(o.stateDir);
+    this.spend = new Spend(spendState(o.stateDir), this.clock);
     this.threadLog = new ThreadLog(o.stateDir);
     this.gh = o.gh ?? new GhCli();
     for (const i of this.memory.instructions()) this.ownerEventIds.add(i.event_id);
@@ -98,13 +101,13 @@ export class Daemon {
     const resolve = o.resolveModel ?? ((spec: string) => defaultResolveModel(spec, this.cfg.project.custom));
 
     this.subagents = new SubagentRunner({
-      cfg: this.cfg, memory: this.memory, ledger: this.ledger, gh: this.gh, reader: this.gh, clock: this.clock,
+      cfg: this.cfg, memory: this.memory, ledger: this.ledger, gh: this.gh, reader: this.gh, clock: this.clock, spend: this.spend,
       resolveModel: resolve, streamFn: o.streamFn, log: this.log,
       deliver: (thread, item) => this.lanes.dispatch(thread ? `thread:${thread}` : "job:system", item),
     });
     const deps: SessionDeps = {
       getConfig: () => this.cfg, memory: this.memory, ledger: this.ledger, gh: this.gh, matrix: o.matrix, threadLog: this.threadLog,
-      cursors: this.cursors, subagents: this.subagents, workers: o.workers, stateDir: o.stateDir, clock: this.clock,
+      cursors: this.cursors, subagents: this.subagents, workers: o.workers, stateDir: o.stateDir, clock: this.clock, spend: this.spend,
       resolveModel: resolve, streamFn: o.streamFn, log: this.log, onHandled: (items) => this.markHandled(items), onFailed: (items, error) => this.markFailed(items, error), signal: this.abort.signal,
     };
     this.lanes = makeLanes(deps);

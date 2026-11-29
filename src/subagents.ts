@@ -4,6 +4,7 @@ import { LoadedConfig, SubagentRole } from "./config.js";
 import { GithubApi, GithubReader } from "./github.js";
 import { Ledger } from "./ledger/ledger.js";
 import { Memory } from "./memory.js";
+import { Spend } from "./spend.js";
 import { InboundItem, executeRun } from "./run.js";
 import { SubagentStarter } from "./tools/context.js";
 import { Clock, Inbox, dateOf } from "./util.js";
@@ -18,6 +19,7 @@ export interface SubagentDeps {
   gh: GithubApi;
   reader: GithubReader;
   clock: Clock;
+  spend: Spend;
   resolveModel: (spec: string) => Model<any>;
   streamFn?: StreamFn;
   /** Hand the result to the thread's lane, like a worker's report. */
@@ -40,13 +42,21 @@ export class SubagentRunner implements SubagentStarter {
     const role = this.d.cfg.subagents[a.role];
     if (!role) throw new Error(`no such subagent role: ${a.role} (defined: ${Object.keys(this.d.cfg.subagents).join(", ") || "none"})`);
     for (const t of role.tools) if (!SUBAGENT_TOOL_NAMES.includes(t)) throw new Error(`role ${a.role}: unknown tool ${t}`);
+    const { dailyCost, subagentsPerThreadPerDay } = this.d.cfg.project.budget;
+    if (this.d.spend.reached(dailyCost)) throw new Error(`refused: the daily cost ceiling (${dailyCost}) is reached; no model runs until tomorrow`);
     if (role.result === "review" && (!a.repo || a.pr === undefined)) throw new Error("a review needs repo and pr");
+    if (!this.d.spend.takeSubagent(a.thread, subagentsPerThreadPerDay)) throw new Error(`refused: this thread has already started ${subagentsPerThreadPerDay} subagents today (the daily limit)`);
     // The verdict belongs to the commit that was reviewed: remember the head now.
     const head = role.result === "review" ? (await this.d.gh.pr(a.repo!, a.pr!)).headSha : "";
     const id = `sub-${dateOf(this.d.clock()).replace(/-/g, "")}-${++this.n}-${a.role}`;
     const p = this.run(id, role, a, head).catch((e) => this.d.log?.(`subagent ${id} crashed: ${e}`)).finally(() => this.pending.delete(p));
     this.pending.add(p);
     return id;
+  }
+
+  private haltReason(): string | undefined {
+    const limit = this.d.cfg.project.budget.dailyCost;
+    return this.d.spend.reached(limit) ? `the daily cost ceiling (${limit}) is reached` : undefined;
   }
 
   private tools(role: SubagentRole, a: { repo?: string; pr?: number }, setResult: (r: ReviewResult | string) => void, id: string): AgentTool<any>[] {
@@ -92,6 +102,7 @@ export class SubagentRunner implements SubagentStarter {
       context: `Task: ${a.task}${a.repo ? `\nRepository: ${a.repo}` : ""}${a.pr !== undefined ? `\nPR: ${a.pr}` : ""}${head ? `\nHead commit: ${head}` : ""}`,
       first: [], inbox: new Inbox(), idleMs: 0, requireAck: false, acked: () => true,
       budget: { toolCalls: role.budget.toolCalls, toolMs: 10 * 60_000 }, budgetExempt: ["submit_result"],
+      maxTurns: this.d.cfg.project.budget.turnsPerRun, onCost: (c) => this.d.spend.add(c), halt: () => this.haltReason(),
       handoverFraction: 0.9, transcriptPath: this.d.memory.path(this.d.memory.transcriptPath(id)),
     });
     let report: string;

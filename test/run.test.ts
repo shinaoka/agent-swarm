@@ -102,4 +102,39 @@ describe("a run", () => {
     expect(Date.now() - t0).toBeGreaterThanOrEqual(60);
     f.reg.unregister();
   });
+
+  it("stops a model that keeps calling a blocked tool at the turn cap, and never runs past the budget", async () => {
+    const f = faux();
+    const { c, o } = opts(f, { requireAck: false, maxTurns: 6 });
+    let asked = 0;
+    f.reg.setResponses(Array.from({ length: 50 }, () => () => { asked++; return f.call("gh", {}); }));
+    const out = await executeRun(o);
+    expect(out.status).toBe("limit");
+    expect(out.limit).toContain("6 turns");
+    expect(asked).toBe(6);
+    expect(c.seen).toEqual(["gh", "gh", "gh"]); // the budget is 3; the other calls were blocked
+    f.reg.unregister();
+  });
+
+  it("counts blocked calls, but still lets the run answer", async () => {
+    const f = faux();
+    const { c, o } = opts(f, { requireAck: true, maxTurns: 40 });
+    f.reg.setResponses([...Array.from({ length: 12 }, () => f.call("gh", {})), f.call("matrix_send", {}), f.say("answered")]);
+    const out = await executeRun(o);
+    expect(c.seen).toEqual(["matrix_send"]);
+    expect(out.finalText).toBe("answered");
+    f.reg.unregister();
+  });
+
+  it("reports each assistant message's cost and stops when told to halt", async () => {
+    const f = faux();
+    const { o } = opts(f, { requireAck: false });
+    let halted = false;
+    o.halt = () => (halted ? "ceiling" : undefined);
+    f.reg.setResponses([() => { halted = true; return f.call("gh", {}); }, f.say("never asked")]);
+    const out = await executeRun(o);
+    expect(out.status).toBe("limit");
+    expect(out.limit).toBe("ceiling");
+    f.reg.unregister();
+  });
 });

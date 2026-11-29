@@ -217,3 +217,51 @@ describe("the poll loop", () => {
     f.reg.unregister();
   });
 });
+
+describe("spend", () => {
+  it("refuses a new run once the daily ceiling is reached, and tells the owner once", async () => {
+    const f = faux();
+    const { d, matrix } = boot(f);
+    router(f, { parent: [f.say("should not be asked")] });
+    d.spend.add(d.cfg.project.budget.dailyCost);
+    await d.handleMention(matrix.incoming("$c1", "first"));
+    await d.lanes.idle();
+    await d.handleMention(matrix.incoming("$c2", "second"));
+    await d.lanes.idle();
+    expect(matrix.sent).toHaveLength(1);
+    expect(matrix.sent[0].roomId).toBe("!owner:x");
+    expect(matrix.sent[0].body).toContain("daily cost ceiling");
+    expect(d.memory.instructions().map((i) => i.status)).toEqual(["failed", "failed"]);
+    // the program is alive: the next day starts fresh
+    expect(d.spend.reached(d.cfg.project.budget.dailyCost)).toBe(true);
+    f.reg.unregister();
+  });
+
+  it("starts fresh on the next day", async () => {
+    const f = faux();
+    const { d } = boot(f);
+    let now = new Date("2026-05-01T10:00:00Z");
+    const sp = new (d.spend.constructor as any)((d.spend as any).state, () => now);
+    sp.add(5);
+    expect(sp.reached(5)).toBe(true);
+    now = new Date("2026-05-02T00:00:01Z");
+    expect(sp.reached(5)).toBe(false);
+    expect(sp.firstNotice()).toBe(true);
+    expect(sp.firstNotice()).toBe(false);
+    f.reg.unregister();
+  });
+
+  it("refuses a subagent over the per-thread daily cap, with a reason", async () => {
+    const f = faux();
+    const { d, gh } = boot(f);
+    gh.prs.set(1, pr());
+    d.cfg.project.budget.subagentsPerThreadPerDay = 1;
+    router(f, { parent: [], sub: [f.call("submit_result", { verdict: "comment", summary: "ok", findings: [] })] });
+    await d.subagents.start({ role: "reviewer", task: "t", repo: "org/repo", pr: 1, thread: "$t", parentRun: "r" });
+    await expect(d.subagents.start({ role: "reviewer", task: "t", repo: "org/repo", pr: 1, thread: "$t", parentRun: "r" })).rejects.toThrow(/already started 1 subagents today/);
+    await d.subagents.start({ role: "reviewer", task: "t", repo: "org/repo", pr: 1, thread: "$other", parentRun: "r" }).catch(() => {});
+    await Promise.all(d.subagents.pending);
+    await d.lanes.idle();
+    f.reg.unregister();
+  });
+});

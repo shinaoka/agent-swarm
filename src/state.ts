@@ -27,3 +27,14 @@ export const cursorState = (stateDir: string) => new JsonState<CursorData>(join(
 
 export interface JobData { jobs: Record<string, { lastFire?: string; failures: number }> }
 export const jobState = (stateDir: string) => new JsonState<JobData>(join(stateDir, "jobs.json"), { jobs: {} });
+
+export interface SpendData {
+  /** The UTC day the figures belong to. */
+  day: string;
+  cost: number;
+  /** The owner has been told today that the ceiling was reached. */
+  notified: boolean;
+  /** Subagents started today, per thread (`system` when there is none). */
+  subagents: Record<string, number>;
+}
+export const spendState = (stateDir: string) => new JsonState<SpendData>(join(stateDir, "spend.json"), { day: "", cost: 0, notified: false, subagents: {} });
