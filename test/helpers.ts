@@ -1,0 +1,95 @@
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fauxAssistantMessage, fauxText, fauxToolCall, registerFauxProvider } from "@mariozechner/pi-ai";
+import { GithubApi, GithubReader, IssueMeta, PrMeta } from "../src/github.js";
+import { MatrixMessage, MatrixPort, Mention, SendRequest } from "../src/matrix/types.js";
+
+export const tmp = (): string => mkdtempSync(join(tmpdir(), "swarm-"));
+
+export function makeConfigDir(extra: Record<string, string> = {}): string {
+  const dir = tmp();
+  for (const d of ["rules", "schedules", "subagents"]) mkdirSync(join(dir, d));
+  writeFileSync(join(dir, "project.toml"), `name = "demo"
+purpose = "A demo."
+repositories = ["org/repo"]
+idle_minutes = 0.0005
+[models]
+superagent = "faux/m"
+[matrix]
+account_id = "ACC"
+owner = "@owner:x"
+owner_room = "!owner:x"
+work_room = "!work:x"
+[budget]
+tool_calls_per_message = 6
+`);
+  writeFileSync(join(dir, "rules", "r.md"), "R1. Be brief.\n");
+  writeFileSync(join(dir, "subagents", "reviewer.toml"), `role = "Review a PR."
+model = "faux/m"
+tools = ["pr_read"]
+budget = { tool_calls = 5 }
+result = "review"
+`);
+  for (const [f, c] of Object.entries(extra)) writeFileSync(join(dir, f), c);
+  return dir;
+}
+
+export const pr = (o: Partial<PrMeta> = {}): PrMeta => ({
+  repo: "org/repo", number: 1, title: "T", url: "u", state: "open", draft: false, headSha: "aaa111", author: "a",
+  authorAssociation: "NONE", labels: [], reviewDecision: "", checks: "success", comments: 0, updatedAt: "2026-01-01T00:00:00Z", ...o,
+});
+export const issue = (o: Partial<IssueMeta> = {}): IssueMeta => ({
+  repo: "org/repo", number: 2, title: "I", url: "u", state: "open", completed: false, author: "b", authorAssociation: "MEMBER", labels: [], comments: 0, updatedAt: "2026-01-01T00:00:00Z", ...o,
+});
+
+export class FakeGh implements GithubApi, GithubReader {
+  prs = new Map<number, PrMeta>();
+  issues = new Map<number, IssueMeta>();
+  tags = new Set<string>();
+  posted: string[] = [];
+  async pr(_r: string, n: number) { const p = this.prs.get(n); if (!p) throw new Error("no pr"); return p; }
+  async issue(_r: string, n: number) { const i = this.issues.get(n); if (!i) throw new Error("no issue"); return i; }
+  async listOpen() { return { prs: [...this.prs.values()].filter((p) => p.state === "open"), issues: [...this.issues.values()].filter((i) => i.state === "open") }; }
+  async tagExists(_r: string, t: string) { return this.tags.has(t); }
+  async releasePublished() { return false; }
+  async latestRun() { return undefined; }
+  async comment(_r: string, n: number, b: string) { this.posted.push(`comment ${n}: ${b}`); }
+  async addLabel(_r: string, n: number, l: string) { this.posted.push(`label ${n}: ${l}`); }
+  async prDiff() { return "diff --git a/x b/x"; }
+  async ciLogs() { return "log"; }
+  async repoFile() { return "file"; }
+  async postReview(_r: string, n: number, b: string, e: string) { this.posted.push(`review ${n} ${e}: ${b}`); }
+}
+
+export class FakeMatrix implements MatrixPort {
+  sent: SendRequest[] = [];
+  messages = new Map<string, MatrixMessage>();
+  private n = 0;
+  async waitForMentions(): Promise<{ mentions: Mention[]; cursor: string }> { return { mentions: [], cursor: "c" }; }
+  async getMessage(_r: string, id: string) { const m = this.messages.get(id); if (!m) throw new Error("no message " + id); return m; }
+  async readThread() { return []; }
+  async send(r: SendRequest) { this.sent.push(r); return { eventId: `$sent${++this.n}` }; }
+  /** Make a message the feed can announce. */
+  incoming(id: string, body: string, o: { sender?: string; thread?: string | null; room?: string; ts?: number } = {}): Mention {
+    const room = o.room ?? "!owner:x";
+    this.messages.set(id, { eventId: id, roomId: room, senderId: o.sender ?? "@owner:x", timestampMs: o.ts ?? 1, body, threadRoot: o.thread ?? null });
+    return { cursor: `cur-${id}`, roomId: room, eventId: id, senderId: o.sender ?? "@owner:x", timestampMs: o.ts ?? 1, threadRoot: o.thread ?? null, kind: "mention" };
+  }
+}
+
+export function faux() {
+  const reg = registerFauxProvider({ api: "faux-api", provider: "faux", models: [{ id: "m", contextWindow: 100_000 }], tokensPerSecond: 1_000_000 });
+  return { reg, call: (name: string, args: any) => fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" }), say: (t: string) => fauxAssistantMessage([fauxText(t)]) };
+}
+
+/** Route faux responses by who is asking: the superagent or a subagent. */
+export function router(f: ReturnType<typeof faux>, queues: { parent: any[]; sub?: any[] }) {
+  const step = (ctx: any) => {
+    const q = String(ctx.systemPrompt).startsWith("You are a subagent") ? queues.sub! : queues.parent;
+    const next = q.shift();
+    if (!next) throw new Error("faux: out of responses for " + String(ctx.systemPrompt).slice(0, 20));
+    return typeof next === "function" ? next(ctx) : next;
+  };
+  f.reg.setResponses(Array.from({ length: 50 }, () => step));
+}

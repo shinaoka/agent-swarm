@@ -1,6 +1,6 @@
 # Agent swarm
 
-Status: design (2026-11-28), not built yet. Design:
+Status: phase 1 (the superagent alone, no workers) is implemented; phases 2 and 3 are not. Design:
 [docs/design.md](docs/design.md). The earlier, larger design is kept in
 [docs/archive/v1/](docs/archive/v1/design.md).
 
@@ -34,3 +34,56 @@ something changed.
 | memory | a local git repository written by the superagent, kept forever |
 
 sparse-ir is the first project. Others move after it runs well.
+
+## Phase 1: running it
+
+One TypeScript package, built on pi's libraries (`@mariozechner/pi-ai`, `@mariozechner/pi-agent-core`) as
+ordinary dependencies. Node 22.13 or newer (it uses the built-in `node:sqlite`).
+
+```bash
+npm install
+npm run build
+npm test            # fast: LLM, Matrix and GitHub are mocked
+npm run typecheck
+```
+
+### Try it against the example configuration
+
+`examples/config/` is a skeleton with placeholder values. Copy it, edit `project.toml`
+(the model, the Matrix ids, the repositories), and give the program an API key for the model's provider:
+
+```bash
+cp -R examples/config /tmp/demo-config && cp -R examples/memory /tmp/demo-memory
+export ANTHROPIC_API_KEY=...            # or the key of whichever provider `models.superagent` names
+
+# What did it find in the configuration?
+npm start -- --config /tmp/demo-config --memory /tmp/demo-memory --check
+
+# Talk to it on the terminal, without Koushi (one line = one message from the owner;
+# `@c1 text` writes into the thread whose root is $c1; replies are printed):
+npm start -- --config /tmp/demo-config --memory /tmp/demo-memory --matrix console
+
+# With Matrix: needs the Koushi command-line client (`koushi`) on PATH, signed in as the superagent's account
+npm start -- --config /tmp/demo-config --memory /tmp/demo-memory
+```
+
+State that is not memory (cursors, scheduler bookkeeping, scratch directories) goes to
+`~/.local/state/agent-swarm/<project>/`, or to `--state <dir>`. `--reindex` rebuilds the memory's full-text index.
+In `console` mode the GitHub tools and gates call the `gh` command-line client, so use a repository you can read,
+or remove the schedule files from the copy.
+
+To keep it running: `deploy/superagent.plist` (launchd) or `deploy/superagent.service` (systemd). They only
+restart the program; every scheduled job is in the program's own scheduler.
+
+### Where things are
+
+| | |
+| --- | --- |
+| `src/daemon.ts` | the resident program: Matrix feed, scheduler, ledger checks, lanes |
+| `src/lanes.ts`, `src/session.ts`, `src/run.ts` | one run per lane; context assembly; the agent loop with budget, acknowledgement, steering, hand-over, idle end |
+| `src/tools/` | the superagent's fixed tools (no shell) |
+| `src/ledger/` | event log, state cache, rules, condition checks, stall check, morning digest |
+| `src/scheduler.ts`, `src/gates/` | `schedules/*.toml`, gates, `github-patrol` |
+| `src/subagents.ts` | child runs from `subagents/<role>.toml` |
+| `src/memory.ts` | the memory layout and its full-text index |
+| `src/matrix/` | the Matrix interface; Koushi's command-line client; a console stand-in |

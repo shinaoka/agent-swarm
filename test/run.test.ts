@@ -1,0 +1,105 @@
+import { describe, expect, it } from "vitest";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { executeRun, InboundItem } from "../src/run.js";
+import { Inbox } from "../src/util.js";
+import { Type } from "@mariozechner/pi-ai";
+import { faux, tmp } from "./helpers.js";
+
+const counter = () => {
+  const seen: string[] = [];
+  const tool = (name: string) => ({ name, label: name, description: name, parameters: Type.Object({}), execute: async () => { seen.push(name); return { content: [{ type: "text" as const, text: "ok " + name }], details: {} }; } });
+  return { seen, tools: [tool("matrix_send"), tool("gh"), tool("memory_search")] };
+};
+
+function opts(f: ReturnType<typeof faux>, extra: any = {}) {
+  const c = counter();
+  const inbox = new Inbox<InboundItem>();
+  let acked = false;
+  const tools = c.tools.map((t) => (t.name === "matrix_send" ? { ...t, execute: async (i: string, p: any) => { acked = true; return t.execute(); } } : t));
+  return {
+    c, inbox, o: {
+      id: "r1", model: f.reg.getModel(), systemPrompt: "s", tools, context: "ctx", first: [{ kind: "owner", text: "hi", eventId: "$1" }] as InboundItem[],
+      inbox, idleMs: 0, budget: { toolCalls: 3, toolMs: 60_000 }, requireAck: true, acked: () => acked, handoverFraction: 0.5,
+      transcriptPath: join(tmp(), "runs", "r1.jsonl"), ...extra,
+    },
+  };
+}
+
+describe("a run", () => {
+  it("blocks every tool but matrix_send until the owner is acknowledged", async () => {
+    const f = faux();
+    const { c, o } = opts(f);
+    f.reg.setResponses([f.call("gh", {}), f.call("matrix_send", {}), f.call("gh", {}), f.say("done")]);
+    const out = await executeRun(o);
+    expect(c.seen).toEqual(["matrix_send", "gh"]); // the first gh call was refused
+    expect(out.status).toBe("idle");
+    expect(out.finalText).toBe("done");
+    expect(existsSync(o.transcriptPath)).toBe(true);
+    f.reg.unregister();
+  });
+
+  it("stops tool calls past the budget, except the ones that let it answer", async () => {
+    const f = faux();
+    const { c, o } = opts(f, { requireAck: false });
+    f.reg.setResponses([f.call("gh", {}), f.call("gh", {}), f.call("gh", {}), f.call("gh", {}), f.call("matrix_send", {}), f.say("answered")]);
+    await executeRun(o);
+    expect(c.seen).toEqual(["gh", "gh", "gh", "matrix_send"]);
+    f.reg.unregister();
+  });
+
+  it("takes new messages between steps, and marks messages handled once answered", async () => {
+    const f = faux();
+    const { c, o, inbox } = opts(f, { requireAck: false });
+    const handled: string[][] = [];
+    o.onHandled = (items: InboundItem[]) => handled.push(items.map((i) => i.eventId!));
+    let sawSecond = false;
+    f.reg.setResponses([
+      (ctx: any) => { inbox.push({ kind: "owner", text: "second", eventId: "$2" }); return f.call("gh", {}); },
+      (ctx: any) => { sawSecond = JSON.stringify(ctx.messages).includes("second"); return f.say("both"); },
+    ]);
+    await executeRun(o);
+    expect(sawSecond).toBe(true);
+    expect(handled.flat()).toEqual(["$1", "$2"]);
+    expect(c.seen).toEqual(["gh"]);
+    f.reg.unregister();
+  });
+
+  it("will not end while an instruction has no task: it is told once more", async () => {
+    const f = faux();
+    let open = ["$1"];
+    const { o } = opts(f, { requireAck: false, untasked: () => open });
+    let nudged = false;
+    f.reg.setResponses([
+      f.say("ok"),
+      (ctx: any) => { nudged = JSON.stringify(ctx.messages).includes("no task yet: $1"); open = []; return f.say("recorded"); },
+    ]);
+    const out = await executeRun(o);
+    expect(nudged).toBe(true);
+    expect(out.finalText).toBe("recorded");
+    f.reg.unregister();
+  });
+
+  it("hands over when the context is large: asks for a summary, then ends", async () => {
+    const f = faux();
+    const { o } = opts(f, { requireAck: false, handoverFraction: 0.0000001 });
+    let asked = false;
+    f.reg.setResponses([f.say("answer"), (ctx: any) => { asked = JSON.stringify(ctx.messages).includes("thread_summary"); return f.say("summary written"); }]);
+    const out = await executeRun(o);
+    expect(asked).toBe(true);
+    expect(out.status).toBe("handover");
+    f.reg.unregister();
+  });
+
+  it("waits for the thread after answering and ends after the idle time", async () => {
+    const f = faux();
+    const { o, inbox } = opts(f, { requireAck: false, idleMs: 60 });
+    f.reg.setResponses([f.say("first answer"), f.say("answer to the late message")]);
+    const t0 = Date.now();
+    setTimeout(() => inbox.push({ kind: "owner", text: "late", eventId: "$9" }), 10);
+    const out = await executeRun(o);
+    expect(out.finalText).toBe("answer to the late message");
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(60);
+    f.reg.unregister();
+  });
+});
