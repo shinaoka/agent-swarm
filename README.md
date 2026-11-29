@@ -39,8 +39,7 @@ superagent only when something changed.
 | memory | a local git repository written by the superagent, kept forever |
 
 Koushi is the first project; its current superagent is building the rest.
-Others move after it runs well. Advisors are implemented (below); the dispatcher is designed but
-not implemented yet.
+Others move after it runs well. Advisors and the dispatcher are implemented (below); `agentd` is not.
 
 ## Phase 1: running it
 
@@ -102,6 +101,42 @@ It learns from messages on the same lane. A message whose first line is `advisor
 forwards a worker's report) or `advisor-input: patrol-diff <gate>` (the difference a gate of its area found) is
 recorded in its memory; any other message is a question and is answered in its thread.
 
+### Running the dispatcher
+
+The dispatcher is a separate process: the only one that holds the SSH keys to `agentd` and the credential for Koushi's
+owner surface. The superagent calls it over a local socket; it checks every request against `dispatch.toml` (see
+`examples/config/dispatch.toml`: `[caller.<name>]` with `may_start`, `max_concurrent`, `cwd_under`, `needs_owner`, plus the
+`[kind.*]` and `[machine.*]` it refers to) and refuses to start on a file that is wrong.
+
+```bash
+npm start -- --dispatcher --config /path/to/config --check          # validate dispatch.toml
+npm start -- --dispatcher --config /path/to/config                   # run it (state: ~/.local/state/agent-swarm/dispatcher)
+npm start -- --config /path/to/config --memory ... --dispatcher-dir ~/.local/state/agent-swarm/dispatcher   # the superagent
+npm start -- --dispatcher --config /path/to/config --approve advisor:koushi   # the owner's yes for one needs_owner spawn
+```
+
+Where its secrets live:
+
+| | where | who reads it |
+| --- | --- | --- |
+| SSH keys to `agentd` | `[machine.<m>] key` in `dispatch.toml`; `authorized_keys` on the machine restricts it to `command="agentd serve-ssh"` | the dispatcher |
+| Koushi delegate credential | `delegate.json` and `delegate.secret` in Koushi's `owner_dir` (`[koushi] owner_dir`); the owner creates it in Koushi's settings | the dispatcher |
+| a caller's secret | `<state>/callers/<caller>.secret`, made by the dispatcher (`0600`, directory `0700`) | that caller; `--dispatcher-dir` makes the superagent read `superagent.secret` |
+| approval tokens | `<state>/approvals/` (hashes only) | the dispatcher; the owner makes one with `--approve` |
+| `dispatch.jsonl`, `workers.json` | `<state>/` | the owner |
+
+A caller is identified by its secret. Node cannot read the peer's user id from a Unix socket, so two programs run by the
+same OS user are separated by these files alone; to separate them by the OS, run the dispatcher as its own user and give the
+superagent only its own secret file. A process that is not the dispatcher cannot even construct the Koushi client or the
+`agentd` client (`src/dispatcher/process.ts`), and the superagent's command line loads the code that uses the keys only
+under `--dispatcher`.
+
+`worker_spawn` asks Koushi for a profile (`profile/create`: the kind's template, senders and rooms, on a free slot of its
+pool), then starts the agent through `agentd`. If the second half fails the first is revoked; a profile no worker owns is
+revoked at the next spawn and at start. Every request, granted or refused, is a line of `dispatch.jsonl` (caller, request,
+the arguments that are safe to record, outcome, reason); text typed into a worker is recorded as its length and no secret is
+recorded. `agentd list --json` (an array of `{name, kind, state}`) is what the dispatcher needs of `agentd`.
+
 State that is not memory (cursors, scheduler bookkeeping, scratch directories) goes to
 `~/.local/state/agent-swarm/<project>/`, or to `--state <dir>`. `--reindex` rebuilds the memory's full-text index.
 In `console` mode the GitHub tools and gates call the `gh` command-line client, so use a repository you can read,
@@ -125,6 +160,7 @@ restart the program; every scheduled job is in the program's own scheduler.
 | `src/ledger/` | event log, state cache, rules, condition checks, stall check, morning digest |
 | `src/scheduler.ts`, `src/gates/` | `schedules/*.toml`, gates, `github-patrol` |
 | `src/subagents.ts` | child runs from `subagents/<role>.toml` |
+| `src/dispatcher/` | the dispatcher: `dispatch.toml` and its rules, the socket and audit, the Koushi owner client, `agentd` over SSH, provisioning, the superagent's client |
 | `src/advisor.ts` | the advisor role: memory guard, who may ask, debrief and patrol-diff intake |
 | `src/memory.ts` | the memory layout and its full-text index |
 | `src/matrix/` | the Matrix interface; Koushi's command-line client; a console stand-in |

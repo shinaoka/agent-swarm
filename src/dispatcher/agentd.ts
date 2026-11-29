@@ -1,0 +1,66 @@
+import { execFile } from "node:child_process";
+import { MachineConfig } from "./config.js";
+import { requireDispatcher } from "./process.js";
+
+/** Runs a program and returns its stdout; rejects on a non-zero exit or a timeout. Tests replace it: no SSH happens in them. */
+export type Exec = (cmd: string, args: string[], opts: { timeoutMs: number }) => Promise<string>;
+
+export const execFileText: Exec = (cmd, args, { timeoutMs }) =>
+  new Promise((resolve, reject) =>
+    execFile(cmd, args, { timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) =>
+      err ? reject(new Error(String(stderr || err.message).trim().slice(0, 300))) : resolve(stdout),
+    ),
+  );
+
+export interface AgentdEntry {
+  name: string;
+  kind: string;
+  state: string;
+}
+
+/** What the dispatcher does to a machine's `agentd`; the only place an SSH key is used. */
+export interface AgentdPort {
+  spawn(machine: string, a: { kind: string; name: string; cwd?: string }): Promise<void>;
+  list(machine: string): Promise<AgentdEntry[]>;
+  tail(machine: string, name: string, lines?: number): Promise<string>;
+  send(machine: string, name: string, text: string): Promise<void>;
+  kill(machine: string, name: string): Promise<void>;
+}
+
+/** POSIX single-quote, for the one string `ssh` hands the remote forced command (`SSH_ORIGINAL_COMMAND`). */
+export const shq = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
+
+/**
+ * `agentd` on this machine directly, elsewhere over SSH with the key of that machine's entry. The key restricts
+ * what it can run to `agentd serve-ssh`, so the argument list is quoted as one command line for it.
+ * `agentd list --json` is the shape this relies on: an array of `{name, kind, state}`, state `running` or other.
+ */
+export class Agentd implements AgentdPort {
+  constructor(private o: { machines: Record<string, MachineConfig>; exec?: Exec; timeoutMs?: number }) {
+    requireDispatcher("the agentd client (it holds the SSH keys)");
+  }
+
+  private async run(machine: string, args: string[]): Promise<string> {
+    const m = this.o.machines[machine];
+    if (!m) throw new Error(`unknown machine ${machine}`);
+    const exec = this.o.exec ?? execFileText;
+    const opts = { timeoutMs: this.o.timeoutMs ?? 30_000 };
+    if (m.local) return exec("agentd", args, opts);
+    return exec("ssh", ["-i", m.key!, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=10", m.ssh!, args.map(shq).join(" ")], opts);
+  }
+
+  async spawn(machine: string, a: { kind: string; name: string; cwd?: string }) {
+    await this.run(machine, ["spawn", a.kind, "--name", a.name, ...(a.cwd ? ["--cwd", a.cwd] : [])]);
+  }
+  async list(machine: string): Promise<AgentdEntry[]> {
+    const out = await this.run(machine, ["list", "--json"]);
+    const j = JSON.parse(out);
+    if (!Array.isArray(j)) throw new Error("agentd list: not an array");
+    return j.map((e: any) => ({ name: String(e.name), kind: String(e.kind ?? ""), state: String(e.state ?? "") }));
+  }
+  tail(machine: string, name: string, lines?: number) {
+    return this.run(machine, ["tail", name, ...(lines ? ["--lines", String(lines)] : [])]);
+  }
+  async send(machine: string, name: string, text: string) { await this.run(machine, ["send", name, text]); }
+  async kill(machine: string, name: string) { await this.run(machine, ["kill", name]); }
+}

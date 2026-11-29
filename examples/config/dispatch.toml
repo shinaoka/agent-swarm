@@ -1,0 +1,44 @@
+# Read by the dispatcher process only (`superagent --dispatcher`), never by the superagent. Placeholder values.
+# The dispatcher refuses to start if anything here is wrong: unknown kind, relative path, impossible limit.
+
+cwd_root = "~/work/"            # optional: no caller's cwd_under may lie outside it
+
+[koushi]
+owner_dir = "~/Library/Application Support/koushi/mcp/owner"   # where Koushi keeps owner.sock and delegate.secret
+
+# Machines `agentd` runs on. The keys are the dispatcher's; nothing else holds them.
+[machine.here]
+local = true
+
+[machine.evo]
+ssh = "agentd@evo.example.org"
+key = "~/.ssh/agentd_ed25519"   # authorized_keys on evo: command="agentd serve-ssh",restrict ssh-ed25519 ...
+
+# Kinds: what `agentd spawn <kind>` starts, and what Koushi sets up for it. A slot account belongs to one kind
+# and must already be in Koushi's pool and joined to the rooms (the owner does that).
+[kind.claude]
+machine  = "evo"
+template = "worker"
+slots    = ["@evo-w1:example.org", "@evo-w2:example.org"]
+senders  = ["@superagent:example.org"]
+rooms    = ["!workroom:example.org"]
+
+[kind.codex]
+machine  = "evo"
+template = "worker"
+slots    = ["@evo-w3:example.org"]
+senders  = ["@superagent:example.org"]
+rooms    = ["!workroom:example.org"]
+
+[kind.advisor]
+machine  = "here"
+template = "advisor"
+slots    = ["@koushi-advisor:example.org"]
+senders  = ["@superagent:example.org", "@evo-w1:example.org", "@evo-w2:example.org"]
+rooms    = ["!workroom:example.org"]
+
+[caller.superagent]
+may_start      = ["claude", "codex", "advisor"]
+max_concurrent = { claude = 2, codex = 1 }
+cwd_under      = "~/work/koushi/"
+needs_owner    = ["advisor"]       # a new advisor needs the owner's yes

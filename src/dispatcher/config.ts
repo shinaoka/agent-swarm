@@ -1,0 +1,188 @@
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { isAbsolute, join, resolve, sep } from "node:path";
+import { parse } from "smol-toml";
+
+/** A machine `agentd` runs on: this one, or one reached over SSH with a key only the dispatcher holds. */
+export interface MachineConfig {
+  name: string;
+  local: boolean;
+  ssh?: string;
+  /** Absolute path of the private key. Only the dispatcher process reads it. */
+  key?: string;
+}
+
+/** A kind of agent: where it runs and what Koushi sets up for it. Its name is also the `agentd` kind. */
+export interface KindConfig {
+  name: string;
+  machine: string;
+  /** The Koushi grant template (owner-authored): "worker" or "advisor". */
+  template: "worker" | "advisor";
+  /** Koushi slot accounts of the pool this kind draws from. */
+  slots: string[];
+  /** Who may wake it (Koushi checks them against the template's ceiling). */
+  senders: string[];
+  rooms: string[];
+  spaces: string[];
+}
+
+export interface CallerRules {
+  name: string;
+  mayStart: string[];
+  /** A kind with no entry is limited only by its slots. */
+  maxConcurrent: Record<string, number>;
+  cwdUnder: string;
+  needsOwner: string[];
+}
+
+export interface DispatchConfig {
+  /** Koushi's `owner_dir`: `owner.sock`, `delegate.json`, `delegate.secret`. */
+  koushiOwnerDir: string;
+  /** When set, every caller's `cwd_under` must lie inside it. */
+  cwdRoot?: string;
+  machines: Record<string, MachineConfig>;
+  kinds: Record<string, KindConfig>;
+  callers: Record<string, CallerRules>;
+}
+
+const NAME = /^[a-z][a-z0-9_-]{0,31}$/;
+const MATRIX_USER = /^@[^\s:]+:[^\s]+$/;
+const MATRIX_ROOM = /^[!#][^\s:]+:[^\s]+$/;
+const SSH_HOST = /^[A-Za-z0-9_][A-Za-z0-9_.@:-]*$/;
+export const MAX_CONCURRENT = 64;
+
+const fail = (msg: string): never => {
+  throw new Error(`dispatch.toml: ${msg}`);
+};
+
+/** `~` and `~/x` to the home directory. */
+export function expandHome(p: string, home: string): string {
+  return p === "~" ? home : p.startsWith("~/") ? join(home, p.slice(2)) : p;
+}
+
+/** Whether `child` is `root` or inside it, by path segments (`/a/bc` is not under `/a/b`). */
+export function isUnder(root: string, child: string): boolean {
+  const r = resolve(root);
+  const c = resolve(child);
+  return c === r || c.startsWith(r.endsWith(sep) ? r : r + sep);
+}
+
+function noExtra(where: string, t: Record<string, unknown>, allowed: string[]): void {
+  for (const k of Object.keys(t)) if (!allowed.includes(k)) fail(`${where}: unknown key "${k}" (allowed: ${allowed.join(", ")})`);
+}
+
+function table(v: unknown, where: string): Record<string, any> {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return fail(`${where} must be a table`);
+  return v as Record<string, any>;
+}
+
+function strings(v: unknown, where: string, opts: { min?: number; pattern?: RegExp; patternName?: string } = {}): string[] {
+  if (v === undefined) v = [];
+  if (!Array.isArray(v) || v.some((x) => typeof x !== "string" || !x)) return fail(`${where} must be a list of strings`);
+  const list = v as string[];
+  if (opts.pattern) for (const x of list) if (!opts.pattern.test(x)) fail(`${where}: "${x}" is not ${opts.patternName}`);
+  if (new Set(list).size !== list.length) fail(`${where} has a duplicate`);
+  if (list.length < (opts.min ?? 0)) fail(`${where} must not be empty`);
+  return list;
+}
+
+const absolutePath = (v: unknown, where: string, home: string): string => {
+  if (typeof v !== "string" || !v) return fail(`${where} is required`);
+  const p = expandHome(v as string, home);
+  if (!isAbsolute(p)) return fail(`${where} must be an absolute path (or start with ~/), not "${v}"`);
+  return resolve(p);
+};
+
+/**
+ * Parse and validate `dispatch.toml`. Every mistake throws: the dispatcher refuses to start on a broken file,
+ * since a rule that silently did not apply would be a rule that was not enforced.
+ */
+export function parseDispatch(text: string, opts: { home?: string } = {}): DispatchConfig {
+  const home = opts.home ?? homedir();
+  let t: Record<string, any>;
+  try {
+    t = parse(text) as Record<string, any>;
+  } catch (e) {
+    return fail(`not valid TOML: ${(e as Error).message}`);
+  }
+  noExtra("top level", t, ["koushi", "cwd_root", "machine", "kind", "caller"]);
+
+  const koushiOwnerDir = absolutePath(table(t.koushi ?? fail("[koushi] is required (owner_dir)"), "[koushi]").owner_dir, "koushi.owner_dir", home);
+  noExtra("[koushi]", t.koushi, ["owner_dir"]);
+  const cwdRoot = t.cwd_root === undefined ? undefined : absolutePath(t.cwd_root, "cwd_root", home);
+
+  const machines: Record<string, MachineConfig> = {};
+  for (const [name, raw] of Object.entries(table(t.machine ?? {}, "[machine]"))) {
+    if (!NAME.test(name)) fail(`machine name "${name}" is not a lower-case name`);
+    const m = table(raw, `[machine.${name}]`);
+    noExtra(`[machine.${name}]`, m, ["local", "ssh", "key"]);
+    if (m.local === true) {
+      if (m.ssh !== undefined || m.key !== undefined) fail(`machine.${name}: a local machine has no ssh or key`);
+      machines[name] = { name, local: true };
+      continue;
+    }
+    if (typeof m.ssh !== "string" || !SSH_HOST.test(m.ssh)) fail(`machine.${name}.ssh must be user@host (no leading "-"), or set local = true`);
+    machines[name] = { name, local: false, ssh: m.ssh, key: absolutePath(m.key, `machine.${name}.key`, home) };
+  }
+
+  const kinds: Record<string, KindConfig> = {};
+  const slotOwner = new Map<string, string>();
+  for (const [name, raw] of Object.entries(table(t.kind ?? {}, "[kind]"))) {
+    if (!NAME.test(name)) fail(`kind name "${name}" is not a lower-case name`);
+    const k = table(raw, `[kind.${name}]`);
+    noExtra(`[kind.${name}]`, k, ["machine", "template", "slots", "senders", "rooms", "spaces"]);
+    if (typeof k.machine !== "string" || !machines[k.machine]) fail(`kind.${name}.machine "${k.machine}" is not a [machine.*]`);
+    if (k.template !== "worker" && k.template !== "advisor") fail(`kind.${name}.template must be "worker" or "advisor"`);
+    const slots = strings(k.slots, `kind.${name}.slots`, { min: 1, pattern: MATRIX_USER, patternName: "a Matrix user id" });
+    for (const s of slots) {
+      const other = slotOwner.get(s);
+      if (other) fail(`slot ${s} belongs to kind ${other} and kind ${name}: a slot serves one kind`);
+      slotOwner.set(s, name);
+    }
+    const rooms = strings(k.rooms, `kind.${name}.rooms`, { pattern: MATRIX_ROOM, patternName: "a Matrix room id" });
+    const spaces = strings(k.spaces, `kind.${name}.spaces`, { pattern: MATRIX_ROOM, patternName: "a Matrix space id" });
+    if (!rooms.length && !spaces.length) fail(`kind.${name} needs rooms or spaces: a profile with none would be unrestricted`);
+    kinds[name] = {
+      name, machine: k.machine, template: k.template, slots, rooms, spaces,
+      senders: strings(k.senders, `kind.${name}.senders`, { min: 1, pattern: MATRIX_USER, patternName: "a Matrix user id" }),
+    };
+  }
+
+  const callers: Record<string, CallerRules> = {};
+  for (const [name, raw] of Object.entries(table(t.caller ?? {}, "[caller]"))) {
+    if (!NAME.test(name)) fail(`caller name "${name}" is not a lower-case name`);
+    const c = table(raw, `[caller.${name}]`);
+    const where = `caller.${name}`;
+    noExtra(`[${where}]`, c, ["may_start", "max_concurrent", "cwd_under", "needs_owner"]);
+    const known = (list: string[], what: string) => { for (const k of list) if (!kinds[k]) fail(`${where}.${what}: unknown kind "${k}" (defined: ${Object.keys(kinds).join(", ") || "none"})`); };
+    const mayStart = strings(c.may_start, `${where}.may_start`);
+    known(mayStart, "may_start");
+    const needsOwner = strings(c.needs_owner, `${where}.needs_owner`);
+    known(needsOwner, "needs_owner");
+    for (const k of needsOwner) if (!mayStart.includes(k)) fail(`${where}.needs_owner names "${k}", which is not in may_start`);
+    const maxConcurrent: Record<string, number> = {};
+    for (const [k, n] of Object.entries(table(c.max_concurrent ?? {}, `${where}.max_concurrent`))) {
+      known([k], "max_concurrent");
+      if (!mayStart.includes(k)) fail(`${where}.max_concurrent names "${k}", which is not in may_start`);
+      if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > MAX_CONCURRENT) fail(`${where}.max_concurrent.${k} must be a whole number from 1 to ${MAX_CONCURRENT}, not ${JSON.stringify(n)}`);
+      if (n > kinds[k].slots.length) fail(`${where}.max_concurrent.${k} = ${n} can never be reached: kind ${k} has ${kinds[k].slots.length} slot(s)`);
+      maxConcurrent[k] = n;
+    }
+    // Required even for a caller that starts nothing: the rule "where" must never default to "anywhere".
+    const cwdUnder = absolutePath(c.cwd_under, `${where}.cwd_under`, home);
+    if (cwdRoot && !isUnder(cwdRoot, cwdUnder)) fail(`${where}.cwd_under ${cwdUnder} is outside cwd_root ${cwdRoot}`);
+    callers[name] = { name, mayStart, maxConcurrent, cwdUnder, needsOwner };
+  }
+  if (!Object.keys(callers).length) fail("no [caller.*]: nobody could start anything");
+  return { koushiOwnerDir, ...(cwdRoot ? { cwdRoot } : {}), machines, kinds, callers };
+}
+
+export function loadDispatch(file: string, opts: { home?: string } = {}): DispatchConfig {
+  let text: string;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch (e) {
+    throw new Error(`dispatch.toml: cannot read ${file}: ${(e as Error).message}`);
+  }
+  return parseDispatch(text, opts);
+}

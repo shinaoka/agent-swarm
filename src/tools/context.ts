@@ -7,7 +7,7 @@ import { Memory } from "../memory.js";
 import { Clock } from "../util.js";
 
 export interface WorkerPort {
-  spawn(a: { kind: string; name: string; cwd?: string }): Promise<string>;
+  spawn(a: { kind: string; name: string; cwd?: string; approval?: string }): Promise<string>;
   list(): Promise<string>;
   tail(a: { name: string; lines?: number }): Promise<string>;
   send(a: { name: string; text: string }): Promise<string>;
