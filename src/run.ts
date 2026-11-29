@@ -38,10 +38,23 @@ export interface RunOptions {
   /** Tools that stay usable when the budget is spent: they let the run answer and record. */
   budgetExempt?: string[];
   handoverFraction: number;
+  /** Hard cap on assistant turns in this run; the run ends with status "limit". */
+  maxTurns?: number;
+  /** Called with the cost of every assistant message as it arrives. */
+  onCost?: (cost: number) => void;
+  /** Checked after every turn: a reason ends the run with status "limit". */
+  halt?: () => string | undefined;
   transcriptPath: string;
   streamFn?: StreamFn;
   /** Instructions still without a task, to be checked before the run may end. */
   untasked?: () => string[];
+  /**
+   * The answer guarantee. `sends` counts the messages sent to the owner's room; an owner event is answered when
+   * that count rose after the event reached the model's context. `fallback` posts a plain sentence through Matrix
+   * itself. Without it, items are handled after any successful assistant message (subagents, which have no owner).
+   */
+  answers?: { sends: () => number; fallback: (item: InboundItem, text: string) => Promise<void> };
+  /** Called with the items that have been answered; their thread cursor may move. */
   onHandled?: (items: InboundItem[]) => void;
   onOwnerArrived?: () => void;
   signal?: AbortSignal;
@@ -49,11 +62,13 @@ export interface RunOptions {
 }
 
 export interface RunOutcome {
-  status: "idle" | "handover" | "error" | "aborted";
+  status: "idle" | "handover" | "error" | "aborted" | "limit";
   toolCalls: number;
   cost: number;
   finalText: string;
   error?: string;
+  /** Why a run with status "limit" was stopped. */
+  limit?: string;
   /** Items delivered to the run that no successful response answered. */
   unhandled: InboundItem[];
   tools: Array<{ name: string; ok: boolean }>;
@@ -72,32 +87,68 @@ export async function executeRun(o: RunOptions): Promise<RunOutcome> {
   let extra = 0; // calls allowed for the hand-over
   let handover = false;
   let nudges = 0;
+  let turns = 0;
+  let answerNudged = false;
+  const told = new Set<string>();
+  const sentAt = new Map<InboundItem, number>(); // owner items -> owner-room sends when they reached the context
+  const track = (items: InboundItem[]) => { if (o.answers) for (const i of items) if (i.kind === "owner") sentAt.set(i, o.answers.sends()); };
+  track(delivered);
+  let exemptUsed = 0; // exempt calls made since the budget ran out
   const exempt = new Set(o.budgetExempt ?? ["matrix_send", "task_update", "task_add", "memory_write"]);
 
   const emit = (e: AgentEvent) => {
     if (e.type === "message_end" || e.type === "tool_execution_end") appendFileSync(o.transcriptPath, JSON.stringify({ t: now(), ...(e.type === "message_end" ? { message: e.message } : { tool: e.toolName, isError: e.isError, result: e.result }) }) + "\n");
     if (e.type === "message_end" && (e.message as any).role === "assistant") {
       const m = e.message as any;
-      out.cost += m.usage?.cost?.total ?? 0;
+      const c = m.usage?.cost?.total ?? 0;
+      out.cost += c;
+      turns++;
+      if (c) o.onCost?.(c);
       if (m.stopReason === "error" || m.stopReason === "aborted") {
         out.status = m.stopReason === "aborted" ? "aborted" : "error";
         out.error = m.errorMessage;
       } else {
-        // The messages this response answered are handled: the thread cursor may move.
-        o.onHandled?.(delivered);
-        delivered = [];
+        // Items that need no reply of their own are handled once a response has taken them; owner events
+        // wait for their answer (settle).
+        const done = delivered.filter((i) => !sentAt.has(i));
+        if (done.length) { o.onHandled?.(done); delivered = delivered.filter((i) => sentAt.has(i)); }
       }
       const t = (m.content as any[]).filter((c) => c.type === "text").map((c) => c.text).join("");
       if (t) out.finalText = t;
     }
-    if (e.type === "tool_execution_end") out.tools.push({ name: e.toolName, ok: !e.isError });
+    if (e.type === "tool_execution_end") { out.tools.push({ name: e.toolName, ok: !e.isError }); settle(); }
+  };
+
+  /** Owner events with a send to the owner's room after they reached the context are answered: handled. */
+  const settle = () => {
+    if (!o.answers) return;
+    const sends = o.answers.sends();
+    const answered = delivered.filter((i) => sentAt.has(i) && sends > sentAt.get(i)!);
+    if (!answered.length) return;
+    delivered = delivered.filter((i) => !answered.includes(i));
+    for (const i of answered) sentAt.delete(i);
+    o.onHandled?.(answered);
+  };
+  const unanswered = () => delivered.filter((i) => sentAt.has(i));
+
+  /** Tell the owner, in plain words, which events this run could not answer. Returns the items it told about. */
+  const fallbackAll = async (reason: string): Promise<InboundItem[]> => {
+    const told_: InboundItem[] = [];
+    for (const i of unanswered()) {
+      if (!i.eventId || told.has(i.eventId)) continue;
+      told.add(i.eventId);
+      try { await o.answers!.fallback(i, `I could not answer ${i.eventId}: ${reason}`); told_.push(i); } catch { /* the Matrix port is down: nothing more to do */ }
+    }
+    return told_;
   };
 
   const drain = (): AgentMessage[] => {
     const items = o.inbox.drain();
     if (!items.length) return [];
     delivered.push(...items);
-    if (items.some((i) => i.kind === "owner")) { calls = 0; toolMs = 0; o.onOwnerArrived?.(); }
+    if (items.some((i) => i.kind === "owner")) answerNudged = false;
+    track(items);
+    if (items.some((i) => i.kind === "owner")) { calls = 0; toolMs = 0; exemptUsed = 0; o.onOwnerArrived?.(); }
     return items.map((i) => userMsg(formatItem(i), now()));
   };
 
@@ -111,6 +162,9 @@ export async function executeRun(o: RunOptions): Promise<RunOutcome> {
     toolExecution: "sequential" as const,
     getSteeringMessages: async () => drain(),
     shouldStopAfterTurn: ({ message }: { message: AgentMessage }) => {
+      if (o.maxTurns !== undefined && turns >= o.maxTurns) { out.limit = `the run reached its cap of ${o.maxTurns} turns`; return true; }
+      const why = o.halt?.();
+      if (why) { out.limit = why; return true; }
       const u = (message as any).usage;
       const window = o.model.contextWindow;
       if (!handover && u && window && u.totalTokens >= o.handoverFraction * window) { handover = true; return true; }
@@ -123,6 +177,19 @@ export async function executeRun(o: RunOptions): Promise<RunOutcome> {
         nudges++;
         return [userMsg(`[system]\nThese owner instructions have no task yet: ${missing.join(", ")}. Record each with task_plan (a plan, a single step, declined with a reason, or answered_only) before you finish.`, now())];
       }
+      const open = unanswered();
+      if (open.length && out.status === "idle") {
+        if (!answerNudged) {
+          answerNudged = true;
+          return [userMsg(`[system]\nThese owner messages have not been answered in the owner's room: ${open.map((i) => i.eventId).join(", ")}. Answer each with matrix_send to the owner room before you finish.`, now())];
+        }
+        // Still unanswered: the program says so itself and ends the run.
+        const sent = await fallbackAll("the model finished without sending a reply");
+        delivered = delivered.filter((i) => !sent.includes(i));
+        for (const i of sent) sentAt.delete(i);
+        if (sent.length) o.onHandled?.(sent);
+        return [];
+      }
       if (o.idleMs <= 0) return [];
       // Answered everything: wait for the thread. Blocked on the inbox, not on the model.
       await o.inbox.wait(o.idleMs, o.signal);
@@ -130,12 +197,15 @@ export async function executeRun(o: RunOptions): Promise<RunOutcome> {
     },
     beforeToolCall: async ({ toolCall }: { toolCall: { name: string } }) => {
       if (o.requireAck && !o.acked() && toolCall.name !== "matrix_send") {
+        calls++; // a refused call still cost a model call
         return { block: true, reason: "Acknowledge the owner first: call matrix_send to the owner room, saying what you are about to do." };
       }
       if (calls >= o.budget.toolCalls + extra || toolMs >= o.budget.toolMs + extra * 10_000) {
-        if (!exempt.has(toolCall.name) || calls >= o.budget.toolCalls + extra + 10) {
+        if (!exempt.has(toolCall.name) || exemptUsed >= 10) {
+          calls++;
           return { block: true, reason: "Budget for this message is spent. Answer the owner with what you have, or hand the rest to a worker. Do not call more tools." };
         }
+        exemptUsed++;
       }
       calls++;
       out.toolCalls++;
@@ -155,6 +225,7 @@ export async function executeRun(o: RunOptions): Promise<RunOutcome> {
 
   try {
     await loop([userMsg(`${o.context}\n\n${o.first.map(formatItem).join("\n\n")}`, now())]);
+    if (out.limit && out.status === "idle") out.status = "limit";
     if (handover && out.status === "idle") {
       extra = 8;
       await loop([userMsg("[system]\nYour context is large. Answer what is pending with matrix_send, write a summary of this thread with memory_write kind=thread_summary (what was asked, decided, done, and what waits), then stop.", now())].concat(drain()));
@@ -163,6 +234,17 @@ export async function executeRun(o: RunOptions): Promise<RunOutcome> {
   } catch (e) {
     out.status = "error";
     out.error = (e as Error).message;
+  }
+  settle();
+  // Whatever way the run ended, an owner event without an answer gets one sentence. A shutdown is not an end:
+  // the event is read again after the restart. After an error the items stay unhandled (the caller fails them).
+  if (o.answers && out.status !== "aborted" && unanswered().length) {
+    const reason = out.status === "error" ? `the run failed (${out.error ?? "unknown error"})` : out.status === "limit" ? `${out.limit}` : "the run ended without a reply";
+    const sent = await fallbackAll(reason);
+    if (out.status !== "error" && sent.length) {
+      delivered = delivered.filter((i) => !sent.includes(i));
+      o.onHandled?.(sent);
+    }
   }
   out.unhandled = delivered;
   return out;

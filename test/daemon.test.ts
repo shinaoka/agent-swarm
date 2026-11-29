@@ -217,3 +217,95 @@ describe("the poll loop", () => {
     f.reg.unregister();
   });
 });
+
+describe("spend", () => {
+  it("refuses a new run once the daily ceiling is reached, and tells the owner once", async () => {
+    const f = faux();
+    const { d, matrix } = boot(f);
+    router(f, { parent: [f.say("should not be asked")] });
+    d.spend.add(d.cfg.project.budget.dailyCost);
+    await d.handleMention(matrix.incoming("$c1", "first"));
+    await d.lanes.idle();
+    await d.handleMention(matrix.incoming("$c2", "second"));
+    await d.lanes.idle();
+    expect(matrix.sent).toHaveLength(1);
+    expect(matrix.sent[0].roomId).toBe("!owner:x");
+    expect(matrix.sent[0].body).toContain("daily cost ceiling");
+    expect(d.memory.instructions().map((i) => i.status)).toEqual(["failed", "failed"]);
+    // the program is alive: the next day starts fresh
+    expect(d.spend.reached(d.cfg.project.budget.dailyCost)).toBe(true);
+    f.reg.unregister();
+  });
+
+  it("starts fresh on the next day", async () => {
+    const f = faux();
+    const { d } = boot(f);
+    let now = new Date("2026-05-01T10:00:00Z");
+    const sp = new (d.spend.constructor as any)((d.spend as any).state, () => now);
+    sp.add(5);
+    expect(sp.reached(5)).toBe(true);
+    now = new Date("2026-05-02T00:00:01Z");
+    expect(sp.reached(5)).toBe(false);
+    expect(sp.firstNotice()).toBe(true);
+    expect(sp.firstNotice()).toBe(false);
+    f.reg.unregister();
+  });
+
+  it("refuses a subagent over the per-thread daily cap, with a reason", async () => {
+    const f = faux();
+    const { d, gh } = boot(f);
+    gh.prs.set(1, pr());
+    d.cfg.project.budget.subagentsPerThreadPerDay = 1;
+    router(f, { parent: [], sub: [f.call("submit_result", { verdict: "comment", summary: "ok", findings: [] })] });
+    await d.subagents.start({ role: "reviewer", task: "t", repo: "org/repo", pr: 1, thread: "$t", parentRun: "r" });
+    await expect(d.subagents.start({ role: "reviewer", task: "t", repo: "org/repo", pr: 1, thread: "$t", parentRun: "r" })).rejects.toThrow(/already started 1 subagents today/);
+    await d.subagents.start({ role: "reviewer", task: "t", repo: "org/repo", pr: 1, thread: "$other", parentRun: "r" }).catch(() => {});
+    await Promise.all(d.subagents.pending);
+    await d.lanes.idle();
+    f.reg.unregister();
+  });
+});
+
+describe("every owner message is answered", () => {
+  it("a run that only calls tools and never replies ends with one fallback per owner event", async () => {
+    const f = faux();
+    const b = boot(f);
+    // the work-room send lets the tools through but is not an answer; the model then only talks (two untasked nudges, one answer nudge)
+    router(f, { parent: [f.call("matrix_send", { room: "work", body: "not the owner", mentions: [] }), f.say("hm"), f.say("hm"), f.say("hm"), f.say("hm again")] });
+    await b.d.handleMention(b.matrix.incoming("$z1", "first"));
+    await b.d.lanes.idle();
+    const fb = b.matrix.sent.filter((s) => s.roomId === "!owner:x");
+    expect(fb.map((s) => s.body)).toEqual(["I could not answer $z1: the model finished without sending a reply"]);
+    expect(fb[0].threadRoot).toBe("$z1");
+    expect((b.d as any).cursors.value.handled).toEqual(["$z1"]); // the fallback was the answer
+    f.reg.unregister();
+  });
+
+  it("a run that errors posts the fallback and marks the items failed", async () => {
+    const f = faux();
+    const { d, matrix } = boot(f);
+    router(f, { parent: [] }); // nothing to say: the run ends in an error
+    await d.handleMention(matrix.incoming("$e1", "do it"));
+    await d.lanes.idle();
+    const owner = matrix.sent.filter((s) => s.roomId === "!owner:x");
+    expect(owner).toHaveLength(1);
+    expect(owner[0].body).toMatch(/^I could not answer \$e1: the run failed/);
+    expect(d.memory.instructions()).toMatchObject([{ event_id: "$e1", status: "failed" }]);
+    f.reg.unregister();
+  });
+
+  it("a normal run sends no fallback", async () => {
+    const f = faux();
+    const { d, matrix } = boot(f);
+    router(f, { parent: [
+      f.call("matrix_send", { room: "owner", body: "ack", mentions: [] }),
+      f.call("task_plan", { instruction: "$n1", answered_only: true }),
+      f.call("matrix_send", { room: "owner", body: "answer", mentions: [] }),
+      f.say("done"),
+    ] });
+    await d.handleMention(matrix.incoming("$n1", "hello"));
+    await d.lanes.idle();
+    expect(matrix.sent.map((s) => s.body)).toEqual(["ack", "answer"]);
+    f.reg.unregister();
+  });
+});

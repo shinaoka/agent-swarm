@@ -33,7 +33,16 @@ export interface ProjectConfig {
     ownerRoom: string;
     workRoom?: string;
   };
-  budget: { toolCallsPerMessage: number; toolSecondsPerMessage: number };
+  budget: {
+    toolCallsPerMessage: number;
+    toolSecondsPerMessage: number;
+    /** Hard cap on assistant turns in one run. */
+    turnsPerRun: number;
+    /** Cost ceiling per day over all runs, in the pricing currency of the models (USD). */
+    dailyCost: number;
+    /** Subagents one thread may start per day. */
+    subagentsPerThreadPerDay: number;
+  };
   /** Hand over when the context reaches this fraction of the model's window. */
   handoverFraction: number;
   idleMinutes: number;
@@ -129,6 +138,9 @@ export function parseProject(text: string): ProjectConfig {
     budget: {
       toolCallsPerMessage: t.budget?.tool_calls_per_message ?? 20,
       toolSecondsPerMessage: t.budget?.tool_seconds_per_message ?? 120,
+      turnsPerRun: t.budget?.turns_per_run ?? 40,
+      dailyCost: t.budget?.daily_cost ?? 20,
+      subagentsPerThreadPerDay: t.budget?.subagents_per_thread_per_day ?? 5,
     },
     handoverFraction: t.handover_fraction ?? 0.5,
     idleMinutes: t.idle_minutes ?? 60,

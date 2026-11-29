@@ -8,6 +8,7 @@ import { Ledger } from "./ledger/ledger.js";
 import { MatrixPort } from "./matrix/types.js";
 import { ThreadLog } from "./matrix/threadlog.js";
 import { Memory } from "./memory.js";
+import { Spend } from "./spend.js";
 import { systemPrompt } from "./prompt.js";
 import { InboundItem, RunOutcome, executeRun } from "./run.js";
 import { CursorData, JsonState } from "./state.js";
@@ -27,6 +28,7 @@ export interface SessionDeps {
   workers?: WorkerPort;
   stateDir: string;
   clock: Clock;
+  spend: Spend;
   resolveModel: (spec: string) => Model<any>;
   streamFn?: StreamFn;
   /** Called with the items a model response has answered. */
@@ -61,18 +63,37 @@ export function buildContext(d: SessionDeps, thread: string | undefined, first: 
   return parts.join("\n\n");
 }
 
+/** Tell the owner, once a day, that the cost ceiling stops model runs. */
+async function noticeCeiling(d: SessionDeps, limit: number): Promise<void> {
+  if (!d.spend.firstNotice()) return;
+  try {
+    const m = d.getConfig().project.matrix;
+    await d.matrix.send({ roomId: m.ownerRoom, body: `The daily cost ceiling (${limit}) is reached (spent ${d.spend.cost.toFixed(2)}). I start no more model runs today; messages sent until tomorrow are not answered.`, mentions: [m.ownerId] });
+  } catch (e) { d.log(`could not tell the owner about the cost ceiling: ${e}`); }
+}
+
 /** Make the function the lanes call: one run, from context assembly to its log. */
 export function makeRunFn(d: SessionDeps): (lane: string, first: InboundItem[], inbox: Inbox<InboundItem>) => Promise<void> {
   return async (lane, first, inbox) => {
     const cfg = d.getConfig();
+    const limit = cfg.project.budget.dailyCost;
+    if (d.spend.reached(limit)) {
+      // No model run today. Owner instructions are failed (recorded, not replayed); the owner hears once.
+      d.log(`lane ${lane}: not run, the daily cost ceiling is reached`);
+      await noticeCeiling(d, limit);
+      const lost = first.filter((i) => i.eventId);
+      if (lost.length) d.onFailed(lost, "the daily cost ceiling is reached");
+      return;
+    }
     const thread = lane.startsWith("thread:") ? lane.slice(7) : undefined;
     const id = `run-${stamp(d.clock()).replace(/[-:TZ]/g, "")}-${++counter}`;
     const scratchDir = join(d.stateDir, "scratch", id);
     ensureDir(scratchDir);
     let acked = false;
+    let ownerSends = 0;
     const tools = buildTools({
       cfg, memory: d.memory, ledger: d.ledger, gh: d.gh, matrix: d.matrix, threadLog: d.threadLog, subagents: d.subagents,
-      workers: d.workers, clock: d.clock, runId: id, thread, scratchDir, onOwnerReply: () => { acked = true; },
+      workers: d.workers, clock: d.clock, runId: id, thread, scratchDir, onOwnerReply: () => { acked = true; ownerSends++; },
     });
     const started = d.clock();
     const outcome: RunOutcome = await executeRun({
@@ -84,19 +105,31 @@ export function makeRunFn(d: SessionDeps): (lane: string, first: InboundItem[], 
       requireAck: first.some((i) => i.kind === "owner"),
       acked: () => acked,
       handoverFraction: cfg.project.handoverFraction,
+      maxTurns: cfg.project.budget.turnsPerRun,
+      onCost: (c) => d.spend.add(c),
+      halt: () => (d.spend.reached(limit) ? `the daily cost ceiling (${limit}) is reached` : undefined),
       transcriptPath: d.memory.path(d.memory.transcriptPath(id)),
       untasked: () => d.memory.instructions().filter((i) => i.status === "open" && (!thread || i.thread === thread)).map((i) => i.event_id),
+      answers: {
+        sends: () => ownerSends,
+        fallback: async (item, text) => {
+          const m = cfg.project.matrix;
+          const { eventId } = await d.matrix.send({ roomId: m.ownerRoom, threadRoot: item.thread, body: text, mentions: [m.ownerId] });
+          d.threadLog.add(item.thread ?? eventId, { eventId, senderId: m.accountId, timestampMs: d.clock().getTime(), body: text, from: "agent" });
+        },
+      },
       onHandled: d.onHandled, signal: d.signal,
       onOwnerArrived: () => { acked = false; },
     });
-    if (outcome.status === "error" && outcome.unhandled.length) d.onFailed(outcome.unhandled, outcome.error ?? "run failed");
+    if (outcome.status === "limit" && outcome.limit && d.spend.reached(limit)) await noticeCeiling(d, limit);
+    if ((outcome.status === "error" || outcome.status === "limit") && outcome.unhandled.length) d.onFailed(outcome.unhandled, outcome.error ?? outcome.limit ?? "run failed");
     const counts = new Map<string, number>();
     for (const t of outcome.tools) counts.set(t.name, (counts.get(t.name) ?? 0) + 1);
     const logPath = d.memory.runLogPath(id);
     const body = [
       `# ${id}`, "",
       `lane: ${lane}`, `started: ${started.toISOString()}`, `ended: ${d.clock().toISOString()}`,
-      `model: ${cfg.project.model}`, `rules: ${cfg.rulesHash}`, `status: ${outcome.status}${outcome.error ? ` (${outcome.error})` : ""}`,
+      `model: ${cfg.project.model}`, `rules: ${cfg.rulesHash}`, `status: ${outcome.status}${outcome.error ?? outcome.limit ? ` (${outcome.error ?? outcome.limit})` : ""}`,
       `cost: ${outcome.cost.toFixed(4)}`, "",
       "## Woken by", ...first.map((i) => `- ${i.kind}${i.eventId ? ` ${i.eventId}` : ""}: ${i.text.slice(0, 300).replace(/\n/g, " ")}`), "",
       "## Tool calls", ...[...counts].map(([n, c]) => `- ${n} × ${c}`), "",

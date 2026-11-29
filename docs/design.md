@@ -308,11 +308,47 @@ The rules for a thread:
    that summary and the messages after it.
 5. **A cursor per thread** records the last event a run handled. After a crash
    the next run starts there; nothing is lost or handled twice.
-6. **A budget per message**, enforced by the harness, not the model: for
-   example 20 tool calls or 2 minutes of tool time. Past it, the run answers
-   with what it has or hands the rest to a worker.
+6. **Spend is bounded by the program, not the model.** Limits live in
+   `project.toml` `[budget]`:
+   - `tool_calls_per_message` (20) and `tool_seconds_per_message` (120) per
+     owner message. A refused (blocked) call counts like an executed one: it
+     still cost a model call. Past the budget only the tools that let the run
+     answer and record (`matrix_send`, `task_*`, `memory_write`) work, ten more
+     times; then everything is refused.
+   - `turns_per_run` (40): a hard cap on assistant turns in one run. At the cap
+     the run ends with status `limit` and the reason is in its log.
+   - `daily_cost` (20, USD, UTC day): the cost of every assistant message of
+     every run, subagents included, is added up in `state/spend.json`. When the
+     ceiling is reached, running runs stop after their current turn, no new
+     model run starts (owner messages are recorded as failed), and the owner is
+     told once in the owner's room. The program stays up; the next UTC day
+     starts at zero.
+   - `subagents_per_thread_per_day` (5): `subagent_start` over the cap is
+     refused with a reason. Subagents started with no thread share one count.
 7. **It acknowledges at once.** The first reply to a new request comes within
    seconds ("received, starting a worker on it"); results follow.
+
+8. **Every owner message is answered, or the owner is told why not.** The
+   program tracks, per run, which owner events have been answered: an event
+   counts only when a `matrix_send` to the owner's room happened *after* the
+   event reached the model's context. An event is marked handled (its thread
+   cursor moves) only then; other items (gate output, stall reports) are
+   handled when a response has taken them. Before a run waits idle or ends,
+   if an owner event is unanswered the model is nudged once with the list of
+   ids. If it still does not answer, the program posts through Matrix itself,
+   one sentence per event in its thread ("I could not answer $e: <reason>"),
+   and ends the run. The same sentence is posted when a run ends in an error
+   or at a limit (turn cap, cost ceiling); after an error the items are also
+   recorded as failed.
+
+   What this is not: it guarantees that *something* reaches the owner's room
+   for each owner event, not that the answer is good or complete. A
+   `matrix_send` of any text answers every event the model had seen. A shutdown
+   is not an end: events of an interrupted run are read again after the
+   restart. If Matrix itself is down the fallback cannot be sent (it is
+   logged; the event is then not marked handled after an error, and is not
+   lost). A day without model budget (rule 6) is answered by one notice, not
+   one per message.
 
 A new topic is a new top-level message, which starts a new thread. A thread is
 done when the superagent says so, or after a day without activity; at that

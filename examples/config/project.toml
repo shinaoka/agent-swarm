@@ -38,6 +38,9 @@ work_room  = "!workroom:example.org"       # phase 2
 [budget]
 tool_calls_per_message  = 20
 tool_seconds_per_message = 120
+turns_per_run            = 40    # hard cap on assistant turns in one run; blocked calls count
+daily_cost               = 20    # ceiling over all runs per day (UTC), in USD; reached: no new model runs until tomorrow
+subagents_per_thread_per_day = 5 # a loop of subagent_start cannot chain reviews
 
 [stall]
 active_silent_hours = 6
