@@ -1,8 +1,9 @@
 import { readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { StreamFn } from "@mariozechner/pi-agent-core";
-import { Model, getModel } from "@mariozechner/pi-ai";
-import { LoadedConfig, loadConfig } from "./config.js";
+import { Model } from "@mariozechner/pi-ai";
+import { resolveModel } from "./model.js";
+import { CustomModel, LoadedConfig, loadConfig } from "./config.js";
 import { GateRunner, gateExitCode, makeGateRunner } from "./gates/run.js";
 import { GhCli, GithubApi, GithubReader, HttpRegistry, PackageRegistry } from "./github.js";
 import { Lanes } from "./lanes.js";
@@ -36,11 +37,8 @@ export interface DaemonOptions {
   log?: (m: string) => void;
 }
 
-export function defaultResolveModel(spec: string): Model<any> {
-  const i = spec.indexOf("/");
-  const m = i > 0 ? (getModel as any)(spec.slice(0, i), spec.slice(i + 1)) : undefined;
-  if (!m) throw new Error(`unknown model "${spec}": use provider/model-id as pi-ai knows it`);
-  return m;
+export function defaultResolveModel(spec: string, custom?: CustomModel): Model<any> {
+  return resolveModel(spec, custom);
 }
 
 /** Delete scratch directories whose run ended more than `days` ago. */
@@ -91,17 +89,17 @@ export class Daemon {
 
     const gateRunner = o.gateRunner ?? makeGateRunner(o.configDir, this.gh);
     this.world = { gh: this.gh, packages: o.packages ?? new HttpRegistry(), gate: gateExitCode(gateRunner) };
-    const resolveModel = o.resolveModel ?? defaultResolveModel;
+    const resolve = o.resolveModel ?? ((spec: string) => defaultResolveModel(spec, this.cfg.project.custom));
 
     this.subagents = new SubagentRunner({
       cfg: this.cfg, memory: this.memory, ledger: this.ledger, gh: this.gh, reader: this.gh, clock: this.clock,
-      resolveModel, streamFn: o.streamFn, log: this.log,
+      resolveModel: resolve, streamFn: o.streamFn, log: this.log,
       deliver: (thread, item) => this.lanes.dispatch(thread ? `thread:${thread}` : "job:system", item),
     });
     const deps: SessionDeps = {
       getConfig: () => this.cfg, memory: this.memory, ledger: this.ledger, gh: this.gh, matrix: o.matrix, threadLog: this.threadLog,
       cursors: this.cursors, subagents: this.subagents, workers: o.workers, stateDir: o.stateDir, clock: this.clock,
-      resolveModel, streamFn: o.streamFn, log: this.log, onHandled: (items) => this.markHandled(items), signal: this.abort.signal,
+      resolveModel: resolve, streamFn: o.streamFn, log: this.log, onHandled: (items) => this.markHandled(items), signal: this.abort.signal,
     };
     this.lanes = makeLanes(deps);
     this.scheduler = new Scheduler({

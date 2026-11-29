@@ -1,0 +1,84 @@
+import { describe, expect, it } from "vitest";
+import { parseProject } from "../src/config.js";
+import { customApiKey, resolveModel } from "../src/model.js";
+
+const base = `name = "d"
+[matrix]
+account_id = "A"
+owner = "@o:x"
+owner_room = "!r:x"
+`;
+const custom = (extra = "", api = `api = "openai-completions"`) => `${base}
+[models]
+superagent = "ollama-cloud/glm-5.3-flash"
+[models.custom]
+provider = "ollama-cloud"
+model = "glm-5.3-flash"
+${api}
+base_url = "https://ollama.com/v1"
+api_key_env = "OLLAMA_API_KEY"
+context_window = 1048576
+max_tokens = 524288
+reasoning = true
+${extra}
+[models.custom.cost]
+input = 0.15
+output = 0.5
+cache_read = 0.03
+cache_write = 0
+`;
+const env = { OLLAMA_API_KEY: "k-123" } as NodeJS.ProcessEnv;
+
+describe("[models.custom]", () => {
+  it("parses into the expected values, defaulting input to text", () => {
+    expect(parseProject(custom()).custom).toEqual({
+      provider: "ollama-cloud", model: "glm-5.3-flash", api: "openai-completions", baseUrl: "https://ollama.com/v1",
+      apiKeyEnv: "OLLAMA_API_KEY", contextWindow: 1048576, maxTokens: 524288, reasoning: true, input: ["text"],
+      cost: { input: 0.15, output: 0.5, cacheRead: 0.03, cacheWrite: 0 },
+    });
+  });
+  it("makes the custom model the superagent when models.superagent is absent", () => {
+    expect(parseProject(custom().replace(/\[models\]\nsuperagent.*\n/, "[models]\n")).model).toBe("ollama-cloud/glm-5.3-flash");
+  });
+  it("names the missing field", () => {
+    expect(() => parseProject(custom("", ""))).toThrow("missing models.custom.api");
+    expect(() => parseProject(custom().replace(/base_url.*\n/, ""))).toThrow("missing models.custom.base_url");
+    expect(() => parseProject(custom().replace(/api_key_env.*\n/, ""))).toThrow("missing models.custom.api_key_env");
+    expect(() => parseProject(custom().replace(/context_window.*\n/, ""))).toThrow("models.custom.context_window");
+  });
+  it("resolves to a Model for a provider pi-ai does not know", () => {
+    const c = parseProject(custom()).custom!;
+    const m = resolveModel("ollama-cloud/glm-5.3-flash", c, env);
+    expect([m.provider, m.id, m.api, m.baseUrl, m.contextWindow, m.maxTokens, m.reasoning, m.input])
+      .toEqual(["ollama-cloud", "glm-5.3-flash", "openai-completions", "https://ollama.com/v1", 1048576, 524288, true, ["text"]]);
+    expect(m.cost).toEqual({ input: 0.15, output: 0.5, cacheRead: 0.03, cacheWrite: 0 });
+    expect(customApiKey(m, env)).toBe("k-123");
+  });
+  it("lets a custom model reuse a provider pi-ai knows, overriding the registry entry", () => {
+    const c = { ...parseProject(custom()).custom!, provider: "anthropic", model: "claude-sonnet-4-5", api: "anthropic-messages", baseUrl: "https://proxy.example/v1" };
+    const m = resolveModel("anthropic/claude-sonnet-4-5", c, env);
+    expect([m.provider, m.id, m.api, m.baseUrl, m.contextWindow]).toEqual(["anthropic", "claude-sonnet-4-5", "anthropic-messages", "https://proxy.example/v1", 1048576]);
+    // other anthropic models still come from pi-ai
+    expect(resolveModel("anthropic/claude-opus-4-5", c, env).baseUrl).not.toBe("https://proxy.example/v1");
+  });
+  it("rejects an api that is not a registered transport", () => {
+    const c = parseProject(custom("", `api = "carrier-pigeon"`)).custom!;
+    expect(() => resolveModel("ollama-cloud/glm-5.3-flash", c, env)).toThrow(/models\.custom\.api "carrier-pigeon" is not a registered pi-ai transport/);
+  });
+  it("rejects an unset key environment variable", () => {
+    const c = parseProject(custom()).custom!;
+    expect(() => resolveModel("ollama-cloud/glm-5.3-flash", c, {})).toThrow("OLLAMA_API_KEY is not set");
+  });
+});
+
+describe("resolveModel without [models.custom]", () => {
+  it("returns pi-ai's model for a known spec", () => {
+    const m = resolveModel("anthropic/claude-sonnet-4-5");
+    expect([m.provider, m.id]).toEqual(["anthropic", "claude-sonnet-4-5"]);
+    expect(customApiKey(m)).toBeUndefined();
+  });
+  it("throws for an unknown spec", () => {
+    expect(() => resolveModel("ollama-cloud/glm-5.3-flash")).toThrow('unknown model "ollama-cloud/glm-5.3-flash"');
+    expect(() => resolveModel("nonsense")).toThrow("unknown model");
+  });
+});

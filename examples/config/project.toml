@@ -10,6 +10,24 @@ repositories = ["example-org/example-repo", "example-org/example-docs"]
 # (for example ANTHROPIC_API_KEY, OPENAI_API_KEY).
 superagent = "anthropic/claude-sonnet-4-5"
 
+# Optional: a model pi-ai does not know. A spec equal to provider/model below is built from this block
+# instead of pi-ai's registry (so it may also override a known provider's entry). Remove it if unused.
+# [models.custom]
+# provider       = "ollama-cloud"
+# model          = "glm-5.3-flash"
+# api            = "openai-completions"      # a pi-ai transport
+# base_url       = "https://ollama.com/v1"
+# api_key_env    = "OLLAMA_API_KEY"          # the key is read from this environment variable
+# context_window = 1048576
+# max_tokens     = 524288
+# reasoning      = true
+# input          = ["text"]                  # default
+# [models.custom.cost]                       # per million tokens; defaults to 0
+# input = 0.15
+# output = 0.5
+# cache_read = 0.03
+# cache_write = 0
+
 [matrix]
 command    = "koushi"                      # the Koushi command-line client
 account_id = "ACCOUNT_ID_OF_THE_SUPERAGENT" # from `koushi list_accounts`

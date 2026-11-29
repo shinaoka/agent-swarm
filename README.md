@@ -54,6 +54,14 @@ npm test            # fast: LLM, Matrix and GitHub are mocked
 npm run typecheck
 ```
 
+### A model pi-ai does not know
+
+Add `[models.custom]` to `project.toml` (see `examples/config/project.toml`: `provider`, `model`, `api`,
+`base_url`, `api_key_env`, `context_window`, `max_tokens`, `reasoning`, optional `input` and `[models.custom.cost]`)
+and set `models.superagent` to `provider/model` (it defaults to that when omitted). The key is read from the
+environment variable `api_key_env` names. A missing field, an unset variable, or an `api` that is not a registered
+pi-ai transport is an error at start. pi's own `~/.pi/agent/models.json` is never read.
+
 ### Try it against the example configuration
 
 `examples/config/` is a skeleton with placeholder values. Copy it, edit `project.toml`

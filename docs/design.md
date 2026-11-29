@@ -125,6 +125,12 @@ koushi-swarm/                    private git repository
   machines.toml                  where workers may run (phase 3)
 ```
 
+`project.toml` may carry an optional `[models.custom]` block (provider, model, api, base_url,
+api_key_env, context_window, max_tokens, reasoning, input, cost) for a model pi-ai's registry does
+not know. A spec equal to `provider/model` of that block is built from it (a known provider may be
+overridden this way); every other spec still goes to pi-ai. The API must be a registered pi-ai
+transport and the key comes from the named environment variable; pi's `models.json` is not read.
+
 The superagent reads `rules/` pinned by its git tree hash, and records that
 hash with every decision, so it is always known which rules a decision was made
 under.

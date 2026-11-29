@@ -4,6 +4,20 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "smol-toml";
 
+/** `[models.custom]`: a model pi-ai's registry does not know (or knows differently). */
+export interface CustomModel {
+  provider: string;
+  model: string;
+  api: string; // a pi-ai transport, e.g. "openai-completions"
+  baseUrl: string;
+  apiKeyEnv: string; // name of the environment variable holding the key
+  contextWindow: number;
+  maxTokens: number;
+  reasoning: boolean;
+  input: ("text" | "image")[];
+  cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
+}
+
 export interface ProjectConfig {
   name: string;
   purpose: string;
@@ -11,6 +25,7 @@ export interface ProjectConfig {
   repositories: string[];
   /** `provider/model-id`, as known to pi's model registry. */
   model: string;
+  custom?: CustomModel;
   matrix: {
     command: string; // the Koushi CLI
     accountId: string;
@@ -63,14 +78,39 @@ function req<T>(v: T | undefined, what: string): T {
   return v;
 }
 
+function parseCustom(c: any): CustomModel {
+  const num = (v: unknown, what: string, dflt?: number): number => {
+    const x = v ?? dflt;
+    if (typeof x !== "number" || !Number.isFinite(x) || x < 0) throw new Error(`config: models.custom.${what} must be a non-negative number`);
+    return x;
+  };
+  const cost = c.cost ?? {};
+  const input = c.input ?? ["text"];
+  if (!Array.isArray(input) || input.some((i) => i !== "text" && i !== "image")) throw new Error(`config: models.custom.input must be a list of "text" / "image"`);
+  return {
+    provider: req(c.provider, "models.custom.provider"),
+    model: req(c.model, "models.custom.model"),
+    api: req(c.api, "models.custom.api"),
+    baseUrl: req(c.base_url, "models.custom.base_url"),
+    apiKeyEnv: req(c.api_key_env, "models.custom.api_key_env"),
+    contextWindow: num(c.context_window, "context_window"),
+    maxTokens: num(c.max_tokens, "max_tokens"),
+    reasoning: c.reasoning ?? false,
+    input,
+    cost: { input: num(cost.input, "cost.input", 0), output: num(cost.output, "cost.output", 0), cacheRead: num(cost.cache_read, "cost.cache_read", 0), cacheWrite: num(cost.cache_write, "cost.cache_write", 0) },
+  };
+}
+
 export function parseProject(text: string): ProjectConfig {
   const t = parse(text) as any;
   const m = req(t.matrix, "[matrix]");
+  const custom = t.models?.custom ? parseCustom(t.models.custom) : undefined;
   return {
     name: req(t.name, "name"),
     purpose: t.purpose ?? "",
     repositories: t.repositories ?? [],
-    model: req(t.models?.superagent ?? t.model, "models.superagent"),
+    model: req(t.models?.superagent ?? t.model ?? (custom && `${custom.provider}/${custom.model}`), "models.superagent"),
+    ...(custom ? { custom } : {}),
     matrix: {
       command: m.command ?? "koushi",
       accountId: req(m.account_id, "matrix.account_id"),

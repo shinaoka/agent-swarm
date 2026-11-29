@@ -1,6 +1,7 @@
 import { appendFileSync } from "node:fs";
 import { AgentEvent, AgentMessage, AgentTool, StreamFn, runAgentLoop } from "@mariozechner/pi-agent-core";
-import { Message, Model } from "@mariozechner/pi-ai";
+import { Message, Model, getEnvApiKey } from "@mariozechner/pi-ai";
+import { customApiKey } from "./model.js";
 import { Inbox, ensureDir } from "./util.js";
 import { dirname } from "node:path";
 
@@ -103,6 +104,7 @@ export async function executeRun(o: RunOptions): Promise<RunOutcome> {
 
   const config = {
     model: o.model,
+    getApiKey: (provider: string) => customApiKey(o.model) ?? getEnvApiKey(provider),
     convertToLlm: (ms: AgentMessage[]) => ms.filter((m: any) => ["user", "assistant", "toolResult"].includes(m.role)) as Message[],
     toolExecution: "sequential" as const,
     getSteeringMessages: async () => drain(),
