@@ -2,7 +2,7 @@ import { appendFileSync } from "node:fs";
 import { AgentEvent, AgentMessage, AgentTool, StreamFn, runAgentLoop } from "@mariozechner/pi-agent-core";
 import { Message, Model, getEnvApiKey } from "@mariozechner/pi-ai";
 import { customApiKey } from "./model.js";
-import { Inbox, ensureDir } from "./util.js";
+import { Inbox, ensureDir, withTimeout } from "./util.js";
 import { dirname } from "node:path";
 
 /** One thing that reached a lane: a message, a gate's diff, a result, a ready step, a stall report. */
@@ -37,6 +37,8 @@ export interface RunOptions {
   acked: () => boolean;
   /** Tools that stay usable when the budget is spent: they let the run answer and record. */
   budgetExempt?: string[];
+  /** A tool call that takes longer fails like any other tool failure; the run goes on. Default 120 s. */
+  toolTimeoutMs?: number;
   handoverFraction: number;
   /** Hard cap on assistant turns in this run; the run ends with status "limit". */
   maxTurns?: number;
@@ -77,6 +79,20 @@ export interface RunOutcome {
 const userMsg = (text: string, now: number): Message => ({ role: "user", content: text, timestamp: now });
 
 /** Run the agent loop with the program's rules: budget, acknowledgement, steering, hand-over, idle end. */
+/** A tool whose call is abandoned (and its signal aborted) after `ms`: the model sees an error result, not a hang. */
+export function timed<T extends AgentTool<any>>(tool: T, ms: number): T {
+  return {
+    ...tool,
+    execute: (id: string, params: any, signal?: AbortSignal, onUpdate?: any) => {
+      const ctl = new AbortController();
+      const relay = () => ctl.abort();
+      signal?.addEventListener("abort", relay);
+      return withTimeout(Promise.resolve(tool.execute(id, params, ctl.signal, onUpdate)), ms, `tool ${tool.name}`, () => ctl.abort())
+        .finally(() => signal?.removeEventListener("abort", relay));
+    },
+  } as T;
+}
+
 export async function executeRun(o: RunOptions): Promise<RunOutcome> {
   const now = o.now ?? Date.now;
   ensureDir(dirname(o.transcriptPath));
@@ -219,7 +235,7 @@ export async function executeRun(o: RunOptions): Promise<RunOutcome> {
   };
 
   const loop = async (prompts: AgentMessage[]) => {
-    const msgs = await runAgentLoop(prompts, { systemPrompt: o.systemPrompt, messages: ctxMessages, tools: o.tools }, config as any, emit, o.signal, o.streamFn);
+    const msgs = await runAgentLoop(prompts, { systemPrompt: o.systemPrompt, messages: ctxMessages, tools: o.tools.map((t) => timed(t, o.toolTimeoutMs ?? 120_000)) }, config as any, emit, o.signal, o.streamFn);
     ctxMessages.push(...msgs);
   };
 

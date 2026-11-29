@@ -23,13 +23,14 @@ export interface StallReport {
 const HOUR = 3_600_000;
 const MIN = 60_000;
 
-/** The ten-minute check: settle what the world has settled, announce what is ready, report what is stuck. */
+/** The ten-minute check (or, read-only, the digest's view): settle what the world has settled, announce what is ready, report what is stuck. */
 export async function stallCheck(
-  ledger: Ledger, world: World, memory: Memory, th: ProjectConfig["stall"], now: Date,
+  ledger: Ledger, world: World, memory: Memory, th: ProjectConfig["stall"], now: Date, opts: { readOnly?: boolean } = {},
 ): Promise<StallReport> {
-  const finished = await settleSteps(ledger, world);
+  // `readOnly` (the digest) looks without changing anything: settling and marking belong to the ten-minute check alone.
+  const finished = opts.readOnly ? [] : await settleSteps(ledger, world);
   const ready = ledger.readySteps();
-  for (const s of ready) ledger.markReady(s.id);
+  if (!opts.readOnly) for (const s of ready) ledger.markReady(s.id);
 
   const stalled: StallItem[] = [];
   const t = now.getTime();

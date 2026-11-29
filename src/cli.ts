@@ -48,7 +48,7 @@ async function main() {
   const matrix = v.matrix === "console"
     ? new ConsoleMatrix({ roomId: m.ownerRoom, ownerId: m.ownerId })
     : new KoushiCli({ command: m.command, accountId: m.accountId });
-  const d = new Daemon({ configDir: v.config, memoryDir: v.memory, stateDir, matrix, workers: v["workers-stub"] ? stubWorkers : undefined });
+  const d = new Daemon({ configDir: v.config, memoryDir: v.memory, stateDir, matrix, workers: v["workers-stub"] ? stubWorkers : undefined, ghTimeoutMs: process.env.SUPERAGENT_GH_TIMEOUT_S ? Number(process.env.SUPERAGENT_GH_TIMEOUT_S) * 1000 : undefined });
   const quit = async () => { await d.stop(); process.exit(0); };
   process.on("SIGTERM", quit);
   process.on("SIGINT", quit);

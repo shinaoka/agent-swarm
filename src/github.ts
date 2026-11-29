@@ -51,11 +51,16 @@ export function checkRepo(repo: string): string {
   return repo;
 }
 
-async function gh(args: string[]): Promise<string> {
-  const { stdout } = await run("gh", args, { maxBuffer: 32 * 1024 * 1024 });
-  return stdout;
+/** Run `gh`; killed after `timeoutMs`, so a hung call fails instead of holding a thread's lane. */
+async function ghRun(args: string[], timeoutMs: number): Promise<string> {
+  try {
+    const { stdout } = await run("gh", args, { maxBuffer: 32 * 1024 * 1024, timeout: timeoutMs, killSignal: "SIGKILL" });
+    return stdout;
+  } catch (e: any) {
+    if (e.killed) throw new Error(`gh ${args.slice(0, 2).join(" ")} timed out after ${Math.round(timeoutMs / 1000)}s`);
+    throw e;
+  }
 }
-const ghJson = async (args: string[]) => JSON.parse(await gh(args));
 
 function rollup(items: any[] | undefined): PrMeta["checks"] {
   if (!items?.length) return "none";
@@ -85,44 +90,47 @@ const toIssue = (repo: string, j: any): IssueMeta => ({
 
 /** The `gh` command-line client. Only fixed argument templates; no free-form `gh api`. */
 export class GhCli implements GithubApi, GithubReader {
-  async pr(repo: string, n: number) { return toPr(repo, await ghJson(["pr", "view", String(n), "-R", checkRepo(repo), "--json", PR_FIELDS])); }
-  async issue(repo: string, n: number) { return toIssue(repo, await ghJson(["issue", "view", String(n), "-R", checkRepo(repo), "--json", ISSUE_FIELDS])); }
+  constructor(private timeoutMs = 60_000) {}
+  private gh = (args: string[]) => ghRun(args, this.timeoutMs);
+  private ghJson = async (args: string[]) => JSON.parse(await this.gh(args));
+  async pr(repo: string, n: number) { return toPr(repo, await this.ghJson(["pr", "view", String(n), "-R", checkRepo(repo), "--json", PR_FIELDS])); }
+  async issue(repo: string, n: number) { return toIssue(repo, await this.ghJson(["issue", "view", String(n), "-R", checkRepo(repo), "--json", ISSUE_FIELDS])); }
   async listOpen(repo: string) {
     const [prs, issues] = await Promise.all([
-      ghJson(["pr", "list", "-R", checkRepo(repo), "--state", "open", "--limit", "100", "--json", PR_FIELDS]),
-      ghJson(["issue", "list", "-R", repo, "--state", "open", "--limit", "100", "--json", ISSUE_FIELDS]),
+      this.ghJson(["pr", "list", "-R", checkRepo(repo), "--state", "open", "--limit", "100", "--json", PR_FIELDS]),
+      this.ghJson(["issue", "list", "-R", repo, "--state", "open", "--limit", "100", "--json", ISSUE_FIELDS]),
     ]);
     return { prs: prs.map((j: any) => toPr(repo, j)), issues: issues.map((j: any) => toIssue(repo, j)) };
   }
   async tagExists(repo: string, tag: string) {
-    try { await gh(["api", `repos/${checkRepo(repo)}/git/ref/tags/${encodeURIComponent(tag)}`, "--silent"]); return true; } catch { return false; }
+    try { await this.gh(["api", `repos/${checkRepo(repo)}/git/ref/tags/${encodeURIComponent(tag)}`, "--silent"]); return true; } catch { return false; }
   }
   async releasePublished(repo: string, tag: string) {
     try {
-      const r = await ghJson(["release", "view", tag, "-R", checkRepo(repo), "--json", "isDraft"]);
+      const r = await this.ghJson(["release", "view", tag, "-R", checkRepo(repo), "--json", "isDraft"]);
       return !r.isDraft;
     } catch { return false; }
   }
   async latestRun(repo: string, ref: string, workflow: string) {
-    const r = await ghJson(["run", "list", "-R", checkRepo(repo), "--branch", ref, "--workflow", workflow, "--limit", "1", "--json", "conclusion,updatedAt,url"]);
+    const r = await this.ghJson(["run", "list", "-R", checkRepo(repo), "--branch", ref, "--workflow", workflow, "--limit", "1", "--json", "conclusion,updatedAt,url"]);
     return r[0] as RunMeta | undefined;
   }
-  async comment(repo: string, n: number, body: string) { await gh(["issue", "comment", String(n), "-R", checkRepo(repo), "--body", body]); }
-  async repoOwner(repo: string) { return (await gh(["api", `repos/${checkRepo(repo)}`, "--jq", ".owner.login"])).trim(); }
-  async addLabel(repo: string, n: number, label: string) { await gh(["issue", "edit", String(n), "-R", checkRepo(repo), "--add-label", label]); }
+  async comment(repo: string, n: number, body: string) { await this.gh(["issue", "comment", String(n), "-R", checkRepo(repo), "--body", body]); }
+  async repoOwner(repo: string) { return (await this.gh(["api", `repos/${checkRepo(repo)}`, "--jq", ".owner.login"])).trim(); }
+  async addLabel(repo: string, n: number, label: string) { await this.gh(["issue", "edit", String(n), "-R", checkRepo(repo), "--add-label", label]); }
 
-  async prDiff(repo: string, n: number) { return gh(["pr", "diff", String(n), "-R", checkRepo(repo)]); }
+  async prDiff(repo: string, n: number) { return this.gh(["pr", "diff", String(n), "-R", checkRepo(repo)]); }
   async ciLogs(repo: string, n: number) {
-    const pr = await ghJson(["pr", "view", String(n), "-R", checkRepo(repo), "--json", "headRefName"]);
-    const runs = await ghJson(["run", "list", "-R", repo, "--branch", pr.headRefName, "--limit", "1", "--json", "databaseId"]);
+    const pr = await this.ghJson(["pr", "view", String(n), "-R", checkRepo(repo), "--json", "headRefName"]);
+    const runs = await this.ghJson(["run", "list", "-R", repo, "--branch", pr.headRefName, "--limit", "1", "--json", "databaseId"]);
     if (!runs[0]) return "no CI runs";
-    return gh(["run", "view", String(runs[0].databaseId), "-R", repo, "--log-failed"]);
+    return this.gh(["run", "view", String(runs[0].databaseId), "-R", repo, "--log-failed"]);
   }
   async repoFile(repo: string, path: string, ref: string) {
-    return gh(["api", "-H", "Accept: application/vnd.github.raw+json", `repos/${checkRepo(repo)}/contents/${path.split("/").map(encodeURIComponent).join("/")}?ref=${encodeURIComponent(ref)}`]);
+    return this.gh(["api", "-H", "Accept: application/vnd.github.raw+json", `repos/${checkRepo(repo)}/contents/${path.split("/").map(encodeURIComponent).join("/")}?ref=${encodeURIComponent(ref)}`]);
   }
   async postReview(repo: string, n: number, body: string, event: "approve" | "request_changes" | "comment") {
-    await gh(["pr", "review", String(n), "-R", checkRepo(repo), `--${event.replace("_", "-")}`, "--body", body]);
+    await this.gh(["pr", "review", String(n), "-R", checkRepo(repo), `--${event.replace("_", "-")}`, "--body", body]);
   }
 }
 

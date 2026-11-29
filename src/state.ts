@@ -1,11 +1,11 @@
 import { join } from "node:path";
-import { readJson, writeJson } from "./util.js";
+import { readJsonStrict, writeJson } from "./util.js";
 
 /** Small program state that is not memory: cursors, scheduler bookkeeping. One JSON file each, in the state directory. */
 export class JsonState<T extends object> {
   private data: T;
   constructor(private path: string, init: T) {
-    this.data = readJson<T>(path, init);
+    this.data = readJsonStrict<T>(path, init);
   }
   get value(): T {
     return this.data;

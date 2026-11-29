@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
 
 export type Clock = () => Date;
@@ -18,12 +18,32 @@ export function appendJsonl(path: string, value: unknown): void {
   appendFileSync(path, JSON.stringify(value) + "\n");
 }
 
+/**
+ * Read a JSONL file. A truncated last line (no newline, does not parse: the program died mid-append) is dropped:
+ * the file is copied to `<path>.corrupt-<stamp>` and cut back to the last whole line, so the next append starts clean.
+ * A line that does not parse anywhere else is an error: that is damage, not a torn write.
+ */
 export function readJsonl<T = any>(path: string): T[] {
   if (!existsSync(path)) return [];
-  return readFileSync(path, "utf8")
-    .split("\n")
-    .filter((l) => l.trim())
-    .map((l) => JSON.parse(l) as T);
+  const text = readFileSync(path, "utf8");
+  const lines = text.split("\n");
+  const out: T[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i].trim()) continue;
+    try {
+      out.push(JSON.parse(lines[i]) as T);
+    } catch (e) {
+      const last = lines.slice(i + 1).every((l) => !l.trim()) && i === lines.length - 1; // no newline after it
+      if (!last) throw new Error(`${path}: line ${i + 1} is not valid JSON (${(e as Error).message}); the file is damaged, not just cut short`);
+      const copy = `${path}.corrupt-${stamp(new Date())}`;
+      copyFileSync(path, copy);
+      writeFileAtomic(path, lines.slice(0, i).filter((l) => l.trim()).map((l) => l + "\n").join(""));
+      console.error(`[superagent] ${path}: dropped a truncated last line (${lines[i].length} bytes); the original is kept as ${copy}`);
+    }
+  }
+  // A complete last line that lacks its newline would glue to the next append.
+  if (text.length && !text.endsWith("\n") && out.length && lines[lines.length - 1].trim()) appendFileSync(path, "\n");
+  return out;
 }
 
 export function readJson<T>(path: string, fallback: T): T {
@@ -34,9 +54,53 @@ export function readJson<T>(path: string, fallback: T): T {
   }
 }
 
-export function writeJson(path: string, value: unknown): void {
+export class StateCorruptError extends Error {}
+
+/**
+ * Read a state file that must not be lost. Missing: `init` (a first start). Present but unreadable: an error that
+ * names the file and its `.bak`, because starting from nothing would replay old work.
+ */
+export function readJsonStrict<T>(path: string, init: T): T {
+  if (!existsSync(path)) return init;
+  try {
+    return JSON.parse(readFileSync(path, "utf8")) as T;
+  } catch (e) {
+    throw new StateCorruptError(
+      `${path} is corrupt (${(e as Error).message}). Refusing to start: continuing from nothing would replay old messages. ` +
+      `Inspect it${existsSync(path + ".bak") ? `; the previous generation is ${path}.bak (copy it over ${path} to resume from there)` : ""}; delete it only to start fresh on purpose.`,
+    );
+  }
+}
+
+/** Replace a file atomically: temp file in the same directory, fsync, rename. A crash leaves the old or the new file, never half. */
+export function writeFileAtomic(path: string, data: string): void {
   ensureDir(dirname(path));
-  writeFileSync(path, JSON.stringify(value, null, 2) + "\n");
+  const tmp = `${path}.tmp-${process.pid}`;
+  const fd = openSync(tmp, "w");
+  try {
+    writeSync(fd, data);
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  try {
+    renameSync(tmp, path);
+  } catch (e) {
+    try { unlinkSync(tmp); } catch { /* gone */ }
+    throw e;
+  }
+  try { // make the rename itself durable
+    const dfd = openSync(dirname(path), "r");
+    try { fsyncSync(dfd); } finally { closeSync(dfd); }
+  } catch { /* not supported everywhere */ }
+}
+
+/** Atomic write of a state file; the previous file is kept as `<path>.bak` (one generation). */
+export function writeJson(path: string, value: unknown): void {
+  if (existsSync(path)) {
+    try { copyFileSync(path, path + ".bak"); } catch { /* the new file matters more */ }
+  }
+  writeFileAtomic(path, JSON.stringify(value, null, 2) + "\n");
 }
 
 /** Split a command line on whitespace, honouring single and double quotes. */
@@ -55,6 +119,15 @@ export function lineDiff(prev: string, next: string): string {
   const as = new Set(a);
   const bs = new Set(b);
   return [...a.filter((l) => !bs.has(l)).map((l) => `- ${l}`), ...b.filter((l) => !as.has(l)).map((l) => `+ ${l}`)].join("\n");
+}
+
+/** Reject with a plain Error when `p` has not settled in `ms`. The caller's work is not cancelled; pass a signal for that. */
+export function withTimeout<T>(p: Promise<T>, ms: number, what: string, onTimeout?: () => void): Promise<T> {
+  let t: NodeJS.Timeout;
+  const timer = new Promise<never>((_, rej) => {
+    t = setTimeout(() => { onTimeout?.(); rej(new Error(`${what} timed out after ${Math.round(ms / 1000)}s`)); }, ms);
+  });
+  return Promise.race([p, timer]).finally(() => clearTimeout(t));
 }
 
 export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
