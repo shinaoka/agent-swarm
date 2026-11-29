@@ -70,6 +70,23 @@ export interface SubagentRole {
   result: "review" | "text";
 }
 
+/** `advisors/<id>.toml`. */
+export interface AdvisorConfig {
+  /** File name without extension: what `--advisor` names, and what the memory directory is called after. */
+  id: string;
+  /** The advisor's name as Matrix knows it. */
+  name: string;
+  area: string;
+  /** Repositories it may read, as `owner/name`; each must be a repository of the project. */
+  repos: string[];
+  model: string;
+  /**
+   * Matrix ids besides the owner that may ask: the superagent and the workers it starts. This is the soft
+   * boundary; Koushi's wake filter is the hard one.
+   */
+  askers: string[];
+}
+
 export interface LoadedConfig {
   dir: string;
   project: ProjectConfig;
@@ -223,4 +240,26 @@ export function loadConfig(dir: string): LoadedConfig {
     .update(JSON.stringify({ project, schedules, subagents, rulesHash }))
     .digest("hex");
   return { dir, project, rules, rulesHash, schedules, subagents, fingerprint };
+}
+
+const ID = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+
+export function parseAdvisor(id: string, text: string, project: ProjectConfig): AdvisorConfig {
+  const t = parse(text) as any;
+  const list = (v: unknown, what: string): string[] => {
+    if (v === undefined) return [];
+    if (!Array.isArray(v) || v.some((x) => typeof x !== "string" || !x)) throw new Error(`config: advisor ${id}: ${what} must be a list of strings`);
+    return v;
+  };
+  const repos = list(t.repos, "repos");
+  for (const r of repos) if (!project.repositories.includes(r)) throw new Error(`config: advisor ${id}: repository ${r} is not in the project's repositories`);
+  return { id, name: req(t.name, `${id}: name`), area: req(t.area, `${id}: area`), repos, model: req(t.model, `${id}: model`), askers: list(t.askers, "askers") };
+}
+
+/** Load `advisors/<id>.toml` of a configuration directory. */
+export function loadAdvisor(dir: string, id: string, project: ProjectConfig): AdvisorConfig {
+  if (!ID.test(id)) throw new Error(`config: not an advisor name: ${id}`);
+  const file = join(dir, "advisors", `${id}.toml`);
+  if (!existsSync(file)) throw new Error(`config: no advisor ${id} (expected ${file})`);
+  return parseAdvisor(id, readFileSync(file, "utf8"), project);
 }
