@@ -18,21 +18,38 @@ export interface SubagentStarter {
   start(a: { role: string; task: string; repo?: string; pr?: number; thread?: string; parentRun: string }): Promise<string>;
 }
 
-/** Everything a tool may touch. A run gets one; nothing else is reachable from a tool. */
-export interface ToolContext {
+/** The read-only slice of GitHub an advisor gets: no comment, no label, no review. */
+export type GithubRead = Pick<GithubApi, "pr" | "issue" | "listOpen">;
+
+/**
+ * Everything an advisor's tools may touch. It has no ledger, no subagent starter, no workers and no scratch
+ * directory: a tool cannot reach what the context does not hold. `memory` is the advisor's own.
+ */
+export interface AdvisorContext {
   cfg: LoadedConfig;
   memory: Memory;
-  ledger: Ledger;
-  gh: GithubApi;
+  gh: GithubRead;
+  /** File contents, for `repo_read`. */
+  repoFile: (repo: string, path: string, ref: string) => Promise<string>;
+  /** Repositories the tools may name; the superagent's tools use the project's, an advisor's its own. */
+  repos: string[];
   matrix: MatrixPort;
   threadLog: ThreadLog;
-  subagents: SubagentStarter;
-  workers?: WorkerPort;
   clock: Clock;
   runId: string;
   /** The thread this run owns, if it has one. */
   thread?: string;
-  scratchDir: string;
-  /** Called by matrix_send when the owner's room was written to. */
+  /** The room that thread lives in. An advisor replies there and nowhere else. */
+  replyRoom?: string;
+  /** Called by matrix_send when the owner's room (superagent) or the asker's thread (advisor) was written to. */
   onOwnerReply: () => void;
+}
+
+/** Everything a superagent tool may touch. A run gets one; nothing else is reachable from a tool. */
+export interface ToolContext extends Omit<AdvisorContext, "gh" | "repoFile" | "repos" | "replyRoom"> {
+  ledger: Ledger;
+  gh: GithubApi;
+  subagents: SubagentStarter;
+  workers?: WorkerPort;
+  scratchDir: string;
 }
