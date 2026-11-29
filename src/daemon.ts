@@ -69,6 +69,12 @@ export class Daemon {
   private ownerEventIds = new Set<string>();
   /** Feed entries in arrival order; the committed cursor advances over the handled prefix. */
   private pending: Array<{ cursor: string; eventId: string | null; done: boolean }> = [];
+  /** Event ids handed to a run and not yet handled or failed: a feed that returns one again must not start it again. */
+  private dispatched = new Set<string>();
+  /** Where the next poll starts: the last cursor the feed returned. Only `cursors.value.feed` is persisted. */
+  private polled: string | undefined;
+  /** Bumped when `polled` is reset, so a poll already in flight does not move it forward again. */
+  private epoch = 0;
   private abort = new AbortController();
   private timers: NodeJS.Timeout[] = [];
   private log: (m: string) => void;
@@ -99,7 +105,7 @@ export class Daemon {
     const deps: SessionDeps = {
       getConfig: () => this.cfg, memory: this.memory, ledger: this.ledger, gh: this.gh, matrix: o.matrix, threadLog: this.threadLog,
       cursors: this.cursors, subagents: this.subagents, workers: o.workers, stateDir: o.stateDir, clock: this.clock,
-      resolveModel: resolve, streamFn: o.streamFn, log: this.log, onHandled: (items) => this.markHandled(items), signal: this.abort.signal,
+      resolveModel: resolve, streamFn: o.streamFn, log: this.log, onHandled: (items) => this.markHandled(items), onFailed: (items, error) => this.markFailed(items, error), signal: this.abort.signal,
     };
     this.lanes = makeLanes(deps);
     this.scheduler = new Scheduler({
@@ -138,6 +144,7 @@ export class Daemon {
   // ---- Matrix in -------------------------------------------------------------
 
   async handleMention(m: Mention): Promise<void> {
+    if (m.eventId && this.dispatched.has(m.eventId)) return; // already with a run
     const entry = { cursor: m.cursor, eventId: m.eventId, done: false };
     this.pending.push(entry);
     try {
@@ -155,11 +162,13 @@ export class Daemon {
         this.ownerEventIds.add(m.eventId);
         this.memory.appendJsonl("instructions.jsonl", { event_id: m.eventId, time: new Date(m.timestampMs).toISOString(), thread: root, body: msg.body, status: "open" });
       }
+      this.dispatched.add(m.eventId);
       this.lanes.dispatch(`thread:${root}`, { kind: fromOwner ? "owner" : "other", text: msg.body, eventId: m.eventId, senderId: m.senderId, thread: root });
     } catch (e) {
       // Not marked handled: it is read again after a restart.
       this.log(`mention ${m.eventId}: ${(e as Error).message}`);
       entry.done = false;
+      if (m.eventId) this.dispatched.delete(m.eventId);
       this.pending.splice(this.pending.indexOf(entry), 1);
     }
   }
@@ -173,6 +182,7 @@ export class Daemon {
     const c = this.cursors.value;
     for (const i of items) {
       if (!i.eventId) continue;
+      this.dispatched.delete(i.eventId);
       c.handled.push(i.eventId);
       if (i.thread) c.threads[i.thread] = i.eventId;
       const p = this.pending.find((x) => x.eventId === i.eventId);
@@ -180,6 +190,23 @@ export class Daemon {
     }
     if (c.handled.length > 2000) c.handled.splice(0, c.handled.length - 2000);
     this.commitFeed();
+  }
+
+  /**
+   * A run ended in an error with these items unanswered. They are failed, not left open: recorded with the error,
+   * counted as handled (so a replay does not start them again), and the feed is polled again from the persisted cursor.
+   */
+  private markFailed(items: InboundItem[], error: string): void {
+    const open = new Map(this.memory.instructions().map((i) => [i.event_id, i.status]));
+    for (const i of items) {
+      if (i.eventId && open.get(i.eventId) === "open") {
+        this.memory.appendJsonl("instructions.jsonl", { event_id: i.eventId, status: "failed", note: error.slice(0, 500), time: this.clock().toISOString() });
+      }
+    }
+    this.markHandled(items);
+    this.polled = this.cursors.value.feed;
+    this.epoch++;
+    this.log(`run failed, ${items.length} item(s) marked failed: ${error}`);
   }
 
   /** The feed cursor moves only over entries every one of which has been handled. */
@@ -192,9 +219,12 @@ export class Daemon {
   async feedLoop(): Promise<void> {
     while (!this.abort.signal.aborted) {
       try {
-        const r = await this.o.matrix.waitForMentions(this.cursors.value.feed, 25_000, this.abort.signal);
+        const epoch = this.epoch;
+        const r = await this.o.matrix.waitForMentions(this.polled ?? this.cursors.value.feed, 25_000, this.abort.signal);
+        const current = epoch === this.epoch;
+        if (r.cursor && current) this.polled = r.cursor;
         for (const m of r.mentions) await this.handleMention(m);
-        if (!this.pending.length && r.cursor) { this.cursors.value.feed = r.cursor; this.cursors.save(); }
+        if (current && !this.pending.length && r.cursor) { this.cursors.value.feed = r.cursor; this.cursors.save(); }
       } catch (e) {
         if (this.abort.signal.aborted) return;
         this.log(`matrix feed: ${(e as Error).message}`);

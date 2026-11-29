@@ -3,6 +3,8 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { Daemon } from "../src/daemon.js";
 import { FakeGh, FakeMatrix, faux, makeConfigDir, pr, router, tmp } from "./helpers.js";
+import { Mention } from "../src/matrix/types.js";
+import { sleep } from "../src/util.js";
 
 function boot(f: ReturnType<typeof faux>) {
   const matrix = new FakeMatrix();
@@ -162,6 +164,56 @@ describe("the program wakes lanes", () => {
     await d.lanes.idle();
     expect(matrix.sent).toMatchObject([{ roomId: "!owner:x", threadRoot: undefined, body: "Something changed" }]);
     expect(d.memory.lastGateOutput("p")).toBe("a\n");
+    f.reg.unregister();
+  });
+});
+
+describe("the poll loop", () => {
+  it("a mention the feed returns again while its run is working is not handed over twice", async () => {
+    const f = faux();
+    const { d, matrix, memoryDir, stateDir } = boot(f);
+    router(f, { parent: [f.call("matrix_send", { room: "owner", body: "ack", mentions: [] }), f.call("task_plan", { instruction: "$m1", answered_only: true }), f.say("ok")] });
+    const m = matrix.incoming("$m1", "what is open?");
+    await d.handleMention(m);
+    await d.handleMention(m); // the run has not finished: the committed cursor has not moved
+    await d.handleMention(m);
+    await d.lanes.idle();
+    expect(matrix.sent).toHaveLength(1);
+    const lines = readFileSync(join(memoryDir, "instructions.jsonl"), "utf8").split("\n").filter(Boolean);
+    expect(lines.filter((l) => JSON.parse(l).status === "open")).toHaveLength(1);
+    expect(readFileSync(join(stateDir, "threads", "$m1.jsonl"), "utf8").split("\n").filter(Boolean).filter((l) => JSON.parse(l).eventId === "$m1")).toHaveLength(1);
+    f.reg.unregister();
+  });
+
+  it("polls from the last returned cursor; a run that errors fails its items and the next poll restarts from the persisted cursor", async () => {
+    const f = faux();
+    const { d, matrix, memoryDir } = boot(f);
+    router(f, { parent: [] }); // the model has nothing to say: the run ends in an error
+    const m1 = matrix.incoming("$m1", "do it");
+    const asked: Array<string | undefined> = [];
+    const script: Array<{ mentions: Mention[]; cursor: string; delay?: number }> = [
+      { mentions: [m1], cursor: "c1" },
+      { mentions: [], cursor: "c2", delay: 300 }, // in flight while the run fails
+      { mentions: [m1], cursor: "c1" },           // a replay after the reset: must not start another run
+    ];
+    (matrix as any).waitForMentions = async (cursor: string | undefined, _t: number, signal?: AbortSignal) => {
+      asked.push(cursor);
+      const next = script.shift();
+      if (!next) return new Promise((_res, rej) => signal?.addEventListener("abort", () => rej(new Error("aborted"))));
+      if (next.delay) await sleep(next.delay);
+      return next;
+    };
+    const before = (d as any).cursors.value.feed;
+    void d.feedLoop();
+    for (let i = 0; i < 100 && asked.length < 4; i++) await sleep(20);
+    await d.stop();
+    expect(asked).toEqual([before, "c1", "cur-$m1", "c1"]);
+    const inst = d.memory.instructions();
+    expect(inst).toMatchObject([{ event_id: "$m1", status: "failed" }]);
+    expect(inst[0].note).toBeTruthy();
+    expect((d as any).cursors.value.handled).toEqual(["$m1"]); // the replay was skipped as handled, and everything returned is done, so the feed commits
+    expect((d as any).cursors.value.feed).toBe("c1");
+    expect(readFileSync(join(memoryDir, "instructions.jsonl"), "utf8").split("\n").filter((l) => l.includes('"open"'))).toHaveLength(1);
     f.reg.unregister();
   });
 });

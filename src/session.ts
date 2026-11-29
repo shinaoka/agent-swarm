@@ -31,6 +31,8 @@ export interface SessionDeps {
   streamFn?: StreamFn;
   /** Called with the items a model response has answered. */
   onHandled: (items: InboundItem[]) => void;
+  /** Called with the items a run that ended in an error owned and did not answer. */
+  onFailed: (items: InboundItem[], error: string) => void;
   log: (m: string) => void;
   signal?: AbortSignal;
 }
@@ -87,6 +89,7 @@ export function makeRunFn(d: SessionDeps): (lane: string, first: InboundItem[], 
       onHandled: d.onHandled, signal: d.signal,
       onOwnerArrived: () => { acked = false; },
     });
+    if (outcome.status === "error" && outcome.unhandled.length) d.onFailed(outcome.unhandled, outcome.error ?? "run failed");
     const counts = new Map<string, number>();
     for (const t of outcome.tools) counts.set(t.name, (counts.get(t.name) ?? 0) + 1);
     const logPath = d.memory.runLogPath(id);

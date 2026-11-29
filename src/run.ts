@@ -54,6 +54,8 @@ export interface RunOutcome {
   cost: number;
   finalText: string;
   error?: string;
+  /** Items delivered to the run that no successful response answered. */
+  unhandled: InboundItem[];
   tools: Array<{ name: string; ok: boolean }>;
 }
 
@@ -63,7 +65,7 @@ const userMsg = (text: string, now: number): Message => ({ role: "user", content
 export async function executeRun(o: RunOptions): Promise<RunOutcome> {
   const now = o.now ?? Date.now;
   ensureDir(dirname(o.transcriptPath));
-  const out: RunOutcome = { status: "idle", toolCalls: 0, cost: 0, finalText: "", tools: [] };
+  const out: RunOutcome = { status: "idle", toolCalls: 0, cost: 0, finalText: "", unhandled: [], tools: [] };
   let delivered = [...o.first];
   let calls = 0; // since the last message from the owner
   let toolMs = 0;
@@ -162,5 +164,6 @@ export async function executeRun(o: RunOptions): Promise<RunOutcome> {
     out.status = "error";
     out.error = (e as Error).message;
   }
+  out.unhandled = delivered;
   return out;
 }
