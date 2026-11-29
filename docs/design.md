@@ -495,7 +495,13 @@ name   = "adv-koushi"
 area   = "Koushi: the Matrix client, its agent IPC and its plugins"
 repos  = ["shinaoka/koushi-matrix"]
 model  = "claude-sonnet"
+askers = ["@superagent:example.org"]   # Matrix ids besides the owner that may ask (the superagent, its workers)
 ```
+
+Debriefs and patrol diffs are ordinary messages to the advisor on its one intake: a message whose first line
+is `advisor-input: debrief [label]` or `advisor-input: patrol-diff [gate]` is recorded, anything else is a
+question. The advisor program started with `--role advisor --advisor <name>`; its memory is a directory of its
+own, and it refuses to start on a directory that is the superagent's or that holds a task ledger.
 
 Advisors are not subagents. A subagent is a one-off child run for one
 judgment (a review) and keeps nothing. An advisor keeps what it learns for

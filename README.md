@@ -39,7 +39,7 @@ superagent only when something changed.
 | memory | a local git repository written by the superagent, kept forever |
 
 Koushi is the first project; its current superagent is building the rest.
-Others move after it runs well. Advisors and the dispatcher are designed but
+Others move after it runs well. Advisors are implemented (below); the dispatcher is designed but
 not implemented yet.
 
 ## Phase 1: running it
@@ -82,6 +82,26 @@ npm start -- --config /tmp/demo-config --memory /tmp/demo-memory --matrix consol
 npm start -- --config /tmp/demo-config --memory /tmp/demo-memory
 ```
 
+### Starting an advisor
+
+An advisor is the same program started with another role. It has seven tools (`matrix_read`, `matrix_send` for replies
+only, `repo_read`, read-only `gh`, and `memory_read`/`memory_write`/`memory_search` on its own memory), no task tools, no
+subagents, no shell. Describe it in `advisors/<name>.toml` (see `examples/config/advisors/koushi.toml`: `name`, `area`,
+`repos`, `model`, and `askers`, the Matrix ids besides the owner that may ask it) and start it:
+
+```bash
+npm start -- --config /tmp/demo-config --role advisor --advisor koushi
+```
+
+Its memory is `<project>-advisor-<name>/` next to the configuration directory (`--memory <dir>` overrides it); its
+cursors are in `~/.local/state/agent-swarm/<project>-advisor-<name>/`. It refuses to start on the superagent's
+memory: a directory equal to `--superagent-memory <dir>` or to `<project>-memory` next to the configuration, or one
+that holds a task ledger. Only the owner and the `askers` are answered; Koushi's wake filter is the hard boundary.
+
+It learns from messages on the same lane. A message whose first line is `advisor-input: debrief <job>` (the superagent
+forwards a worker's report) or `advisor-input: patrol-diff <gate>` (the difference a gate of its area found) is
+recorded in its memory; any other message is a question and is answered in its thread.
+
 State that is not memory (cursors, scheduler bookkeeping, scratch directories) goes to
 `~/.local/state/agent-swarm/<project>/`, or to `--state <dir>`. `--reindex` rebuilds the memory's full-text index.
 In `console` mode the GitHub tools and gates call the `gh` command-line client, so use a repository you can read,
@@ -105,5 +125,6 @@ restart the program; every scheduled job is in the program's own scheduler.
 | `src/ledger/` | event log, state cache, rules, condition checks, stall check, morning digest |
 | `src/scheduler.ts`, `src/gates/` | `schedules/*.toml`, gates, `github-patrol` |
 | `src/subagents.ts` | child runs from `subagents/<role>.toml` |
+| `src/advisor.ts` | the advisor role: memory guard, who may ask, debrief and patrol-diff intake |
 | `src/memory.ts` | the memory layout and its full-text index |
 | `src/matrix/` | the Matrix interface; Koushi's command-line client; a console stand-in |
