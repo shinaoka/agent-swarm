@@ -42,6 +42,11 @@ export function defaultResolveModel(spec: string, custom?: CustomModel): Model<a
   return resolveModel(spec, custom);
 }
 
+const RETRY_BASE_MS = 5_000;
+const RETRY_MAX_MS = 300_000;
+/** After this many failed reads the owner is told once. */
+const RETRY_REPORT_AFTER = 5;
+
 /** Delete scratch directories whose run ended more than `days` ago. */
 export function cleanupScratch(stateDir: string, now: Date, days = 30): string[] {
   const dir = join(stateDir, "scratch");
@@ -73,6 +78,8 @@ export class Daemon {
   private pending: Array<{ cursor: string; eventId: string | null; done: boolean }> = [];
   /** Event ids handed to a run and not yet handled or failed: a feed that returns one again must not start it again. */
   private dispatched = new Set<string>();
+  /** Mentions whose read failed: kept pending, tried again at `due`. */
+  private retries = new Map<string, { m: Mention; entry: { cursor: string; eventId: string | null; done: boolean }; attempts: number; due: number; reported: boolean }>();
   /** Where the next poll starts: the last cursor the feed returned. Only `cursors.value.feed` is persisted. */
   private polled: string | undefined;
   /** Bumped when `polled` is reset, so a poll already in flight does not move it forward again. */
@@ -147,9 +154,14 @@ export class Daemon {
   // ---- Matrix in -------------------------------------------------------------
 
   async handleMention(m: Mention): Promise<void> {
-    if (m.eventId && this.dispatched.has(m.eventId)) return; // already with a run
+    if (m.eventId && (this.dispatched.has(m.eventId) || this.retries.has(m.eventId))) return; // already with a run, or waiting for a retry
     const entry = { cursor: m.cursor, eventId: m.eventId, done: false };
     this.pending.push(entry);
+    await this.process(m, entry);
+  }
+
+  /** Read and dispatch one mention. A failure leaves the entry pending (so the cursor cannot pass it) and schedules a retry. */
+  private async process(m: Mention, entry: { cursor: string; eventId: string | null; done: boolean }): Promise<void> {
     try {
       const { matrix } = this.cfg.project;
       const rooms = [matrix.ownerRoom, matrix.workRoom];
@@ -166,14 +178,43 @@ export class Daemon {
         this.memory.appendJsonl("instructions.jsonl", { event_id: m.eventId, time: new Date(m.timestampMs).toISOString(), thread: root, body: msg.body, status: "open" });
       }
       this.dispatched.add(m.eventId);
+      this.retries.delete(m.eventId);
       this.lanes.dispatch(`thread:${root}`, { kind: fromOwner ? "owner" : "other", text: msg.body, eventId: m.eventId, senderId: m.senderId, thread: root });
     } catch (e) {
-      // Not marked handled: it is read again after a restart.
-      this.log(`mention ${m.eventId}: ${(e as Error).message}`);
-      entry.done = false;
-      if (m.eventId) this.dispatched.delete(m.eventId);
-      this.pending.splice(this.pending.indexOf(entry), 1);
+      // Still pending: the cursor does not move past it, and it is tried again with a growing delay.
+      // (After a restart the persisted cursor is before it, so the feed returns it again.)
+      if (!m.eventId) return this.finish(entry);
+      this.dispatched.delete(m.eventId);
+      const prev = this.retries.get(m.eventId);
+      const attempts = (prev?.attempts ?? 0) + 1;
+      const delay = Math.min(RETRY_BASE_MS * 2 ** (attempts - 1), RETRY_MAX_MS);
+      this.retries.set(m.eventId, { m, entry, attempts, due: this.clock().getTime() + delay, reported: prev?.reported ?? false });
+      this.log(`mention ${m.eventId}: ${(e as Error).message} (attempt ${attempts}, retry in ${Math.round(delay / 1000)}s)`);
+      if (attempts >= RETRY_REPORT_AFTER && !prev?.reported) {
+        this.retries.get(m.eventId)!.reported = true;
+        await this.reportStuck(m, attempts, (e as Error).message);
+      }
     }
+  }
+
+  /** Tell the owner once that a message could not be read. Best effort: the retries go on either way. */
+  private async reportStuck(m: Mention, attempts: number, error: string): Promise<void> {
+    this.log(`mention ${m.eventId}: still unreadable after ${attempts} attempts, kept pending`);
+    try {
+      await this.o.matrix.send({ roomId: this.cfg.project.matrix.ownerRoom, body: `I cannot read message ${m.eventId} (${attempts} attempts: ${error.slice(0, 200)}). I keep trying; nothing was dropped.`, mentions: [] });
+    } catch { /* the log has it */ }
+  }
+
+  /** Retry the mentions whose backoff has passed. Called before every poll; also callable directly. */
+  async retryDue(): Promise<number> {
+    const now = this.clock().getTime();
+    let n = 0;
+    for (const r of [...this.retries.values()]) {
+      if (r.due > now) continue;
+      n++;
+      await this.process(r.m, r.entry);
+    }
+    return n;
   }
 
   private finish(e: { done: boolean }): void {
@@ -222,6 +263,7 @@ export class Daemon {
   async feedLoop(): Promise<void> {
     while (!this.abort.signal.aborted) {
       try {
+        await this.retryDue();
         const epoch = this.epoch;
         const r = await this.o.matrix.waitForMentions(this.polled ?? this.cursors.value.feed, 25_000, this.abort.signal);
         const current = epoch === this.epoch;

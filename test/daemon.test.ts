@@ -6,14 +6,14 @@ import { FakeGh, FakeMatrix, faux, makeConfigDir, pr, router, tmp } from "./help
 import { Mention } from "../src/matrix/types.js";
 import { sleep } from "../src/util.js";
 
-function boot(f: ReturnType<typeof faux>) {
+function boot(f: ReturnType<typeof faux>, clock?: () => Date) {
   const matrix = new FakeMatrix();
   const gh = new FakeGh();
   const memoryDir = tmp();
   const stateDir = tmp();
   const d = new Daemon({
     configDir: makeConfigDir(), memoryDir, stateDir, matrix, gh, gateRunner: async () => ({ code: 0, out: "" }),
-    packages: { published: async () => false }, resolveModel: () => f.reg.getModel(), log: () => {},
+    packages: { published: async () => false }, resolveModel: () => f.reg.getModel(), log: () => {}, clock,
   });
   return { d, matrix, gh, memoryDir, stateDir };
 }
@@ -306,6 +306,57 @@ describe("every owner message is answered", () => {
     await d.handleMention(matrix.incoming("$n1", "hello"));
     await d.lanes.idle();
     expect(matrix.sent.map((s) => s.body)).toEqual(["ack", "answer"]);
+    f.reg.unregister();
+  });
+});
+
+describe("a failed read of a mention", () => {
+  it("keeps it pending, retries after a backoff, and the run still receives it", async () => {
+    const f = faux();
+    let now = Date.parse("2026-01-01T00:00:00Z");
+    const { d, matrix, stateDir } = boot(f, () => new Date(now));
+    router(f, { parent: [f.call("matrix_send", { room: "owner", body: "ack", mentions: [] }), f.call("task_plan", { instruction: "$m1", answered_only: true }), f.say("ok")] });
+    const m = matrix.incoming("$m1", "please");
+    const real = matrix.getMessage.bind(matrix);
+    let calls = 0;
+    matrix.getMessage = async (r: string, id: string) => { if (++calls === 1) throw new Error("koushi down"); return real(r, id); };
+    await d.handleMention(m);
+    await d.lanes.idle();
+    expect(matrix.sent).toEqual([]);
+    expect((d as any).cursors.value.feed).toBeUndefined();                    // the cursor did not pass it
+    expect(existsSync(join(stateDir, "cursors.json")) ? JSON.parse(readFileSync(join(stateDir, "cursors.json"), "utf8")).feed : undefined).toBeUndefined();
+    expect(await d.retryDue()).toBe(0);                                       // too early
+    now += 6_000;
+    expect(await d.retryDue()).toBe(1);
+    await d.lanes.idle();
+    expect(matrix.sent.map((s) => s.body)).toContain("ack");
+    expect((d as any).cursors.value.feed).toBe("cur-$m1");
+    expect(await d.retryDue()).toBe(0);
+    f.reg.unregister();
+  });
+
+  it("backs off while the read keeps failing, and tells the owner once after five attempts", async () => {
+    const f = faux();
+    let now = Date.parse("2026-01-01T00:00:00Z");
+    const { d, matrix } = boot(f, () => new Date(now));
+    const m = matrix.incoming("$m1", "please");
+    let calls = 0;
+    matrix.getMessage = async () => { calls++; throw new Error("koushi down"); };
+    await d.handleMention(m);
+    await d.handleMention(m); // a replay of the same mention does not read again
+    expect(calls).toBe(1);
+    const delays: number[] = [];
+    for (let i = 0; i < 8; i++) {
+      const t0 = now;
+      while ((await d.retryDue()) === 0) now += 1_000;
+      delays.push(now - t0);
+    }
+    expect(delays[0]).toBe(5_000);
+    expect(delays[1]).toBe(10_000);
+    expect(Math.max(...delays)).toBeLessThanOrEqual(300_000);
+    expect(calls).toBe(9);
+    expect(matrix.sent.filter((s) => s.body.includes("cannot read message $m1"))).toHaveLength(1);
+    expect((d as any).cursors.value.feed).toBeUndefined();
     f.reg.unregister();
   });
 });
