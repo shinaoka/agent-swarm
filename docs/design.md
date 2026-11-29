@@ -328,6 +328,28 @@ The rules for a thread:
 7. **It acknowledges at once.** The first reply to a new request comes within
    seconds ("received, starting a worker on it"); results follow.
 
+8. **Every owner message is answered, or the owner is told why not.** The
+   program tracks, per run, which owner events have been answered: an event
+   counts only when a `matrix_send` to the owner's room happened *after* the
+   event reached the model's context. An event is marked handled (its thread
+   cursor moves) only then; other items (gate output, stall reports) are
+   handled when a response has taken them. Before a run waits idle or ends,
+   if an owner event is unanswered the model is nudged once with the list of
+   ids. If it still does not answer, the program posts through Matrix itself,
+   one sentence per event in its thread ("I could not answer $e: <reason>"),
+   and ends the run. The same sentence is posted when a run ends in an error
+   or at a limit (turn cap, cost ceiling); after an error the items are also
+   recorded as failed.
+
+   What this is not: it guarantees that *something* reaches the owner's room
+   for each owner event, not that the answer is good or complete. A
+   `matrix_send` of any text answers every event the model had seen. A shutdown
+   is not an end: events of an interrupted run are read again after the
+   restart. If Matrix itself is down the fallback cannot be sent (it is
+   logged; the event is then not marked handled after an error, and is not
+   lost). A day without model budget (rule 6) is answered by one notice, not
+   one per message.
+
 A new topic is a new top-level message, which starts a new thread. A thread is
 done when the superagent says so, or after a day without activity; at that
 point its outcome is recorded in `instructions.jsonl` and `handoff.md`.

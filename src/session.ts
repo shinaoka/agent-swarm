@@ -90,9 +90,10 @@ export function makeRunFn(d: SessionDeps): (lane: string, first: InboundItem[], 
     const scratchDir = join(d.stateDir, "scratch", id);
     ensureDir(scratchDir);
     let acked = false;
+    let ownerSends = 0;
     const tools = buildTools({
       cfg, memory: d.memory, ledger: d.ledger, gh: d.gh, matrix: d.matrix, threadLog: d.threadLog, subagents: d.subagents,
-      workers: d.workers, clock: d.clock, runId: id, thread, scratchDir, onOwnerReply: () => { acked = true; },
+      workers: d.workers, clock: d.clock, runId: id, thread, scratchDir, onOwnerReply: () => { acked = true; ownerSends++; },
     });
     const started = d.clock();
     const outcome: RunOutcome = await executeRun({
@@ -109,6 +110,14 @@ export function makeRunFn(d: SessionDeps): (lane: string, first: InboundItem[], 
       halt: () => (d.spend.reached(limit) ? `the daily cost ceiling (${limit}) is reached` : undefined),
       transcriptPath: d.memory.path(d.memory.transcriptPath(id)),
       untasked: () => d.memory.instructions().filter((i) => i.status === "open" && (!thread || i.thread === thread)).map((i) => i.event_id),
+      answers: {
+        sends: () => ownerSends,
+        fallback: async (item, text) => {
+          const m = cfg.project.matrix;
+          const { eventId } = await d.matrix.send({ roomId: m.ownerRoom, threadRoot: item.thread, body: text, mentions: [m.ownerId] });
+          d.threadLog.add(item.thread ?? eventId, { eventId, senderId: m.accountId, timestampMs: d.clock().getTime(), body: text, from: "agent" });
+        },
+      },
       onHandled: d.onHandled, signal: d.signal,
       onOwnerArrived: () => { acked = false; },
     });

@@ -265,3 +265,47 @@ describe("spend", () => {
     f.reg.unregister();
   });
 });
+
+describe("every owner message is answered", () => {
+  it("a run that only calls tools and never replies ends with one fallback per owner event", async () => {
+    const f = faux();
+    const b = boot(f);
+    // the work-room send lets the tools through but is not an answer; the model then only talks (two untasked nudges, one answer nudge)
+    router(f, { parent: [f.call("matrix_send", { room: "work", body: "not the owner", mentions: [] }), f.say("hm"), f.say("hm"), f.say("hm"), f.say("hm again")] });
+    await b.d.handleMention(b.matrix.incoming("$z1", "first"));
+    await b.d.lanes.idle();
+    const fb = b.matrix.sent.filter((s) => s.roomId === "!owner:x");
+    expect(fb.map((s) => s.body)).toEqual(["I could not answer $z1: the model finished without sending a reply"]);
+    expect(fb[0].threadRoot).toBe("$z1");
+    expect((b.d as any).cursors.value.handled).toEqual(["$z1"]); // the fallback was the answer
+    f.reg.unregister();
+  });
+
+  it("a run that errors posts the fallback and marks the items failed", async () => {
+    const f = faux();
+    const { d, matrix } = boot(f);
+    router(f, { parent: [] }); // nothing to say: the run ends in an error
+    await d.handleMention(matrix.incoming("$e1", "do it"));
+    await d.lanes.idle();
+    const owner = matrix.sent.filter((s) => s.roomId === "!owner:x");
+    expect(owner).toHaveLength(1);
+    expect(owner[0].body).toMatch(/^I could not answer \$e1: the run failed/);
+    expect(d.memory.instructions()).toMatchObject([{ event_id: "$e1", status: "failed" }]);
+    f.reg.unregister();
+  });
+
+  it("a normal run sends no fallback", async () => {
+    const f = faux();
+    const { d, matrix } = boot(f);
+    router(f, { parent: [
+      f.call("matrix_send", { room: "owner", body: "ack", mentions: [] }),
+      f.call("task_plan", { instruction: "$n1", answered_only: true }),
+      f.call("matrix_send", { room: "owner", body: "answer", mentions: [] }),
+      f.say("done"),
+    ] });
+    await d.handleMention(matrix.incoming("$n1", "hello"));
+    await d.lanes.idle();
+    expect(matrix.sent.map((s) => s.body)).toEqual(["ack", "answer"]);
+    f.reg.unregister();
+  });
+});
