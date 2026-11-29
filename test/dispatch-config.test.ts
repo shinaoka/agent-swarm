@@ -2,35 +2,9 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parseDispatch } from "../src/dispatcher/config.js";
 import { checkSpawn, WorkerRecord } from "../src/dispatcher/rules.js";
+import { DISPATCH_BASE as BASE } from "./helpers.js";
 
 const HOME = "/home/o";
-export const BASE = `
-cwd_root = "/home/o/work"
-[koushi]
-owner_dir = "/koushi/owner"
-[machine.here]
-local = true
-[machine.evo]
-ssh = "agentd@evo"
-key = "~/.ssh/k"
-[kind.claude]
-machine = "evo"
-template = "worker"
-slots = ["@w1:x", "@w2:x", "@w3:x"]
-senders = ["@sa:x"]
-rooms = ["!r:x"]
-[kind.advisor]
-machine = "here"
-template = "advisor"
-slots = ["@adv:x"]
-senders = ["@sa:x"]
-rooms = ["!r:x"]
-[caller.superagent]
-may_start = ["claude", "advisor"]
-max_concurrent = { claude = 2 }
-cwd_under = "~/work/koushi/"
-needs_owner = ["advisor"]
-`;
 const bad = (from: string, to: string) => () => parseDispatch(BASE.replace(from, to), { home: HOME });
 
 describe("dispatch.toml", () => {

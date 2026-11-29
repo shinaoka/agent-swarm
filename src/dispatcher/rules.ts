@@ -20,6 +20,8 @@ export interface WorkerRecord {
   profileId: string;
   slot: string;
   startedAt: string;
+  /** Set when `agentd` no longer runs it: it keeps its record (to be read) but not its slot or its place in a limit. */
+  endedAt?: string;
 }
 
 export const WORKER_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
@@ -55,7 +57,7 @@ export function checkSpawn(cfg: DispatchConfig, caller: string, req: SpawnReques
     if (!isUnder(rules.cwdUnder, cwd)) return refuse("cwd_outside", `cwd ${cwd} is outside ${rules.cwdUnder}`);
   }
 
-  const mine = running.filter((w) => w.caller === caller && w.kind === req.kind).length;
+  const mine = running.filter((w) => !w.endedAt && w.caller === caller && w.kind === req.kind).length;
   const max = rules.maxConcurrent[req.kind];
   if (max !== undefined && mine >= max) return refuse("concurrency_limit", `${caller} already runs ${mine} of kind ${req.kind}; the limit is ${max}`);
 

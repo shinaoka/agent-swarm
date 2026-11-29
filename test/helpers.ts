@@ -96,3 +96,32 @@ export function router(f: ReturnType<typeof faux>, queues: { parent: any[]; sub?
   };
   f.reg.setResponses(Array.from({ length: 50 }, () => step));
 }
+
+/** A dispatch.toml with one local and one remote machine and the design's caller. */
+export const DISPATCH_BASE = `
+cwd_root = "/home/o/work"
+[koushi]
+owner_dir = "/koushi/owner"
+[machine.here]
+local = true
+[machine.evo]
+ssh = "agentd@evo"
+key = "~/.ssh/k"
+[kind.claude]
+machine = "evo"
+template = "worker"
+slots = ["@w1:x", "@w2:x", "@w3:x"]
+senders = ["@sa:x"]
+rooms = ["!r:x"]
+[kind.advisor]
+machine = "here"
+template = "advisor"
+slots = ["@adv:x"]
+senders = ["@sa:x"]
+rooms = ["!r:x"]
+[caller.superagent]
+may_start = ["claude", "advisor"]
+max_concurrent = { claude = 2 }
+cwd_under = "~/work/koushi/"
+needs_owner = ["advisor"]
+`;
