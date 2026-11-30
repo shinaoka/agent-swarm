@@ -21,6 +21,11 @@ export function expandHome(p: string, home = homedir()): string {
   return p === "~" ? home : p.startsWith("~/") ? join(home, p.slice(2)) : p;
 }
 
+/** An env value with `{name}` and a leading `~` expanded, as `cwd` is. */
+export function expandEnv(env: Record<string, string>, name: string, home = homedir()): Record<string, string> {
+  return Object.fromEntries(Object.entries(env).map(([k, v]) => [k, expandHome(v.replaceAll("{name}", name), home)]));
+}
+
 /**
  * workers.toml:
  *

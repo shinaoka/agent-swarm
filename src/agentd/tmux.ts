@@ -40,9 +40,17 @@ export interface Pane {
   created: number;
 }
 
+/** `=name:` is an exact session match (no prefix or pattern match); tmux 3.8 rejects `=name` without the colon. */
+const target = (name: string) => `=${name}:`;
+
 export class TmuxError extends Error {}
 
-const FORMAT = ["#{session_name}", "#{@agentd_kind}", "#{pane_dead}", "#{pane_dead_status}", "#{session_created}"].join("\t");
+/**
+ * tmux prints any control character in a format result as `_` (a tab included), so the fields are joined with a
+ * printable one. Names and kinds match NAME_RE, which has no `|`.
+ */
+const SEP = "|";
+const FORMAT = ["#{session_name}", "#{@agentd_kind}", "#{pane_dead}", "#{pane_dead_status}", "#{session_created}"].join(SEP);
 
 /** Thin wrapper over `tmux -L agentd`. A session is one worker; its one pane is the terminal. */
 export class Tmux {
@@ -68,7 +76,7 @@ export class Tmux {
     const out: Pane[] = [];
     for (const line of r.stdout.split("\n")) {
       if (!line) continue;
-      const [name, kind, dead, status, created] = line.split("\t");
+      const [name, kind, dead, status, created] = line.split(SEP);
       if (seen.has(name)) continue; // a session someone split: the first pane speaks for it
       seen.add(name);
       out.push({ name, kind: kind ?? "", dead: dead === "1", ...(status !== undefined && status !== "" ? { status: Number(status) } : {}), created: Number(created) || 0 });
@@ -81,24 +89,24 @@ export class Tmux {
     this.ok(await this.t(["new-session", "-d", "-s", name, "-c", cwd, "-x", "200", "-y", "50", script]), "new-session");
   }
   async setKind(name: string, kind: string): Promise<void> {
-    this.ok(await this.t(["set-option", "-t", `=${name}`, "@agentd_kind", kind]), "set-option");
+    this.ok(await this.t(["set-option", "-t", target(name), "@agentd_kind", kind]), "set-option");
   }
   /** Append everything the pane prints to a file, through `sh`. */
   async pipeToFile(name: string, file: string): Promise<void> {
-    this.ok(await this.t(["pipe-pane", "-t", `=${name}:`, `cat >> '${file.replace(/'/g, `'\\''`)}'`]), "pipe-pane");
+    this.ok(await this.t(["pipe-pane", "-t", target(name), `cat >> '${file.replace(/'/g, `'\\''`)}'`]), "pipe-pane");
   }
   /** The visible screen plus `lines` of scrollback, joined across wrapped lines, as plain text. */
   async capture(name: string, lines: number): Promise<string> {
-    const r = await this.t(["capture-pane", "-p", "-J", "-S", `-${lines}`, "-t", `=${name}:`]);
+    const r = await this.t(["capture-pane", "-p", "-J", "-S", `-${lines}`, "-t", target(name)]);
     this.ok(r, "capture-pane");
     return r.stdout;
   }
   /** Type the text literally, then Enter. */
   async type(name: string, text: string): Promise<void> {
-    if (text !== "") this.ok(await this.t(["send-keys", "-t", `=${name}:`, "-l", "--", text]), "send-keys");
-    this.ok(await this.t(["send-keys", "-t", `=${name}:`, "Enter"]), "send-keys");
+    if (text !== "") this.ok(await this.t(["send-keys", "-t", target(name), "-l", "--", text]), "send-keys");
+    this.ok(await this.t(["send-keys", "-t", target(name), "Enter"]), "send-keys");
   }
   async kill(name: string): Promise<void> {
-    this.ok(await this.t(["kill-session", "-t", `=${name}`]), "kill-session");
+    this.ok(await this.t(["kill-session", "-t", target(name)]), "kill-session");
   }
 }

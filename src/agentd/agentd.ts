@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { Command } from "./args.js";
 import { DiskRecord } from "./record.js";
 import { Tmux, TMUX_CONF, type Pane } from "./tmux.js";
-import { expandHome, type Workers } from "./workers.js";
+import { expandEnv, expandHome, type Workers } from "./workers.js";
 
 /** Exit 2: the request is understood and refused. */
 export class Refused extends Error {}
@@ -77,7 +77,7 @@ export class Agentd {
     const r = this.d.record;
     r.begin({ name, kind: kindName, cwd, started: new Date().toISOString(), command: kind.command });
     try {
-      await this.d.tmux.newSession(name, cwd, wrapperScript(kind.command, kind.env, r.readyPath(name), r.exitPath(name)));
+      await this.d.tmux.newSession(name, cwd, wrapperScript(kind.command, expandEnv(kind.env, name, home), r.readyPath(name), r.exitPath(name)));
       await this.d.tmux.setKind(name, kindName);
       await this.d.tmux.pipeToFile(name, r.logPath(name));
       r.ready(name);
