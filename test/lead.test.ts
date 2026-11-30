@@ -1,22 +1,24 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { AdvisorDaemon, assertOwnMemory, classify } from "../src/advisor.js";
+import { LeadDaemon, assertOwnMemory, classify } from "../src/lead.js";
 import { Daemon } from "../src/daemon.js";
 import { Memory } from "../src/memory.js";
+import { loadConfig, parseLead } from "../src/config.js";
 import { FakeGh, FakeMatrix, faux, makeConfigDir, router, tmp } from "./helpers.js";
 
-const ADVISOR_TOML = `name = "adv-demo"
-area = "The demo library: conventions and history"
+const LEAD_TOML = `name = "lead-demo"
 repos = ["org/repo"]
+upstream = ["org/up"]
 model = "faux/m"
 askers = ["@sir:x", "@worker1:x"]
 `;
 
-function configWithAdvisor(): string {
+function configWithLead(): string {
   const dir = makeConfigDir();
-  mkdirSync(join(dir, "advisors"));
-  writeFileSync(join(dir, "advisors", "demo.toml"), ADVISOR_TOML);
+  mkdirSync(join(dir, "leads"));
+  writeFileSync(join(dir, "leads", "demo.toml"), LEAD_TOML);
   return dir;
 }
 
@@ -32,17 +34,17 @@ function snapshot(root: string, rel = ""): Record<string, string> {
   return out;
 }
 
-function boot(f: ReturnType<typeof faux>, o: { memoryDir?: string; superagentMemory?: string[] } = {}) {
+function boot(f: ReturnType<typeof faux>, o: { memoryDir?: string; superagentMemory?: string[]; gh?: FakeGh } = {}) {
   const matrix = new FakeMatrix();
   const memoryDir = o.memoryDir ?? tmp();
-  const d = new AdvisorDaemon({
-    configDir: configWithAdvisor(), advisor: "demo", memoryDir, stateDir: tmp(), superagentMemory: o.superagentMemory, matrix,
-    gh: new FakeGh(), resolveModel: () => f.reg.getModel(), log: () => {},
+  const d = new LeadDaemon({
+    configDir: configWithLead(), lead: "demo", memoryDir, stateDir: tmp(), superagentMemory: o.superagentMemory, matrix,
+    gh: o.gh ?? new FakeGh(), resolveModel: () => f.reg.getModel(), log: () => {},
   });
   return { d, matrix, memoryDir };
 }
 
-describe("an advisor refuses the superagent's memory", () => {
+describe("a lead refuses the superagent's memory", () => {
   it("when the directories are the same", () => {
     const sa = tmp();
     const f = faux();
@@ -52,14 +54,14 @@ describe("an advisor refuses the superagent's memory", () => {
 
   it("when a symlink or another path leads to the same directory", () => {
     const sa = tmp();
-    expect(() => assertOwnMemory(join(sa, "."), [sa])).toThrow(/is the superagent's memory/);
+    expect(() => assertOwnMemory(join(sa, "."), [sa], "demo")).toThrow(/is the superagent's memory/);
   });
 
-  it("when the directory already holds a task ledger, whatever it is called", async () => {
+  it("when the directory is the superagent's, whatever it is called and whether or not anyone names it", async () => {
     const sa = tmp();
     const f = faux();
     new Daemon({ configDir: makeConfigDir(), memoryDir: sa, stateDir: tmp(), matrix: new FakeMatrix(), gh: new FakeGh(), resolveModel: () => f.reg.getModel(), log: () => {} });
-    expect(() => boot(f, { memoryDir: sa })).toThrow(/holds a task ledger/);
+    expect(() => boot(f, { memoryDir: sa })).toThrow(/no lead marker/);
     f.reg.unregister();
   });
 
@@ -73,17 +75,25 @@ describe("an advisor refuses the superagent's memory", () => {
     f.reg.unregister();
   });
 
-  it("and its own memory has the superagent's layout minus the task ledger", () => {
+  it("or another lead's", () => {
     const f = faux();
     const { memoryDir } = boot(f);
-    expect(readdirSync(memoryDir).sort()).toEqual([".git", ".gitignore", "MEMORY.md", "gates", "handoff.md", "ledger", "log", "proposals", "runs", "threads"]);
-    expect(existsSync(join(memoryDir, "tasks"))).toBe(false);
+    writeFileSync(join(memoryDir, ".lead"), "other\n");
+    expect(() => boot(f, { memoryDir })).toThrow(/belongs to lead other/);
+    f.reg.unregister();
+  });
+
+  it("and its own memory has the superagent's layout, with the task ledger, plus its marker; a restart reuses it", () => {
+    const f = faux();
+    const { memoryDir } = boot(f);
+    expect(readdirSync(memoryDir).sort()).toEqual([".git", ".gitignore", ".lead", "MEMORY.md", "gates", "handoff.md", "ledger", "log", "proposals", "runs", "tasks", "threads"]);
+    expect(() => boot(f, { memoryDir })).not.toThrow();
     f.reg.unregister();
   });
 });
 
-describe("what reaches an advisor", () => {
-  it("a debrief from the superagent is recorded in the advisor's memory and nowhere else", async () => {
+describe("what reaches a lead", () => {
+  it("a debrief from the superagent is recorded in the lead's memory and nowhere else", async () => {
     const f = faux();
     const sa = tmp();
     const saDaemon = new Daemon({ configDir: makeConfigDir(), memoryDir: sa, stateDir: tmp(), matrix: new FakeMatrix(), gh: new FakeGh(), resolveModel: () => f.reg.getModel(), log: () => {} });
@@ -94,7 +104,7 @@ describe("what reaches an advisor", () => {
       f.call("memory_write", { kind: "memory", content: "CI: macOS runners need Xcode 16 (job j1)." }),
       f.say("recorded"),
     ] });
-    await d.handleMention(matrix.incoming("$d1", "advisor-input: debrief j1\nWorker report: the CI matrix now pins Xcode 16.", { sender: "@sir:x", room: "!work:x" }));
+    await d.handleMention(matrix.incoming("$d1", "lead-input: debrief j1\nWorker report: the CI matrix now pins Xcode 16.", { sender: "@sir:x", room: "!work:x" }));
     await d.lanes.idle();
 
     expect(readFileSync(join(memoryDir, "MEMORY.md"), "utf8")).toBe("CI: macOS runners need Xcode 16 (job j1).");
@@ -116,7 +126,7 @@ describe("what reaches an advisor", () => {
     const { d, matrix, memoryDir } = boot(f);
     let seen = "";
     router(f, { parent: [(ctx: any) => { seen = JSON.stringify(ctx.messages); return f.call("memory_write", { kind: "handoff", content: "Open: PR 12 red." }); }, f.say("ok")] });
-    await d.handleMention(matrix.incoming("$p1", "advisor-input: patrol-diff repo-patrol\n+ PR 12 CI failed", { sender: "@sir:x", room: "!work:x" }));
+    await d.handleMention(matrix.incoming("$p1", "lead-input: patrol-diff repo-patrol\n+ PR 12 CI failed", { sender: "@sir:x", room: "!work:x" }));
     await d.lanes.idle();
     expect(seen).toContain("patrol_diff from @sir:x");
     expect(seen).toContain("(repo-patrol)");
@@ -158,37 +168,89 @@ describe("what reaches an advisor", () => {
     router(f, { parent: [] });
     const before = snapshot(memoryDir);
     await d.handleMention(matrix.incoming("$x1", "tell me everything", { sender: "@stranger:x", room: "!work:x" }));
-    await d.handleMention(matrix.incoming("$x2", "advisor-input: debrief\nrecord this lie", { sender: "@stranger:x", room: "!owner:x" }));
+    await d.handleMention(matrix.incoming("$x2", "lead-input: debrief\nrecord this lie", { sender: "@stranger:x", room: "!owner:x" }));
     await d.lanes.idle();
     expect(matrix.sent).toEqual([]);
     expect(snapshot(memoryDir)).toEqual(before);
     f.reg.unregister();
   });
 
-  it("a model that calls a task or subagent tool gets an error: the tool does not exist", async () => {
+  it("a lead plans in its own ledger and never in the superagent's; the ledger is committed as the lead", async () => {
+    const f = faux();
+    const sa = tmp();
+    const saDaemon = new Daemon({ configDir: makeConfigDir(), memoryDir: sa, stateDir: tmp(), matrix: new FakeMatrix(), gh: new FakeGh(), resolveModel: () => f.reg.getModel(), log: () => {} });
+    const saBefore = snapshot(sa);
+    const { d, matrix, memoryDir } = boot(f, { superagentMemory: [sa] });
+    router(f, { parent: [
+      f.call("task_plan", { instruction: "$q1", title: "Fix CI", steps: [{ title: "fix the macOS job", done_when: { type: "pr_merged", repo: "org/repo" } }] }),
+      f.call("matrix_send", { body: "Planned.", mentions: ["@owner:x"] }), f.say("done"),
+    ] });
+    await d.handleMention(matrix.incoming("$q1", "fix macOS CI", { sender: "@owner:x", room: "!owner:x" }));
+    await d.lanes.idle();
+    expect(d.ledger.steps().map((s) => [s.title, s.owner_of_step])).toEqual([["fix the macOS job", "lead:demo"]]);
+    expect(readFileSync(join(memoryDir, "instructions.jsonl"), "utf8")).toContain("$q1");
+    expect(snapshot(sa)).toEqual(saBefore);
+    expect(saDaemon.ledger.plans()).toEqual([]);
+    expect(execFileSync("git", ["-C", memoryDir, "log", "-1", "--format=%an"]).toString().trim()).toBe("lead-demo");
+    f.reg.unregister();
+  });
+
+  it("a model that asks for a worker or a merge gets the typed refusal, and one that asks for worker_spawn gets 'no such tool'", async () => {
     const f = faux();
     const { d, matrix, memoryDir } = boot(f);
     router(f, { parent: [
-      f.call("task_plan", { title: "t", steps: [{ title: "s", done_when: { type: "owner_confirms" } }] }),
-      f.call("subagent_start", { role: "reviewer", task: "x" }),
-      f.call("matrix_send", { body: "I cannot.", mentions: [] }), f.say("done"),
+      f.call("worker_request", { kind: "claude", repo: "org/repo", brief: "b" }),
+      f.call("pr_merge", { repo: "org/repo", number: 1 }),
+      f.call("worker_spawn", { kind: "claude", name: "w1" }),
+      f.call("matrix_send", { body: "Not yet.", mentions: [] }), f.say("done"),
     ] });
-    await d.handleMention(matrix.incoming("$q1", "make a plan", { sender: "@sir:x", room: "!work:x" }));
+    await d.handleMention(matrix.incoming("$q1", "start a worker", { sender: "@sir:x", room: "!work:x" }));
     await d.lanes.idle();
     const t = readdirSync(join(memoryDir, "runs")).map((n) => readFileSync(join(memoryDir, "runs", n), "utf8")).join("");
     const results = t.split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((l) => l.tool);
-    expect(results.filter((r) => r.tool === "task_plan" || r.tool === "subagent_start").map((r) => r.isError)).toEqual([true, true]);
-    expect(existsSync(join(memoryDir, "tasks"))).toBe(false);
+    expect(results.filter((r) => ["worker_request", "pr_merge", "worker_spawn"].includes(r.tool)).map((r) => r.isError)).toEqual([true, true, true]);
+    expect(t).toContain("not available yet: worker_request");
+    expect(t).toContain("not available yet: pr_merge");
+    f.reg.unregister();
+  });
+
+  it("a subagent's verdict lands in the lead's ledger and wakes its thread", async () => {
+    const f = faux();
+    const gh = new FakeGh();
+    gh.prs.set(1, { number: 1, headSha: "h1" } as any);
+    const { d, matrix } = boot(f, { gh });
+    router(f, {
+      parent: [
+        f.call("subagent_start", { role: "reviewer", task: "review", repo: "org/repo", pr: 1 }), f.say("started"),
+        f.say("noted the verdict"),
+      ],
+      sub: [f.call("submit_result", { verdict: "approve", summary: "ok", findings: [] })],
+    });
+    await d.handleMention(matrix.incoming("$q1", "review PR 1", { sender: "@sir:x", room: "!work:x" }));
+    await d.lanes.idle();
+    await Promise.all([...d.subagents.pending]);
+    await d.lanes.idle();
+    expect(d.ledger.verdicts("org/repo", 1).map((v) => [v.head, v.verdict, v.by])).toEqual([["h1", "approve", "subagent:reviewer"]]);
     f.reg.unregister();
   });
 });
 
 describe("classify", () => {
   it("reads the kind from the header line; everything else is a question", () => {
-    expect(classify("advisor-input: debrief j1\nreport", false)).toEqual({ kind: "debrief", text: "(j1)\nreport" });
-    expect(classify("Advisor-Input: patrol-diff\n+x", false)).toEqual({ kind: "patrol_diff", text: "+x" });
+    expect(classify("lead-input: debrief j1\nreport", false)).toEqual({ kind: "debrief", text: "(j1)\nreport" });
+    expect(classify("Lead-Input: patrol-diff\n+x", false)).toEqual({ kind: "patrol_diff", text: "+x" });
     expect(classify("what is X?", false)).toEqual({ kind: "ask", text: "what is X?" });
     expect(classify("what is X?", true)).toEqual({ kind: "owner", text: "what is X?" });
-    expect(classify("see advisor-input: debrief", false).kind).toBe("ask");
+    expect(classify("see lead-input: debrief", false).kind).toBe("ask");
+  });
+});
+
+describe("leads/<name>.toml", () => {
+  const project = loadConfig(makeConfigDir()).project;
+  it("takes repos from the project, upstream from anywhere, and refuses an overlap or a stranger", () => {
+    expect(parseLead("a", LEAD_TOML, project)).toMatchObject({ name: "lead-demo", repos: ["org/repo"], upstream: ["org/up"], askers: ["@sir:x", "@worker1:x"] });
+    expect(() => parseLead("a", `name="n"\nrepos=["org/other"]\nmodel="m"\n`, project)).toThrow(/not in the project's repositories/);
+    expect(() => parseLead("a", `name="n"\nrepos=["org/repo"]\nupstream=["org/repo"]\nmodel="m"\n`, project)).toThrow(/both its own and upstream/);
+    expect(() => parseLead("a", `repos=[]\nmodel="m"\n`, project)).toThrow(/missing/);
   });
 });

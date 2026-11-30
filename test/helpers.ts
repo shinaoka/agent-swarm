@@ -60,6 +60,7 @@ export class FakeGh implements GithubApi, GithubReader {
   async comment(_r: string, n: number, b: string) { this.posted.push(`comment ${n}: ${b}`); }
   async addLabel(_r: string, n: number, l: string) { this.posted.push(`label ${n}: ${l}`); }
   async prDiff() { return "diff --git a/x b/x"; }
+  async prDiscussion() { return "## Reviews\n- r: [CHANGES_REQUESTED] fix it"; }
   async ciLogs() { return "log"; }
   async repoFile() { return "file"; }
   async postReview(_r: string, n: number, b: string, e: string) { this.posted.push(`review ${n} ${e}: ${b}`); }

@@ -226,6 +226,7 @@ export class Ledger {
   /** Only the subagent and worker machinery calls this; the superagent has no tool for it. */
   recordVerdict(v: Verdict, actor: Actor): void {
     if (v.by === "superagent") throw new LedgerError("the superagent does not review");
+    if (v.by.startsWith("lead:")) throw new LedgerError("a lead does not review");
     this.emit({ type: "review_verdict", verdict: v, actor });
   }
 

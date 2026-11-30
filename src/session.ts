@@ -42,7 +42,7 @@ export interface SessionDeps {
 let counter = 0;
 
 /** What a run is given to read first: small files, open work, the thread. */
-export function buildContext(d: SessionDeps, thread: string | undefined, first: InboundItem[]): string {
+export function buildContext(d: Pick<SessionDeps, "memory" | "ledger" | "threadLog" | "cursors">, thread: string | undefined, first: InboundItem[]): string {
   const { memory, ledger } = d;
   const parts: string[] = [];
   const read = (f: string) => { try { return memory.read(f).trim(); } catch { return ""; } };

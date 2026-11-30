@@ -13,11 +13,12 @@ const INDEXED = [/^MEMORY\.md$/, /^handoff\.md$/, /^instructions\.jsonl$/, /^led
 export class Memory {
   readonly root: string;
   private db?: DatabaseSync;
-  constructor(root: string, private clock: Clock = systemClock) {
+  /** `author` signs the git commits: the role (`superagent`, `lead-<name>`). */
+  constructor(root: string, private clock: Clock = systemClock, private author = "superagent") {
     this.root = resolve(root);
   }
 
-  /** `ledger: false` is an advisor's memory: the same layout without the task ledger. */
+  /** `ledger: false` gives the layout without the task ledger (no role uses it now; kept for tests). */
   init(o: { ledger?: boolean } = {}): void {
     ensureDir(this.root);
     for (const d of o.ledger === false ? DIRS.filter((x) => x !== "tasks") : DIRS) ensureDir(join(this.root, d));
@@ -114,7 +115,7 @@ export class Memory {
   commit(message: string): void {
     try {
       execFileSync("git", ["-C", this.root, "add", "-A"], { stdio: "ignore" });
-      execFileSync("git", ["-C", this.root, "-c", "user.name=superagent", "-c", "user.email=superagent@localhost", "commit", "-q", "-m", message], { stdio: "ignore" });
+      execFileSync("git", ["-C", this.root, "-c", `user.name=${this.author}`, "-c", `user.email=${this.author}@localhost`, "commit", "-q", "-m", message], { stdio: "ignore" });
     } catch {
       /* nothing to commit, or no git */
     }

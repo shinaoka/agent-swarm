@@ -70,21 +70,24 @@ export interface SubagentRole {
   result: "review" | "text";
 }
 
-/** `advisors/<id>.toml`. */
-export interface AdvisorConfig {
-  /** File name without extension: what `--advisor` names, and what the memory directory is called after. */
+/** `leads/<id>.toml`. */
+export interface LeadConfig {
+  /** File name without extension: what `--lead` names, and what the memory directory is called after. */
   id: string;
-  /** The advisor's name as Matrix knows it. */
+  /** The lead's name as Matrix knows it. */
   name: string;
-  area: string;
-  /** Repositories it may read, as `owner/name`; each must be a repository of the project. */
+  /** Repositories it is responsible for, as `owner/name`; each must be a repository of the project. It may comment, label and merge here. */
   repos: string[];
+  /** Repositories it depends on but must not change (a repository of another lead, or outside the project). Reads only. */
+  upstream: string[];
   model: string;
   /**
-   * Matrix ids besides the owner that may ask: the superagent and the workers it starts. This is the soft
-   * boundary; Koushi's wake filter is the hard one.
+   * Optional. Matrix ids besides the owner that may wake it: the superagent, other leads and its own workers.
+   * This is the soft boundary; Koushi's wake filter is the hard one.
    */
   askers: string[];
+  /** Optional. The Matrix account this lead runs as, when it is not the project's `matrix.account_id`. */
+  accountId?: string;
 }
 
 export interface LoadedConfig {
@@ -244,22 +247,27 @@ export function loadConfig(dir: string): LoadedConfig {
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 
-export function parseAdvisor(id: string, text: string, project: ProjectConfig): AdvisorConfig {
+const REPO = /^[\w.-]+\/[\w.-]+$/;
+
+export function parseLead(id: string, text: string, project: ProjectConfig): LeadConfig {
   const t = parse(text) as any;
   const list = (v: unknown, what: string): string[] => {
     if (v === undefined) return [];
-    if (!Array.isArray(v) || v.some((x) => typeof x !== "string" || !x)) throw new Error(`config: advisor ${id}: ${what} must be a list of strings`);
+    if (!Array.isArray(v) || v.some((x) => typeof x !== "string" || !x)) throw new Error(`config: lead ${id}: ${what} must be a list of strings`);
     return v;
   };
   const repos = list(t.repos, "repos");
-  for (const r of repos) if (!project.repositories.includes(r)) throw new Error(`config: advisor ${id}: repository ${r} is not in the project's repositories`);
-  return { id, name: req(t.name, `${id}: name`), area: req(t.area, `${id}: area`), repos, model: req(t.model, `${id}: model`), askers: list(t.askers, "askers") };
+  const upstream = list(t.upstream, "upstream");
+  for (const r of [...repos, ...upstream]) if (!REPO.test(r)) throw new Error(`config: lead ${id}: not a repository name: ${r}`);
+  for (const r of repos) if (!project.repositories.includes(r)) throw new Error(`config: lead ${id}: repository ${r} is not in the project's repositories`);
+  for (const r of upstream) if (repos.includes(r)) throw new Error(`config: lead ${id}: ${r} is both its own and upstream`);
+  return { id, name: req(t.name, `${id}: name`), repos, upstream, model: req(t.model, `${id}: model`), askers: list(t.askers, "askers"), ...(t.account_id ? { accountId: String(t.account_id) } : {}) };
 }
 
-/** Load `advisors/<id>.toml` of a configuration directory. */
-export function loadAdvisor(dir: string, id: string, project: ProjectConfig): AdvisorConfig {
-  if (!ID.test(id)) throw new Error(`config: not an advisor name: ${id}`);
-  const file = join(dir, "advisors", `${id}.toml`);
-  if (!existsSync(file)) throw new Error(`config: no advisor ${id} (expected ${file})`);
-  return parseAdvisor(id, readFileSync(file, "utf8"), project);
+/** Load `leads/<id>.toml` of a configuration directory. */
+export function loadLead(dir: string, id: string, project: ProjectConfig): LeadConfig {
+  if (!ID.test(id)) throw new Error(`config: not a lead name: ${id}`);
+  const file = join(dir, "leads", `${id}.toml`);
+  if (!existsSync(file)) throw new Error(`config: no lead ${id} (expected ${file})`);
+  return parseLead(id, readFileSync(file, "utf8"), project);
 }

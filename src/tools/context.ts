@@ -1,5 +1,5 @@
 import { LoadedConfig } from "../config.js";
-import { GithubApi } from "../github.js";
+import { GithubApi, GithubReader } from "../github.js";
 import { Ledger } from "../ledger/ledger.js";
 import { MatrixPort } from "../matrix/types.js";
 import { ThreadLog } from "../matrix/threadlog.js";
@@ -18,35 +18,68 @@ export interface SubagentStarter {
   start(a: { role: string; task: string; repo?: string; pr?: number; thread?: string; parentRun: string }): Promise<string>;
 }
 
-/** The read-only slice of GitHub an advisor gets: no comment, no label, no review. */
-export type GithubRead = Pick<GithubApi, "pr" | "issue" | "listOpen">;
+/** A declared tool whose backing feature has not landed. A typed refusal, so nothing mistakes it for success. */
+export class NotAvailableYet extends Error {
+  readonly code = "not_available_yet";
+  constructor(readonly tool: string, reason: string) {
+    super(`not available yet: ${tool}: ${reason}`);
+  }
+}
 
-/**
- * Everything an advisor's tools may touch. It has no ledger, no subagent starter, no workers and no scratch
- * directory: a tool cannot reach what the context does not hold. `memory` is the advisor's own.
- */
-export interface AdvisorContext {
+/** What the tools every role shares need. */
+export interface SharedContext {
   cfg: LoadedConfig;
   memory: Memory;
-  gh: GithubRead;
-  /** File contents, for `repo_read`. */
-  repoFile: (repo: string, path: string, ref: string) => Promise<string>;
-  /** Repositories the tools may name; the superagent's tools use the project's, an advisor's its own. */
-  repos: string[];
   matrix: MatrixPort;
   threadLog: ThreadLog;
   clock: Clock;
   runId: string;
   /** The thread this run owns, if it has one. */
   thread?: string;
-  /** The room that thread lives in. An advisor replies there and nowhere else. */
+  /** The room that thread lives in. A lead replies there and nowhere else. */
   replyRoom?: string;
-  /** Called by matrix_send when the owner's room (superagent) or the asker's thread (advisor) was written to. */
+  /** Called by matrix_send when the owner's room (superagent) or the asker's thread (lead) was written to. */
   onOwnerReply: () => void;
 }
 
+/** What a lead may read and write on GitHub: metadata, comments and labels. No review, no merge, no diff here. */
+export type LeadGithub = Pick<GithubApi, "pr" | "issue" | "listOpen" | "comment" | "addLabel">;
+/** The subagents' readers, as a lead gets them. No `postReview`: a lead has no way to record a verdict. */
+export type LeadReader = Pick<GithubReader, "prDiff" | "prDiscussion" | "ciLogs" | "repoFile">;
+
+/** `worker_request`: ask the superagent for a worker. Wired when the dispatcher side of it exists (item 2). */
+export interface WorkerRequestPort {
+  request(a: { kind: string; repo: string; step?: string; brief: string }): Promise<string>;
+}
+/** `pr_merge`: the checked merge. Wired when the program's checks exist (item 3). */
+export interface MergePort {
+  merge(a: { repo: string; pr: number }): Promise<string>;
+}
+
+/**
+ * Everything a lead's tools may touch: its own ledger and memory, the readers, and GitHub's comment and label
+ * calls. No worker port (a lead cannot start a worker), no verdict recording, no shell. A tool cannot reach what
+ * the context does not hold. The superagent's memory is not here: `memory` is the lead's own.
+ */
+export interface LeadContext extends SharedContext {
+  /** `lead:<name>`: who the ledger records as the actor. */
+  actor: string;
+  ledger: Ledger;
+  gh: LeadGithub;
+  reader: LeadReader;
+  /** Repositories it is responsible for: it may read, comment, label and (later) merge here. */
+  repos: string[];
+  /** Repositories it depends on: it may read them and nothing else. */
+  upstream: string[];
+  subagents: SubagentStarter;
+  scratchDir: string;
+  /** Absent until items 2 and 3 land: the tools then answer with a typed "not available yet". */
+  workerRequests?: WorkerRequestPort;
+  merges?: MergePort;
+}
+
 /** Everything a superagent tool may touch. A run gets one; nothing else is reachable from a tool. */
-export interface ToolContext extends Omit<AdvisorContext, "gh" | "repoFile" | "repos" | "replyRoom"> {
+export interface ToolContext extends SharedContext {
   ledger: Ledger;
   gh: GithubApi;
   subagents: SubagentStarter;

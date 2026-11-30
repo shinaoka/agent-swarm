@@ -36,6 +36,8 @@ export interface GithubApi {
 /** What a subagent may read in addition. Still read-only, plus one review. */
 export interface GithubReader {
   prDiff(repo: string, n: number): Promise<string>;
+  /** Reviews, comments and inline review threads of a PR, as text. */
+  prDiscussion(repo: string, n: number): Promise<string>;
   ciLogs(repo: string, n: number): Promise<string>;
   repoFile(repo: string, path: string, ref: string): Promise<string>;
   postReview(repo: string, n: number, body: string, event: "approve" | "request_changes" | "comment"): Promise<void>;
@@ -120,6 +122,16 @@ export class GhCli implements GithubApi, GithubReader {
   async addLabel(repo: string, n: number, label: string) { await this.gh(["issue", "edit", String(n), "-R", checkRepo(repo), "--add-label", label]); }
 
   async prDiff(repo: string, n: number) { return this.gh(["pr", "diff", String(n), "-R", checkRepo(repo)]); }
+  async prDiscussion(repo: string, n: number) {
+    const v = await this.ghJson(["pr", "view", String(n), "-R", checkRepo(repo), "--json", "reviews,comments"]);
+    const inline = await this.ghJson(["api", `repos/${repo}/pulls/${n}/comments`, "--paginate"]);
+    const line = (who: any, body: string, where = "") => `- ${who?.login ?? "?"}${where}: ${String(body ?? "").replace(/\n/g, "\n  ")}`;
+    return [
+      "## Reviews", ...v.reviews.map((r: any) => line(r.author, `[${r.state}] ${r.body}`)),
+      "## Comments", ...v.comments.map((c: any) => line(c.author, c.body)),
+      "## Inline review comments", ...inline.map((c: any) => line(c.user, c.body, ` ${c.path}:${c.line ?? c.original_line ?? "?"}${c.in_reply_to_id ? ` (reply to ${c.in_reply_to_id})` : ` (thread ${c.id})`}`)),
+    ].join("\n");
+  }
   async ciLogs(repo: string, n: number) {
     const pr = await this.ghJson(["pr", "view", String(n), "-R", checkRepo(repo), "--json", "headRefName"]);
     const runs = await this.ghJson(["run", "list", "-R", repo, "--branch", pr.headRefName, "--limit", "1", "--json", "databaseId"]);
