@@ -5,13 +5,12 @@ Status: phase 1 (the superagent alone, no workers) is implemented; phases 2 and 
 [docs/archive/v1/](docs/archive/v1/design.md).
 
 One **superagent** runs a project for its owner. You talk to it in a Matrix
-room. It does not do the work itself: it starts **workers** (Claude Code,
-Codex, pi, ...) on your machines with a small daemon, briefs them in Matrix,
-follows up, and tells you the result. **Advisors** keep long-term knowledge of
-a repository and answer questions from the superagent and workers; they can
-do nothing else. Only the superagent can start agents, through the
-**dispatcher**, a program that enforces the rules. Scheduled patrols wake the
-superagent only when something changed.
+room. **Leads** are responsible for groups of repositories: each keeps its
+own long-term memory and task ledger, takes upstream as given, and has
+**workers** (Claude Code, Codex, pi, ...) do the work. Only the superagent
+starts workers, through the **dispatcher**, a program that enforces the
+rules. A program keeps every task in a ledger and always knows who has the
+ball. Scheduled patrols wake agents only when something changed.
 
 ## What it looks like
 
@@ -30,7 +29,7 @@ superagent only when something changed.
 | | What it is |
 | --- | --- |
 | superagent | a small harness of our own on an LLM API; plans, delegates, reports; no shell |
-| advisors | the same harness with read-only tools and their own memory; answer questions only |
+| leads | the same harness in a lead role: own memory and ledger, read code, ask for workers; no shell |
 | dispatcher | a small program, the only holder of `agentd` keys; checks who may start what |
 | `agentd` | a minimal daemon that keeps CLI agents running in terminals; reached over SSH |
 | workers | ordinary CLI agents, each with its own Matrix account through Koushi |
@@ -39,7 +38,8 @@ superagent only when something changed.
 | memory | a local git repository written by the superagent, kept forever |
 
 Koushi is the first project; its current superagent is building the rest.
-Others move after it runs well. Advisors, the dispatcher and `agentd` are implemented (below).
+Others move after it runs well. The advisor role, the dispatcher and `agentd` are implemented (below); leads
+(designed 2026-12-01) replace advisors and extend that role, and are not implemented yet.
 
 ## Phase 1: running it
 

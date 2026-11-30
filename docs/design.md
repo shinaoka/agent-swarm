@@ -1,10 +1,11 @@
-# Agent swarm v2: one superagent, advisors, workers
+# Agent swarm v2: a superagent, leads, workers
 
-Status: design (2026-11-29). Phase 1 of the superagent is built (PR #1); the
-trial runs on the Koushi project, where its current superagent is
-implementing the rest. It replaces the v1 design in
-[archive/v1/](archive/v1/design.md). Working names (`agentd`, `superagent`,
-the dispatcher) are placeholders.
+Status: design (2026-12-01). Phase 1 of the superagent is built (PR #1), and
+the advisor role, the dispatcher and `agentd` are implemented; the trial runs
+on the Koushi project, where its current superagent is implementing the
+rest. Leads (2026-12-01) replace advisors and extend that role. It replaces
+the v1 design in [archive/v1/](archive/v1/design.md). Working names
+(`agentd`, `superagent`, the dispatcher) are placeholders.
 
 ## Why a second design
 
@@ -32,15 +33,15 @@ replaces only the parts that keep breaking:
 | | v2 |
 | --- | --- |
 | People | One: the owner. Nobody else can instruct an agent. |
-| Agents that plan | One **superagent**. No chief, no owner chief. It is the only agent that can start other agents. |
-| Agents that know | **Advisors**: several per project are allowed, each with its own long-term memory of a repository or an area. They only answer questions. |
+| Agents that plan | One **superagent** for the project: the owner's requests, priorities between leads, and starting workers (the only agent that can). |
+| Agents responsible for repositories | **Leads**, one per group of repositories, each with its own long-term memory and task ledger. A lead takes upstream as given and has workers do the work. |
 | Agents that work | **Workers**: ordinary CLI agents (Claude Code, Codex, pi, ...) started on a machine by a small daemon. |
 | Isolation | None beyond today's: no containers. The trust model is the current one (see [Security](#security)). |
 | Talking | Matrix through Koushi, for the owner, the superagent and the workers. |
-| Starting agents | The superagent asks the **dispatcher**, a program (not a model) that checks the rules and holds the only keys to `agentd` on each machine. |
+| Starting workers | Leads ask; the **superagent** decides and starts them through the **dispatcher**, a program (not an agent) that checks the rules and holds the only keys to `agentd`. |
 | Data | Three places: the framework (public), the project configuration (private git), the memory (local git). |
 | Judgment | The superagent does not review. Reviews and other judgment go to a **subagent** (a child run in the harness) or a worker, as the project's rules say. |
-| Tasks | A structured ledger kept by the program; the model plans and explains, the program checks completion and stalls. |
+| Tasks | A ledger per responsible agent, kept by the program: decisions are stored, state is derived from GitHub, and the program always knows who has the ball. |
 | First project | Koushi. sparse-ir, tensor4all and the others move only after Koushi runs well. |
 
 ## How it fits together
@@ -50,18 +51,19 @@ flowchart LR
   you([owner]) -- Matrix --> sa
   subgraph mac["superagent machine (MacBook Pro)"]
     sa[superagent harness]
-    adv[advisors: same harness, read-only tools]
+    ld[leads: same harness, own ledger and memory]
     disp[dispatcher]
     k1[Koushi]
     svc[launchd / systemd]
     mem[(memories, local git)]
     cfg[(project config)]
     sa --- k1
-    adv --- k1
+    ld --- k1
+    ld -- "worker requests" --> sa
     svc -- keeps alive --> sa & disp
     sa -- "spawn requests (local socket)" --> disp
     sa --- mem
-    adv --- mem
+    ld --- mem
     cfg --> sa
   end
   subgraph host["worker machine (the same Mac in phase 2)"]
@@ -76,12 +78,11 @@ flowchart LR
   k1 <-- "Matrix: briefs and reports" --> k2
 ```
 
-- You talk to the superagent in one Matrix room.
-- The superagent asks the dispatcher for a worker; the dispatcher checks the
-  rules and starts it with `agentd` over SSH. The superagent then briefs it in
-  Matrix. The worker answers in Matrix on its own account.
-- Workers and the superagent ask **advisors** in Matrix about a repository's
-  conventions and history. Advisors answer and do nothing else.
+- You, the superagent and the leads share one Matrix room, `#sir`.
+- A lead plans the work of its repositories and asks the superagent for
+  workers. The superagent decides and starts them through the dispatcher,
+  which checks the rules and runs `agentd` over SSH. The lead briefs the
+  worker in Matrix and follows it; the worker answers on its own account.
 - `agentd` is used for the life cycle (start, stop, status) and for looking at
   a worker's screen when it is stuck. Conversation goes through Matrix.
 
@@ -90,14 +91,14 @@ flowchart LR
 | | Framework | Project configuration | Memory |
 | --- | --- | --- | --- |
 | Holds | harness, `agentd`, gate scripts that are generic, file formats, prompts | the project's purpose, repositories, rooms, rules (including the owner's decision profile), schedules, machines | handoff, instructions, decisions, the worklog, run transcripts |
-| Written by | developers | **the owner** (agents only propose) | **the superagent**; each advisor its own |
+| Written by | developers | **the owner** (agents only propose) | **the superagent**; each lead its own |
 | Changes | per release | now and then | every run |
 | Where | public repository, open source | private git repository, one per project to start | local git repository on the superagent machine, no remote, plus encrypted backup |
 
 The superagent is started with the paths of a configuration directory and a
-memory directory. Nothing else tells it which project it serves. Each advisor
+memory directory. Nothing else tells it which project it serves. Each lead
 is started the same way, with the same configuration and a memory directory
-of its own (see [Advisors](#advisors)).
+of its own (see [Leads](#leads)).
 
 Three boundary rules keep the layers from mixing again:
 
@@ -120,8 +121,9 @@ koushi-swarm/                    private git repository
   workers.toml                   worker kinds: command, working directory,
                                  Koushi profile
   subagents/<role>.toml          subagent roles: prompt, model, tools, budget
-  advisors/<name>.toml           advisors: area, repositories, model
-  dispatch.toml                  who may start what, limits (read by the dispatcher)
+  leads/<name>.toml              leads: repositories, upstream, model
+  kinds/<kind>.toml              project-specific task kinds, if any
+  dispatch.toml                  limits per kind and lead (read by the dispatcher)
   machines.toml                  where workers may run (phase 3)
 ```
 
@@ -182,8 +184,8 @@ work itself. Its tools are fixed:
 
 | Tool | For |
 | --- | --- |
-| `matrix_read`, `matrix_send` | the owner's room and the workers' threads; `matrix_send` always states whom it mentions |
-| `worker_spawn`, `worker_list`, `worker_tail`, `worker_send`, `worker_kill` | the dispatcher, which runs `agentd` |
+| `matrix_read`, `matrix_send` | `#sir` and the work rooms; `matrix_send` always states whom it mentions |
+| `worker_spawn`, `worker_list`, `worker_tail`, `worker_send`, `worker_kill` | the dispatcher, which runs `agentd`; usually on a lead's request |
 | `gh` (metadata only: state, checks, reviews, labels; comments and labels) | GitHub; no diffs or file contents |
 | `subagent_start` | hand a review or other judgment to a subagent role; the result arrives later as an event |
 | `task_plan`, `task_add`, `task_update`, `task_query` | the task ledger; the program checks every change |
@@ -446,195 +448,296 @@ A rule in the prompt is not enough; the tools make it impossible:
   subagent or a worker, never from the superagent, and the program records
   which one produced it.
 
-## Advisors
+## Leads
 
-A single superagent cannot understand every repository it runs. An
-**advisor** holds that understanding: the conventions, the design history,
-the open discussions and what earlier jobs found, for one repository or one
-area. It has the least power of any agent: **it answers questions and does
-nothing else.**
+A single superagent cannot understand every repository it runs. A **lead**
+is responsible for one group of repositories: it knows their conventions,
+design history and open discussions, plans their part of the work, has
+workers do it, and follows it until it is done.
 
-| | superagent | advisor | worker |
+| | superagent | lead | worker |
 | --- | --- | --- | --- |
-| Holds | the task ledger, the owner's instructions | long-term memory of its area | a working directory |
-| Does | plans, starts agents, follows up, reports | answers when asked | the work |
+| Responsible for | the whole project, the owner's requests, priorities between leads | one group of repositories | one job |
+| Holds | its task ledger, the owner's instructions | its own task ledger and long-term memory | a working directory |
 | Reads code | no | yes | yes |
-| Starts agents | yes, the only one | no | no |
-| Writes outside its memory | Matrix, GitHub comments and labels | Matrix replies only | anything its job needs |
-| Lives | resident program | a run per question | one job |
+| Starts workers | **yes, the only one** | asks the superagent | no |
+| Writes | Matrix, GitHub comments and labels | Matrix, GitHub comments and labels on its own repositories, its memory | whatever its job needs |
+| Shell | no | no | yes |
+| Lives | resident program | resident program; runs when woken | one job |
 
-- **Same harness, fewer tools.** An advisor is the superagent's program
-  started with an advisor role and its own memory directory. It wakes when
-  mentioned, runs, answers and ends, like a superagent run. Its tools:
-  `matrix_read`, `matrix_send` (replies only), `repo_read`, read-only `gh`,
-  `memory_read`, `memory_write`, `memory_search` on its own memory. No task
-  tools, no spawning, no GitHub writes, no shell.
-- **Its own memory.** `<project>-advisor-<name>/`, a local git repository
-  with the same layout as the superagent's memory minus the task ledger. The
-  superagent cannot write it and the advisor cannot write the superagent's.
-  An advisor reads untrusted text (outside issues and PRs); keeping its notes
-  apart keeps that out of the superagent's memory.
-- **Who may ask.** The owner, the superagent and workers the superagent
-  started. A worker's brief names the advisor to ask ("conventions and
-  history: ask @adv-koushi"). Koushi's wake filter enforces the list.
-- **How it learns.** An advisor only answers, so others feed it:
-  - when a job ends, the superagent sends the worker's report to the
-    advisor of that area ("debrief"), and the advisor records what changed
-    and what was learned;
-  - when a patrol gate of its area reports a change, the advisor gets the
-    difference too.
-- **Its answers are data.** The superagent weighs an advisor's answer like
-  any other input. If an advisor is misled by a hostile issue, the damage is
-  a wrong answer, not an action.
-- **How many.** Start with one advisor per project; split it by repository
-  when its memory grows past what one run can use.
+- **Same harness, another role.** A lead is the superagent's program started
+  with `--role lead --lead <name>`, its own memory directory and its own task
+  ledger. It wakes when mentioned, like the superagent, and runs by the same
+  thread rules. Its tools: `matrix_read`, `matrix_send`, `repo_read`, `gh`
+  (read; comments and labels on its own repositories), `task_*` on its own
+  ledger, `memory_*` on its own memory, `subagent_start` (reviews of its
+  repositories), `worker_request`, `scratch_*`, `config_read`. No shell, and
+  it cannot start agents.
+- **Work goes to workers.** A lead calls `worker_request` with the kind of
+  worker, the repository, the step it serves and a brief. The request reaches
+  the superagent as an event; the superagent decides and starts the worker
+  (see [Starting workers](#starting-workers)). The lead then briefs the
+  worker in its work room and follows it. The worker reports to the lead.
+- **Upstream is given.** A lead changes only its own repositories. When it
+  needs a change upstream (a repository of another lead, or outside the
+  project), it does not patch it: it asks the upstream lead in `#sir`, or
+  opens an issue upstream, and records a `waiting` step whose condition names
+  that issue or PR. Its workers get working directories only under its own
+  repositories, which the dispatcher enforces.
+- **Its own memory.** `<project>-lead-<name>/`, a local git repository with
+  the superagent memory's layout. A lead reads untrusted text (outside issues
+  and PRs) all the time; keeping its notes apart keeps that out of the
+  superagent's memory. Workers' reports go into it directly, since the lead
+  is the one they report to.
+- **In `#sir`.** The owner, the superagent and all leads share `#sir`. A lead
+  reacts only when it is mentioned (by the owner, the superagent or another
+  lead), so a busy room does not wake every lead.
+- **Who may wake it.** The owner, the superagent, other leads and its own
+  workers. Koushi's wake filter enforces the list.
+- **How many.** The Koushi trial has one lead, so two levels. Several leads
+  are tried when sparse-ir or tensor4all moves.
 
 ```toml
-# advisors/koushi.toml
-name   = "adv-koushi"
-area   = "Koushi: the Matrix client, its agent IPC and its plugins"
-repos  = ["shinaoka/koushi-matrix"]
-model  = "claude-sonnet"
-askers = ["@superagent:example.org"]   # Matrix ids besides the owner that may ask (the superagent, its workers)
+# leads/koushi.toml
+name     = "lead-koushi"
+repos    = ["shinaoka/koushi-matrix"]
+upstream = []                      # repositories it depends on but must not change
+model    = "claude-sonnet"
 ```
 
-Debriefs and patrol diffs are ordinary messages to the advisor on its one intake: a message whose first line
-is `advisor-input: debrief [label]` or `advisor-input: patrol-diff [gate]` is recorded, anything else is a
-question. The advisor program started with `--role advisor --advisor <name>`; its memory is a directory of its
-own, and it refuses to start on a directory that is the superagent's or that holds a task ledger.
+The advisor role built first (`--role advisor`, seven read-only tools, its
+own memory, the `advisor-input:` intake for debriefs and patrol differences)
+is the start of this role; a lead adds the task tools, `worker_request` and
+GitHub writes on its own repositories.
 
-Advisors are not subagents. A subagent is a one-off child run for one
-judgment (a review) and keeps nothing. An advisor keeps what it learns for
-months. A reviewer subagent may ask an advisor, like a worker does.
+Leads are not subagents. A subagent is a one-off child run for one judgment
+(a review) and keeps nothing. A lead keeps its repositories' history for
+months and owns their work.
 
 ## Tasks: the ledger the program keeps
 
 The biggest problem of the current setup: work the owner asked for gets
-dropped. A series A, B, C, D is requested; A ends with a PR, the PR is never
-merged, and B, C and D are forgotten. The owner ends up remembering what was
-asked, which is exactly the attention the system should save.
+dropped. A series A, B, C, D is requested; A ends with a PR, the PR waits for
+a fix after review, nobody picks it up, and B, C and D are forgotten. The
+owner ends up remembering what was asked, which is exactly the attention the
+system should save.
 
-Three causes, all the same mistake:
+The current orchestrator already has tasks and chains (dependency graphs of
+issue nodes), and around them about 3,000 lines of audit scripts. Their
+comments record what went wrong:
 
-1. **The model decides when a step is done.** "Opened the PR" passes for "A is
-   done".
-2. **The model must remember what comes next.** B, C and D exist only in its
-   context or a handoff note, and vanish when the context does.
-3. **Nobody notices a stall.** Nothing happens until someone asks.
+1. A node was marked done because one of three PRs for its issue merged.
+2. Several nodes share one issue; resolving them through the issue made all
+   of them look done, including two with no PR.
+3. A merged intermediate PR (data, a pin) closed the task whose real PR was
+   still open.
+4. A compile error in one PR held two PRs stacked on it for three days;
+   every PR was looked at on its own.
+5. Draft PRs and PRs without a closing reference stayed "suspect" for ever.
+6. Nodes stayed `working` after their worker was gone.
+7. Work marked done because the worker said so; items left the queue
+   silently.
 
-So v2 takes the books away from the model. **The program keeps a structured
-task ledger; the model plans, executes and explains.** The ledger is complete
-from the start; how it is shown is the model's job (it reads the data and
-formats it for Matrix: a list, a table, a text Gantt chart, whatever the owner
-asks for).
+Behind all of them is one choice: **state is stored, then audited against
+GitHub afterwards**, and stored state always goes stale. v2 keeps the good
+parts (one row per task, a handle that carries its state, dependencies
+declared by hand because a dependency is a decision, nothing allowed to
+disappear) and changes that choice.
+
+### Principles
+
+1. **The program keeps the books; the model plans and explains.** How the
+   ledger is shown (a list, a table, a text Gantt chart) is the model's job.
+2. **Store decisions, derive observations.** Stored: what was planned, who
+   owns it, the dependencies, waits with their `until`, why something was
+   parked or dropped. Derived on every check from the handles: whether a step
+   is ready, in review or done, and who must act next. No audit script is
+   needed to repair what was never stored.
+3. **One ledger format, one ledger per responsible agent.** The superagent
+   and each lead keep their own, in their own memory. A chain is not a second
+   file: it is a plan, a named graph of steps in the same ledger.
+4. **A fixed core, open kinds.** Every step has the same few fields the
+   program checks. What a step *is* (a PR, an issue, a release, a job, a
+   decision, ...) is a `kind`, defined in a file, so new kinds need no change
+   to the format.
 
 ### Every instruction becomes a task
 
-When the owner asks for something, the superagent records it in the ledger
-before anything else: as a plan with steps, as a single task, or as an
-explicit "declined, because ...". An instruction that is in neither state is a
-bug that the stall check reports. The owner never has to remember what was
-asked.
-
-For a series of steps, the superagent writes the plan and shows it to the
-owner in the thread; work starts when the owner agrees.
+When the owner asks for something, the superagent records it before anything
+else: as a plan with steps, a single task, or an explicit "declined,
+because ...". A plan's steps that belong to a lead are delegated as steps
+owned by that lead; the lead plans them further in its own ledger. An
+instruction that is in none of these states is reported by the stall check.
 
 ### The data
 
-Two kinds of records, both in the memory directory:
+```jsonc
+{ "id": "lu-step1", "plan": "lu-threads", "title": "LU past 8 threads, step 1",
+  "owner": "lead:colmat",
+  "kind": "pr",
+  "handle": { "repo": "org/colmat", "pr": 812 },
+  "after": ["lu-design"],
+  "done_when": { "issue_closed": "org/colmat#790" },
+  "artifacts": [ { "pr": "org/colmat#805", "role": "pin" } ],
+  "waiting": null,
+  "lane": "gpu-box",
+  "parent": "sa:release-0.9/step-3",
+  "notes": "free text, read by the model only" }
+```
 
-- **Plans** group steps toward one goal ("Koushi 0.9 release").
-- **Steps** are the units that get done. A single request is a plan with one
-  step.
+| Field | Stored or derived | Meaning |
+| --- | --- | --- |
+| `id`, `plan`, `title`, `notes` | stored | what it is; `notes` and any extra fields are free, read only by the model |
+| `owner` | stored | `superagent`, `lead:<name>`, a worker job, or `owner` |
+| `kind`, `handle` | stored | what carries the step's state: a PR, an issue, a job, a release, a gate, a decision |
+| `after` | stored | step ids it depends on; declared, never guessed |
+| `done_when` | stored | the exact target that completes this step (below) |
+| `artifacts` | stored | intermediate PRs and other output; never complete a step |
+| `waiting` | stored | `{on, until}`; required for a wait |
+| `parked`, `dropped` | stored | with a reason; `parked` also needs a review date |
+| `parent` | stored | the superagent's step this one serves, for a lead's step |
+| `lane` | stored, optional | the resource it ties up (a machine, a GPU); two steps on one lane do not run at once |
+| state, ball | derived | see below |
 
-A step has:
+**Kinds** are files (`kinds/<kind>.toml` in the framework; a project may add
+its own): how to observe the handle, the default `done_when`, and the stall
+rules. The first kinds are `pr`, `issue`, `release`, `job`, `gate` and
+`decision`.
 
-| Field | Meaning |
-| --- | --- |
-| `id`, `plan`, `title`, `detail` | what it is |
-| `after` | step ids it depends on |
-| `done_when` | the completion condition, typed (below) |
-| `state` | exactly one of `todo`, `active`, `waiting`, `needs_owner`, `done`, `dropped` |
-| `owner_of_step` | `superagent`, a worker job, or the owner |
-| `waiting_on`, `until` | for `waiting`: what, and the time to check again; required |
-| `links` | PRs, issues, the Matrix thread, the worker job |
-| `instruction` | the owner's Matrix event that asked for it |
-| `planned_start`, `planned_end` | optional, for Gantt-style views |
-
-Completion conditions are typed so that the program can check them:
+**Completion targets are exact.** A step names what completes *it*, not what
+it is about. Several steps may share an issue; each says `pr_merged` of its
+own PR, or `issue_closed` when it really is the whole issue. An intermediate
+PR goes into `artifacts` and cannot complete anything.
 
 | `done_when` | Checked by the program as |
 | --- | --- |
-| `pr_merged {repo, pr}` | the PR is merged (opening it is not enough) |
+| `pr_merged {repo, pr}` | the PR is merged (opening it is not enough; a draft never is) |
 | `issue_closed {repo, issue}` | the issue is closed as completed |
-| `tag_exists {repo, tag}`, `release_published {...}`, `package_published {registry, name, version}` | it exists |
+| `tag_exists`, `release_published`, `package_published` | it exists |
 | `ci_green {repo, ref, workflow}` | the latest run passed |
-| `review_passed {repo, pr}` | a subagent or worker (not the superagent) recorded `approve` for the PR's head commit |
+| `review_passed {repo, pr}` | a subagent or worker (not the superagent or a lead) recorded `approve` for the PR's head commit |
 | `gate {script}` | a project gate script exits 0 |
 | `owner_confirms` | the owner said so in Matrix; the event id is recorded |
+| `children_done` | every step whose `parent` is this one is done (an umbrella) |
 
-The PR number for `pr_merged` is filled in when the step's PR is opened. A step
-whose condition cannot be checked by a program must say `owner_confirms`.
+### States
 
-### Events, not edits
+| State | How it is reached |
+| --- | --- |
+| `todo` | created; dependencies not done |
+| `ready` | derived: every step in `after` is done |
+| `active` | someone works on it |
+| `review` | derived: its PR is open and waits for review or a fix |
+| `waiting` | on something named, `until` a time |
+| `needs_owner` | waits for the owner, with one question |
+| `parked` | set aside on purpose, with a reason and a review date |
+| `done` | derived: the condition was checked; the evidence is recorded |
+| `dropped` | given up, with a reason |
 
-The ledger is an append-only event log, `tasks/events.jsonl`: plan created,
-step added, state changed, link added, condition met. Each event has a time,
-an actor (`program`, `superagent`, `owner`, a worker) and evidence (a merge
-commit, a Matrix event id, a gate's output). The current state is derived from
-the log and cached in SQLite (`tasks/state.sqlite`, rebuilt from the log at
-any time).
+### Who holds the ball
 
-The log keeps what a Gantt chart or a review needs: when each step started,
-how long it waited and on what, who moved it, and why.
+The failure that matters most is a PR that waits for a fix after review and
+nobody picks it up. So for every open step the program derives **who must act
+next** from what it observes, instead of trusting anyone to remember:
+
+| Observed | The ball is with |
+| --- | --- |
+| CI red, changes requested, unresolved review comments, draft | the author: the step's worker |
+| waiting for review | the reviewer: a subagent, a worker or the owner |
+| approved and green | whoever merges: the lead, or the owner |
+| stacked on another PR | that PR's ball holder first |
+| a dependency in another lead's repositories | that lead |
+| a `needs_owner` question | the owner |
+
+If the ball holder is a worker that no longer runs, the ball goes to the
+step's owner (the lead). The lead must then act: restart a worker with the
+PR and its review comments, ask the owner, or set a wait with a deadline.
+Leaving it is not an option; the next check reports it again.
+
+A worker's job step is done only when its PR is merged, not when the PR is
+opened. Stopping the worker is fine; the step stays open, and the ball comes
+back to the lead.
+
+### File format and where it lives
+
+The ledger is an append-only event log in JSON Lines, one event per line:
+
+```jsonc
+// tasks/events.jsonl
+{"t":"2026-12-01T09:02:11+09:00","actor":"superagent","ev":"plan_created","plan":"rel-0.9","title":"Koushi 0.9 release","instruction":"$evt_abc"}
+{"t":"…","actor":"superagent","ev":"step_added","step":{"id":"ci-mac","plan":"rel-0.9","owner":"lead:koushi","kind":"pr","after":[],"done_when":{"pr_merged":null}}}
+{"t":"…","actor":"lead:koushi","ev":"handle_set","step":"ci-mac","handle":{"repo":"org/koushi","pr":2201}}
+{"t":"…","actor":"lead:koushi","ev":"waiting","step":"ci-mac","on":"review","until":"2026-12-01T18:00+09:00"}
+{"t":"…","actor":"program","ev":"done","step":"ci-mac","evidence":{"merge_commit":"1a2b3c4"}}
+```
+
+- Each event has a time, an actor (`program`, `superagent`, a lead, `owner`,
+  a worker) and, where it applies, evidence (a merge commit, a Matrix event
+  id, a gate's output). Nothing is edited or deleted.
+- The current state is derived from the log and the handles, and cached in
+  `tasks/state.sqlite`, which is not in git and is rebuilt at any time.
+- **Where:** in the memory directory of the agent responsible: the
+  superagent's memory holds its ledger, each lead's memory holds the lead's.
+  Each agent writes only its own; the superagent reads every lead's ledger
+  (read-only) to answer across leads, and a lead reads the superagent steps
+  that are parents of its own. One writer per file, appends only, so two
+  agents never conflict.
+- **No agent touches the files.** The model only calls task tools. The
+  program (the superagent's or the lead's process) checks each call, appends
+  the event and updates the cache; `task_query` returns derived state, never
+  the file. A process writes only its own ledger; it opens other ledgers
+  read-only, and drops a truncated last line, so reading while another
+  process appends is safe. This is enforced in the program, not by file
+  permissions: every process runs as the owner on the same machine.
+- **The program does git.** After every run it commits its own memory
+  directory, so `git log` is the audit trail of who decided what, and the
+  owner can revert it. Each repository has one writing process, so commits
+  never conflict. There is no remote and no push; a separate scheduled job
+  makes the encrypted backup.
+- Growth is a few MB a year. If it ever matters, the log is split by month
+  (`tasks/events/<yyyy-mm>.jsonl`).
+- Kind definitions are not ledger data: they live in the framework and the
+  project configuration.
 
 ### What the program enforces
 
-The superagent changes the ledger only through task tools, and the program
-refuses what would break it:
+Agents change the ledger only through task tools, and the program refuses
+what would break it:
 
-- **`done` needs evidence.** For a checkable condition, only the program sets
-  `done`, after checking it. `owner_confirms` needs the owner's Matrix event.
-- **`waiting` needs `until`.** No step waits without a time at which it is
-  checked again.
-- **Dependents start by themselves.** When a step becomes `done`, the program
-  starts a run for each step whose `after` is now satisfied ("start step B of
-  plan X"). The model does not need to remember B.
-- **Dropping needs a reason**, and a dropped step that others depend on puts
-  the plan in `needs_owner`.
+- **`done` is never set by an agent.** The program sets it after checking the
+  condition. `owner_confirms` needs the owner's Matrix event.
+- **A wait needs `until`; parking needs a review date; dropping needs a
+  reason.** A dropped step that others depend on goes to `needs_owner`.
+- **Dependents start by themselves.** When a step is done, the program wakes
+  the owner of each step that became `ready`.
+- **A step that names an issue needs a PR that closes it.** A PR attached to
+  an `issue_closed` step without a closing reference (`Closes org/repo#n`) is
+  reported at once.
+- **A lead's step and its parent stay linked.** When a lead's step is done,
+  the superagent's parent step is checked again; the superagent does not take
+  the lead's word for it.
 
-### The stall check
+### When the program looks
 
-A gate in the framework, run every ten minutes like the patrols:
-
-- checks every `active` and `waiting` step against the world: is the worker
-  alive, did the PR or CI move, is a condition now met, has `until` passed;
-- marks steps `done` when their condition is met, and starts dependents;
-- reports a step as **stalled** when nothing has moved past its threshold (for
-  example a merged-ready PR not merged for six hours, a red CI not touched for
-  one hour, a dead worker at once);
-- reports owner instructions that have no task.
-
-When it reports something, a run in the stall lane wakes the superagent with
-the list. For each stalled step the superagent must do one of: act (nudge or
-restart the worker, merge, fix), set `waiting` with a reason and an `until`,
-or move it to `needs_owner` with one question to the owner. Leaving it as it
-was is not an option; the next check reports it again.
+- **On events.** The GitHub patrol turns a review, a CI result or a merge
+  into an event for the step's owner at once, without waiting for the next
+  check.
+- **Every ten minutes**, the stall check: every open step against the world
+  and its kind's stall rules (for example a PR ready to merge for six hours, a
+  red CI untouched for one hour, a worker gone at once), and every owner
+  instruction without a task. Each report wakes the step's owner, which must
+  act, set a wait with a deadline, park it, or ask the owner.
 
 ### What the owner sees
 
-Everything is a question to the superagent in `#sir`, answered from the
-ledger:
+Everything is a question in `#sir`, answered from the ledgers:
 
-- "What is open?" — plans and steps by state.
-- "What is stuck?" — stalled steps and why.
-- "What do you need from me?" — every `needs_owner` step, each with its
-  question.
-- "Show the 0.4 plan as a Gantt chart." — formatted from `planned_*` and the
-  event history.
+- "What is open?", "What is stuck?", "Who has the ball on the 0.9 release?"
+- "What do you need from me?" — every `needs_owner` step, with its question.
+- "Show the 0.9 plan as a Gantt chart." — formatted from the event history.
 
-Each morning the superagent posts, unasked, only what changed overnight, what
-is stalled, and what needs the owner.
+Each morning the superagent posts, unasked, what changed overnight, what is
+stalled, and what needs the owner, across all leads.
 
 ## Schedules
 
@@ -679,57 +782,59 @@ Generic gates (GitHub patrol, working-tree drift) belong to the framework and
 take their parameters from the configuration. Project-specific gates live in
 the configuration's `gates/`.
 
-## The dispatcher
+## Starting workers
 
-Only the superagent may start agents, and the rule is enforced by a
-program, not by instructions. The **dispatcher** is a small separate process
-on the superagent machine:
+Starting workers is the superagent's job. A separate agent for it would have
+little to do, so there is none: the judgment is the superagent's, and the
+checks are a program's.
 
-- It is the only holder of the SSH keys to `agentd` on each machine. The
-  superagent, advisors and workers have none, so there is no way around it.
-- The superagent calls it over a local socket (`worker_spawn`, ...). Every
-  request is checked against `dispatch.toml`; refused requests are answered
-  with the reason.
-- When it starts an agent it also gives it a Koushi slot account, invites
-  that account to the job's room and sets who may wake it. One program does
-  all the bookkeeping, so nothing is left half set up.
-- Every request, granted or refused, is appended to `dispatch.jsonl`.
-- It is a separate process so that a misled superagent cannot change the
+- **Leads ask, the superagent decides.** A lead's `worker_request` (kind,
+  repository, the step it serves, a brief) arrives as an event in the
+  superagent's lane for that lead. The superagent decides whether, when and
+  where: which requests go first, which machine and `lane` are free, whether
+  to wait. It answers the lead with the worker's name or a reason.
+- **The dispatcher checks and carries it out.** A small separate process,
+  the only holder of the SSH keys to `agentd`, called by the superagent over
+  a local socket. It checks every request against `dispatch.toml` (kinds,
+  limits per kind and per lead, working directories under the lead's own
+  repositories), gives the worker a Koushi slot account, invites it to the
+  lead's work room, sets who may wake it (the lead and the superagent), and
+  appends every request, granted or refused, to `dispatch.jsonl`. It makes no
+  judgment, and it is separate so that a misled superagent cannot change the
   rules it is checked against.
 
 ```toml
 # dispatch.toml
 [caller.superagent]
-may_start      = ["claude", "codex", "advisor"]
+may_start      = ["claude", "codex"]
 max_concurrent = { claude = 2, codex = 1 }
-cwd_under      = "~/work/koushi/"
-needs_owner    = ["advisor"]       # a new advisor needs the owner's yes
+
+[lead.koushi]
+cwd_under      = "~/work/koushi/"      # workers for this lead work only here
+max_concurrent = 2
 ```
 
-No judgment is made here: whether to start an agent at all, and for what, is
-the superagent's decision. The dispatcher only checks and carries it out.
+**Implementation decisions** (what the first implementation had to choose).
 
-**Implementation decisions** (the contract above is unchanged; these are what the first implementation had to choose).
-
-- `dispatch.toml` also holds what the example above leaves out: `[koushi] owner_dir`, `[machine.*]` (local, or `ssh` and
-  `key`), `[kind.*]` (machine, Koushi template, slot accounts, senders, rooms) and an optional `cwd_root`. A kind is
-  known only if a `[kind.*]` defines it; `max_concurrent` may not exceed a kind's slots; `cwd_under` is required and
-  absolute. A broken file stops the dispatcher.
-- A caller is identified by a per-caller secret file (`callers/<caller>.secret`). The superagent has no more than its own.
+- `dispatch.toml` also holds `[koushi] owner_dir`, `[machine.*]` (local, or `ssh` and `key`), `[kind.*]` (machine,
+  Koushi template, slot accounts, senders, rooms) and an optional `cwd_root`. A kind is known only if a `[kind.*]`
+  defines it; `max_concurrent` may not exceed a kind's slots; `cwd_under` is required and absolute. A broken file
+  stops the dispatcher.
+- A caller is identified by a per-caller secret file (`callers/<caller>.secret`).
 - `needs_owner` is an approval token the owner creates (`--dispatcher --approve kind:name`), for one kind and name, one
-  use, 24 hours. It is a bearer token, like the other secrets.
-- A worker's slot is chosen by the dispatcher from the kind's pool (a `slot_held` or `slot_in_use` slot is skipped).
-  The rooms are the kind's standing rooms: Koushi requires the owner to have joined the slot to them (owner-surface D15).
-- The agent is stopped before its profile is revoked, and its record is written before it is started, so an agent that
-  runs always has a profile and a crash leaves a record the dispatcher can reconcile. A worker `agentd` no longer runs
-  keeps its record (to be read) and loses its profile and its place in a limit.
-- It relies on `agentd list --json`.
+  use, 24 hours.
+- A worker's slot is chosen by the dispatcher from the kind's pool. The rooms are the kind's standing rooms: Koushi
+  requires the owner to have joined the slot to them (owner-surface D15).
+- The agent is stopped before its profile is revoked, and its record is written before it is started, so a crash
+  leaves a record the dispatcher can reconcile. It relies on `agentd list --json`.
+- Per-lead limits (`[lead.*]`) are new with leads and not implemented yet.
 
 ### Where permissions are enforced
 
 | What | Where | Strength |
 | --- | --- | --- |
-| who can start agents | the dispatcher (only it holds `agentd` keys) | hard |
+| who can start workers | the dispatcher (only it holds `agentd` keys; only the superagent may call it) | hard |
+| where a lead's workers may work | the dispatcher (`cwd_under` per lead) | hard |
 | who can wake an agent | Koushi's wake filter, per profile: senders not on the list never reach the model | hard |
 | who is in which room | room invitations and power levels, set by the dispatcher | hard (Matrix itself) |
 | whom an agent should talk to | its instructions | soft; etiquette only |
@@ -775,10 +880,10 @@ A daemon that keeps CLI agents running in pseudo-terminals, and nothing else.
   parallel use may go beyond ordinary individual use, so keep the number of
   concurrent Claude Code workers small.
 - **Matrix.** Each machine has a few worker slot accounts (for example
-  `<host>-w1`, `<host>-w2`); a worker uses one slot for its life. The
-  superagent opens a thread per job in the work room, mentions the slot, and
-  the worker answers there through Koushi's plugin for its harness.
-- **Loop guard.** The superagent and workers allow each other to wake them, so
+  `<host>-w1`, `<host>-w2`); a worker uses one slot for its life. The lead
+  opens a thread per job in its work room, mentions the slot, and the worker
+  answers there through Koushi's plugin for its harness.
+- **Loop guard.** Leads and workers allow each other to wake them, so
   replies must state mentions explicitly (koushi-matrix#2154), and Koushi
   needs a wake budget (koushi-matrix#2155).
 
@@ -786,10 +891,10 @@ A daemon that keeps CLI agents running in pseudo-terminals, and nothing else.
 
 | Room | What happens |
 | --- | --- |
-| `#sir` | the owner and the superagent; one thread per topic; scheduled reports |
-| `#sir-work` | one thread per job, the superagent and the job's worker; advisors are members and answer when mentioned |
+| `#sir` | the owner, the superagent and every lead; one thread per topic; scheduled reports; leads react only when mentioned |
+| `#sir-<lead>` | one per lead: one thread per job, the lead and the job's worker; the superagent is a member |
 
-The owner can read `#sir-work` to follow a job.
+The owner can read the work rooms to follow a job.
 
 ## Security
 
@@ -800,9 +905,10 @@ The trust model is the current one, on purpose.
 - **Agents act with the owner's rights** on the owner's machines, as today.
   There are no containers. The remaining risk is unchanged: text from GitHub
   (issues, PRs) can try to steer an agent.
-- **Smaller than today in three places.** The superagent has no shell; only
-  the dispatcher holds keys to `agentd`, and only for `agentd`; advisors can
-  only read and answer.
+- **Smaller than today in three places.** The superagent and the leads have no
+  shell; only the dispatcher holds keys to `agentd`, only for `agentd`, and
+  only the superagent may call it; a lead's workers work only in its own
+  repositories.
 - **Memory is reviewable.** It is plain text in git; the owner can read and
   revert it. Rules are never written by agents.
 
@@ -818,14 +924,14 @@ current orchestrator until their own move.
 
 1. **Superagent only.** On the MacBook Pro that runs the current orchestrator:
    the harness, the Koushi configuration and memory, Koushi's current
-   patrols, one advisor for Koushi, and talking to the owner in
+   patrols, one lead for Koushi, and talking to the owner in
    `#sir`, with the task ledger, the stall check and subagents (a reviewer
    for outside PRs) complete from the start.
    No workers yet. For a week it runs beside the current jobs and only
    reports; when the two agree, the current Koushi jobs are paused.
 2. **Workers on the same Mac.** The dispatcher, `agentd` (tmux wrapper), one
-   Claude Code worker kind, Koushi slot accounts, jobs as threads in
-   `#sir-work`, debriefs to the advisor. No SSH yet.
+   Claude Code worker kind, Koushi slot accounts, the lead's
+   `worker_request`, jobs as threads in the lead's work room. No SSH yet.
 3. **Workers on other machines.** `agentd` over SSH with the restricted key.
    Which machines is decided here.
 
@@ -843,7 +949,7 @@ Koushi needs, by phase:
 
 The v1 requests #2156 (socket in a container) and #2160 (room state over IPC)
 are not needed by v2. #2157 (allowed rooms per profile) is needed again for
-advisors and workers.
+leads and workers.
 
 ## Open decisions
 
@@ -862,8 +968,12 @@ advisors and workers.
 7. **Names** of the framework, the harness and the daemon.
 8. **Koushi issues no longer needed:** close #2156 and #2160, or keep them
    for later.
-9. **Advisor model and cost:** which model advisors use, and whether a
-   debrief after every job is worth its cost or only after jobs that merged.
+9. **Leads' model and cost:** which model leads use, and how many leads a
+   project can afford.
+10. **Leads on GitHub:** comments and labels on their repositories
+    (proposed), or also merges there.
+11. **Leads talking to leads:** a request upstream as a mention in `#sir`
+    (proposed), or always as an issue on the upstream repository.
 
 ## References
 
