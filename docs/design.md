@@ -3,7 +3,8 @@
 Status: design (2026-12-01). Phase 1 of the superagent is built (PR #1), and
 the advisor role, the dispatcher and `agentd` are implemented; the trial runs
 on the Koushi project, where its current superagent is implementing the
-rest. Leads (2026-12-01) replace advisors and extend that role. It replaces
+rest. Leads (designed 2026-12-01) replace advisors and extend that role;
+they are not implemented yet. It replaces
 the v1 design in [archive/v1/](archive/v1/design.md). Working names
 (`agentd`, `superagent`, the dispatcher) are placeholders.
 
@@ -37,10 +38,11 @@ replaces only the parts that keep breaking:
 | Agents responsible for repositories | **Leads**, one per group of repositories, each with its own long-term memory and task ledger. A lead takes upstream as given and has workers do the work. |
 | Agents that work | **Workers**: ordinary CLI agents (Claude Code, Codex, pi, ...) started on a machine by a small daemon. |
 | Isolation | None beyond today's: no containers. The trust model is the current one (see [Security](#security)). |
-| Talking | Matrix through Koushi, for the owner, the superagent and the workers. |
+| Talking | Matrix through Koushi, for the owner, the superagent, the leads and the workers. |
 | Starting workers | Leads ask; the **superagent** decides and starts them through the **dispatcher**, a program (not an agent) that checks the rules and holds the only keys to `agentd`. |
 | Data | Three places: the framework (public), the project configuration (private git), the memory (local git). |
-| Judgment | The superagent does not review. Reviews and other judgment go to a **subagent** (a child run in the harness) or a worker, as the project's rules say. |
+| Judgment | Neither the superagent nor a lead reviews. Reviews go to a **subagent** (a child run in the harness) or a worker, as the project's rules say. |
+| Merging | A lead merges in its own repositories once the program has checked the PR (CI green, approved for its head commit), or leaves the merge to a worker. The superagent does not merge. |
 | Tasks | A ledger per responsible agent, kept by the program: decisions are stored, state is derived from GitHub, and the program always knows who has the ball. |
 | First project | Koushi. sparse-ir, tensor4all and the others move only after Koushi runs well. |
 
@@ -60,7 +62,7 @@ flowchart LR
     sa --- k1
     ld --- k1
     ld -- "worker requests" --> sa
-    svc -- keeps alive --> sa & disp
+    svc -- keeps alive --> sa & ld & disp
     sa -- "spawn requests (local socket)" --> disp
     sa --- mem
     ld --- mem
@@ -199,15 +201,15 @@ work, because it has no tool to do it with.
 
 ### Where files go
 
-The superagent writes files, but never runs them. A one-off script, even a
-short one, is a worker's job.
+The superagent and the leads write files, but never run them. A one-off
+script, even a short one, is a worker's job.
 
 | What | Who | Where |
 | --- | --- | --- |
 | a script to write and run once (collect data, check something) | a worker | the worker's working directory |
-| drafts: an issue text, a report, a plan | the superagent | `scratch/<run-id>/` |
-| what must be kept | the superagent | memory: `log/`, `MEMORY.md`, ... |
-| a new gate, rule or schedule | the superagent proposes, the owner adopts | memory `proposals/`, then the configuration |
+| drafts: an issue text, a report, a plan | the superagent or a lead | `scratch/<run-id>/` |
+| what must be kept | the superagent or a lead | its own memory: `log/`, `MEMORY.md`, ... |
+| a new gate, rule or schedule | the superagent or a lead proposes, the owner adopts | memory `proposals/`, then the configuration |
 
 - **Scratch** is `~/.local/state/agent-swarm/<project>/scratch/<run-id>/`,
   outside the memory, because the memory is never edited or deleted and
@@ -217,20 +219,21 @@ short one, is a worker's job.
 - **A worker's working directory** comes from its kind in `workers.toml` (for
   example `~/work/koushi/<job>/`), or from `--cwd` when it is started.
 - **A useful script becomes a gate by proposal.** A worker that wrote a
-  script worth repeating says so in its report. The superagent writes a
+  script worth repeating says so in its report. Its lead writes a
   proposal into `proposals/`, and the owner copies it into `gates/` and
   `schedules/` in the configuration. The configuration never contains what an
   agent wrote directly.
 - Starting a worker for a small script costs a few seconds. If that proves
   too slow, a long-lived utility worker on the superagent's machine can be
-  reused; the superagent itself does not get a way to run code.
+  reused; the superagent and the leads do not get a way to run code.
 
 ### What is resident, and what wakes
 
 Two things are easy to confuse:
 
-- **Resident:** the `superagent` program. One small process on the
-  superagent machine, always running. It is not a model. It waits for events,
+- **Resident:** the `superagent` program, one process for the superagent
+  and one per lead (the same program in another role), on the superagent
+  machine, always running. It is not a model. It waits for events,
   keeps the table of active runs, runs the scheduled gates, and starts runs.
   While it waits it costs nothing.
 - **Not resident:** the conversation with the model. "Waking the superagent"
@@ -248,36 +251,38 @@ One request, end to end:
 ```mermaid
 sequenceDiagram
   actor O as owner
-  participant K as Koushi (superagent machine)
-  participant S as superagent program
-  participant L as LLM API
+  participant S as superagent
+  participant Ld as lead-koushi
   participant D as dispatcher
-  participant A as agentd (worker machine)
-  participant W as worker (Claude Code, account w1)
-  O->>K: "#sir: koushi CI on macOS is red, find out why"
-  K->>S: wake row over the agent IPC
-  S->>S: start a run for this thread; read memory and thread
-  S->>L: context + tools
-  L-->>S: call worker_spawn
-  S->>D: spawn claude for job-17
-  D->>D: check dispatch.toml; pick slot w1
-  D->>A: ssh host agentd spawn claude --name job-17
-  A->>W: start Claude Code in a terminal; it joins Matrix as w1
-  L-->>S: call matrix_send (brief in #sir-work, mention w1; ack to owner)
-  S->>K: send both messages
-  K-->>O: "Started a worker on it"
-  K->>W: brief, through the Channels plugin
-  W->>W: investigates, opens a PR
-  W->>K: report in the job thread, mentioning the superagent
-  K->>S: wake row
-  S->>L: run for the job thread: report + context
-  S->>K: summary to the owner's thread
-  K-->>O: cause and fix PR
+  participant W as worker (Claude Code, w1)
+  participant R as reviewer subagent
+  O->>S: "#sir: koushi CI on macOS is red, find out why"
+  S->>S: run for the thread: record the instruction, plan one step owned by lead-koushi
+  S->>Ld: "#sir: @lead-koushi macOS CI" (step ci-mac)
+  S-->>O: "Received; lead-koushi has it"
+  Ld->>Ld: read the CI logs; plan; ledger step pr_merged
+  Ld->>S: worker_request(claude, koushi, step ci-mac, brief)
+  S->>D: spawn claude for lead-koushi
+  D->>D: check dispatch.toml; pick slot w1; invite to #sir-koushi
+  D->>W: agentd spawn (over SSH)
+  S-->>Ld: "job-17 started as w1"
+  Ld->>W: brief in #sir-koushi, thread job-17
+  W->>W: investigates, opens PR #2201
+  W->>Ld: report in the job thread
+  Ld->>R: subagent_start(reviewer, PR #2201)
+  R-->>Ld: approve (head 9f3c)
+  Ld->>Ld: pr_merge: the program checks CI and the approval, then merges
+  Ld->>S: step ci-mac done (the program saw the merge)
+  S-->>O: cause and the merged fix
 ```
 
-A scheduled job takes the same path from step 3 on: the `superagent`
-program's own scheduler runs the gate every ten minutes, and only when its
-output changed does it start a run in the job's lane.
+Messages go through Koushi and Matrix; the arrows leave that out. The
+superagent never reads the diff; the lead reads it to follow the work but
+its own opinion does not pass the review.
+
+A scheduled job starts the same way: the program's own scheduler runs the
+gate every ten minutes, and only when its output changed does it start a run
+in the job's lane, of the superagent or of the lead the job belongs to.
 
 ### Runs, not a long-lived session
 
@@ -291,7 +296,8 @@ What wakes a run, and which **lane** it runs in:
 | Event | Lane | Concurrency |
 | --- | --- | --- |
 | a message in the owner's room | the message's thread | one run per thread; threads run in parallel |
-| a worker's message | the job's thread | same |
+| a worker's message (to its lead) | the job's thread | same |
+| a lead's worker request (to the superagent) | that lead's request lane | one run per lead; requests from different leads in parallel |
 | a scheduled job fired | that job | one run per job; if the last run is still going, this one is skipped |
 | a step became ready, or the stall check reported | the plan's thread | one run per thread, as above |
 
@@ -359,8 +365,10 @@ Writing into a done thread opens it again.
 
 ### What each run reads
 
-1. The framework's system prompt and the rules, pinned by tree hash.
-2. `MEMORY.md`, `handoff.md`, the open instructions.
+1. The framework's system prompt for its role and the rules, pinned by tree
+   hash.
+2. Its own `MEMORY.md`, `handoff.md`, and open instructions (the
+   superagent's from the owner; a lead's from the owner and the superagent).
 3. For a thread: its summary if one exists, then its messages. For a scheduled
    job: the job's prompt and the gate's output.
 
@@ -429,24 +437,26 @@ the result types, and role files like the one above. **Who reviews what is not
 configuration.** It is written in plain words in the project's rules, like any
 other rule, for example:
 
-> R12. Every PR is reviewed before merge, never by the superagent. A
-> reviewer subagent is enough for most PRs. A PR that needs building,
-> benchmarking or running notebooks goes to a Claude Code worker.
+> R12. Every PR is reviewed before merge, never by the superagent or a
+> lead. A reviewer subagent is enough for most PRs. A PR that needs
+> building, benchmarking or running notebooks goes to a Claude Code worker.
 
-The superagent follows that rule when it plans; nothing in the program
-encodes it. The same
+The superagent and the leads follow that rule when they plan; nothing in the
+program encodes which reviewer to choose. What the program does enforce is
+that some reviewer approved before a merge (see [Merging](#merging)). The same
 mechanism serves other judgment that should not sit in the superagent's
 context, such as triaging a long issue or reading a failed CI log.
 
-### Keeping the superagent out of reviews
+### Keeping planners out of reviews
 
 A rule in the prompt is not enough; the tools make it impossible:
 
 - the superagent's `gh` tool reads metadata only (state, checks, reviews,
   labels, titles, comment threads), **not diffs or file contents**;
-- a review step (`done_when: review_passed`) is met only by a verdict from a
-  subagent or a worker, never from the superagent, and the program records
-  which one produced it.
+- a lead reads diffs, but has no tool that records a verdict;
+- a review step (`done_when: review_passed`) and a merge are met only by a
+  verdict from a subagent or a worker, never from the superagent or a lead,
+  and the program records which one produced it.
 
 ## Leads
 
@@ -461,7 +471,7 @@ workers do it, and follows it until it is done.
 | Holds | its task ledger, the owner's instructions | its own task ledger and long-term memory | a working directory |
 | Reads code, diffs, CI logs | no | yes, its own repositories | yes |
 | Starts workers | **yes, the only one** | asks the superagent | no |
-| Writes | Matrix, GitHub comments and labels | Matrix, GitHub comments and labels on its own repositories, its memory | whatever its job needs |
+| Writes | Matrix, GitHub comments and labels | Matrix; GitHub comments, labels and **merges** on its own repositories; its memory | whatever its job needs |
 | Shell | no | no | yes |
 | Lives | resident program | resident program; runs when woken | one job |
 
@@ -471,7 +481,8 @@ workers do it, and follows it until it is done.
   thread rules. Its tools: `matrix_read`, `matrix_send`, `repo_read`,
   `pr_read` (a PR's diff, review comments and threads), `ci_logs` (the failed
   jobs' logs of a run), `gh` (metadata; comments and labels on its own
-  repositories), `task_*` on its own ledger, `memory_*` on its own memory,
+  repositories), `pr_merge` (its own repositories, checked by the program;
+  see [Merging](#merging)), `task_*` on its own ledger, `memory_*` on its own memory,
   `subagent_start` (reviews of its repositories), `worker_request`,
   `scratch_*`, `config_read`. No shell, and it cannot start agents.
 - **Why it reads diffs and logs.** A lead is responsible for its
@@ -515,8 +526,29 @@ model    = "claude-sonnet"
 
 The advisor role built first (`--role advisor`, seven read-only tools, its
 own memory, the `advisor-input:` intake for debriefs and patrol differences)
-is the start of this role; a lead adds the task tools, `worker_request` and
-GitHub writes on its own repositories.
+is the start of this role; a lead adds the task tools, `worker_request`,
+`pr_read`, `ci_logs`, `pr_merge`, and comments and labels on its own
+repositories.
+
+### Merging
+
+A lead is responsible for its repositories, so it merges there. It may also
+leave the merge to a worker, for example one that is still fixing the PR.
+
+`pr_merge` is not a bare `gh pr merge`. The program refuses it unless:
+
+- the repository is one of the lead's own;
+- the PR is not a draft and its CI is green on the head commit;
+- a subagent or a worker recorded `approve` for **that head commit** (a push
+  after the approval needs a new one);
+- no review on GitHub requests changes.
+
+A project's rules may ask for more (two reviewers, the owner's yes for a
+release branch); the lead follows them, and they can be added to the checks
+later. The merge method (squash, merge, rebase) is the repository's
+default. When a worker merges, the same conditions are its brief's rule, and
+the ledger sees the merge either way: the step's `pr_merged` is met when the
+program observes it, whoever pressed the button.
 
 Leads are not subagents. A subagent is a one-off child run for one judgment
 (a review) and keeps nothing. A lead keeps its repositories' history for
@@ -700,7 +732,9 @@ The ledger is an append-only event log in JSON Lines, one event per line:
 - **The program does git.** After every run it commits its own memory
   directory, so `git log` is the audit trail of who decided what, and the
   owner can revert it. Each repository has one writing process, so commits
-  never conflict. There is no remote and no push; a separate scheduled job
+  never conflict. The commit's author is the role (`superagent`,
+  `lead-koushi`), and a failed commit other than "nothing to commit" is
+  reported, not ignored. There is no remote and no push; a separate scheduled job
   makes the encrypted backup.
 - Growth is a few MB a year. If it ever matters, the log is split by month
   (`tasks/events/<yyyy-mm>.jsonl`).
@@ -921,6 +955,9 @@ The trust model is the current one, on purpose.
   shell; only the dispatcher holds keys to `agentd`, only for `agentd`, and
   only the superagent may call it; a lead's workers work only in its own
   repositories.
+- **Merges are checked.** A lead merges only its own repositories, and only
+  what the program has checked (CI green, approved for the head commit by
+  someone other than the lead).
 - **Memory is reviewable.** It is plain text in git; the owner can read and
   revert it. Rules are never written by agents.
 
@@ -934,16 +971,17 @@ the pieces it depends on, and a failed trial would hurt less than in
 tensor4all, which is busy. sparse-ir and everything else keep running on the
 current orchestrator until their own move.
 
-1. **Superagent only.** On the MacBook Pro that runs the current orchestrator:
-   the harness, the Koushi configuration and memory, Koushi's current
-   patrols, one lead for Koushi, and talking to the owner in
-   `#sir`, with the task ledger, the stall check and subagents (a reviewer
-   for outside PRs) complete from the start.
+1. **Superagent and one lead, no workers.** On the MacBook Pro that runs
+   the current orchestrator: the harness, the Koushi configuration and
+   memories, Koushi's current patrols, `lead-koushi`, and talking to the
+   owner in `#sir`, with the task ledgers, the stall check, a reviewer
+   subagent and the lead's checked merge complete from the start.
    No workers yet. For a week it runs beside the current jobs and only
    reports; when the two agree, the current Koushi jobs are paused.
-2. **Workers on the same Mac.** The dispatcher, `agentd` (tmux wrapper), one
-   Claude Code worker kind, Koushi slot accounts, the lead's
-   `worker_request`, jobs as threads in the lead's work room. No SSH yet.
+2. **Workers on the same Mac.** The dispatcher with per-lead limits,
+   `agentd` (tmux wrapper), one Claude Code worker kind, Koushi slot
+   accounts, the lead's `worker_request`, jobs as threads in `#sir-koushi`.
+   No SSH yet.
 3. **Workers on other machines.** `agentd` over SSH with the restricted key.
    Which machines is decided here.
 
@@ -970,10 +1008,10 @@ leads and workers.
    limited time.
 3. **Weekly curation:** the superagent updates `MEMORY.md` and the monthly
    summary itself, or proposes and the owner confirms.
-4. **The superagent on GitHub:** comments and labels only (proposed), or also
-   merges.
-5. **Stall thresholds:** the defaults per kind of wait (CI red, PR ready to
-   merge, review, worker silent), and whether a plan can override them.
+4. ~~**The superagent on GitHub**~~ — decided: comments and labels only; it
+   owns no repositories.
+5. **Stall thresholds:** the defaults per kind (CI red, PR ready to merge,
+   review, worker silent), and whether a plan can override them.
 6. **Subagent reviews on GitHub:** a reviewer posts its review on the PR
    itself (with the AI provenance line), or only reports in Matrix and the
    superagent decides what to post.
@@ -982,8 +1020,8 @@ leads and workers.
    for later.
 9. **Leads' model and cost:** which model leads use, and how many leads a
    project can afford.
-10. **Leads on GitHub:** comments and labels on their repositories
-    (proposed), or also merges there.
+10. ~~**Leads on GitHub**~~ — decided: comments, labels and checked merges
+    on their own repositories (see [Merging](#merging)).
 11. **Leads talking to leads:** a request upstream as a mention in `#sir`
     (proposed), or always as an issue on the upstream repository.
 

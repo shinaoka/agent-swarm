@@ -15,14 +15,17 @@ ball. Scheduled patrols wake agents only when something changed.
 ## What it looks like
 
 - You write in `#sir`: "koushi: the CI on macOS is red since yesterday.
-  Find out why." The superagent answers within seconds that it started a
-  worker, and later reports the cause and the fix PR.
+  Find out why." The superagent answers within seconds that the Koushi lead
+  has it. The lead reads the CI logs, has a worker fix it, has the fix
+  reviewed, merges it, and the superagent reports the cause and the merged
+  fix.
 - Every ten minutes a script checks the repositories. When something changed,
   the superagent reads the difference and tells you what matters; when
   nothing changed, no model is called.
 - You can keep writing while it works. The same run picks up your new
   messages; other threads and the patrols are not held up.
-- You can follow each job in `#sir-work`, one thread per job.
+- You can follow each job in the lead's work room (`#sir-koushi`), one thread per job.
+- Ask "what is stuck?" any time: the ledgers know every open step and who has the ball.
 
 ## The pieces
 
