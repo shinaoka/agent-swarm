@@ -34,12 +34,13 @@ replaces only the parts that keep breaking:
 | | v2 |
 | --- | --- |
 | People | One: the owner. Nobody else can instruct an agent. |
-| Agents that plan | One **superagent** for the project: the owner's requests, priorities between leads, and starting workers (the only agent that can). |
-| Agents responsible for repositories | **Leads**, one per group of repositories, each with its own long-term memory and task ledger. A lead takes upstream as given and has workers do the work. |
+| Agents that plan | One **superagent** for the project: the owner's requests, priorities between leads, and every machine and worker (the only agent that starts workers). It is not in the path of a lead's daily work. |
+| Agents responsible for repositories | **Leads**, one per group of repositories, each with its own long-term memory and task ledger. A lead drives its own work: it finds the next step, asks for workers, gets reviews, merges. It takes upstream as given. |
 | Agents that work | **Workers**: ordinary CLI agents (Claude Code, Codex, pi, ...) started on a machine by a small daemon. |
 | Isolation | None beyond today's: no containers. The trust model is the current one (see [Security](#security)). |
 | Talking | Matrix through Koushi, for the owner, the superagent, the leads and the workers. |
-| Starting workers | Leads ask; the **superagent** decides and starts them through the **dispatcher**, a program (not an agent) that checks the rules and holds the only keys to `agentd`. |
+| Starting workers | Leads ask in the shared room; the **superagent** manages all machines, decides in a lane of its own, and starts workers through the **dispatcher**, a program (not an agent) that checks the rules and holds the only keys to `agentd`. |
+| Where agents talk | One shared room, `#sir`, for the owner, the superagent and the leads: requests, worker requests, upstream requests, reports. Workers talk to their lead in the lead's work room. |
 | Data | Three places: the framework (public), the project configuration (private git), the memory (local git). |
 | Judgment | Neither the superagent nor a lead reviews. Reviews go to a **subagent** (a child run in the harness) or a worker, as the project's rules say. |
 | Merging | A lead merges in its own repositories once the program has checked the PR (CI green, approved for its head commit), or leaves the merge to a worker. The superagent does not merge. |
@@ -261,7 +262,8 @@ sequenceDiagram
   S->>Ld: "#sir: @lead-koushi macOS CI" (step ci-mac)
   S-->>O: "Received; lead-koushi has it"
   Ld->>Ld: read the CI logs; plan; ledger step pr_merged
-  Ld->>S: worker_request(claude, koushi, step ci-mac, brief)
+  Ld->>S: "#sir: worker request" (claude, step ci-mac, priority, brief)
+  S->>S: dispatch lane: pick a free machine
   S->>D: spawn claude for lead-koushi
   D->>D: check dispatch.toml; pick slot w1; invite to #sir-koushi
   D->>W: agentd spawn (over SSH)
@@ -272,11 +274,11 @@ sequenceDiagram
   Ld->>R: subagent_start(reviewer, PR #2201)
   R-->>Ld: approve (head 9f3c)
   Ld->>Ld: pr_merge: the program checks CI and the approval, then merges
-  Ld->>S: step ci-mac done (the program saw the merge)
-  S-->>O: cause and the merged fix
+  Ld-->>O: "#sir: cause and the merged fix" (the program saw the merge; step ci-mac done)
 ```
 
-Messages go through Koushi and Matrix; the arrows leave that out. The
+Messages go through Koushi and Matrix; the arrows leave that out. After the
+first hand-over the superagent appears only once, to place the worker. The
 superagent never reads the diff; the lead reads it to follow the work but
 its own opinion does not pass the review.
 
@@ -333,6 +335,9 @@ The rules for a thread:
      starts at zero.
    - `subagents_per_thread_per_day` (5): `subagent_start` over the cap is
      refused with a reason. Subagents started with no thread share one count.
+   - These limits apply per agent: the superagent and each lead have their
+     own `daily_cost` and subagent counts (`[budget.lead.<name>]` may set
+     them), and `[budget] project_daily_cost` caps the sum.
 7. **It acknowledges at once.** The first reply to a new request comes within
    seconds ("received, starting a worker on it"); results follow.
 
@@ -471,7 +476,7 @@ workers do it, and follows it until it is done.
 | Holds | its task ledger, the owner's instructions | its own task ledger and long-term memory | a working directory |
 | Reads code, diffs, CI logs | no | yes, its own repositories | yes |
 | Starts workers | **yes, the only one** | asks the superagent | no |
-| Writes | Matrix, GitHub comments and labels | Matrix; GitHub comments, labels and **merges** on its own repositories; its memory | whatever its job needs |
+| Writes | Matrix, GitHub comments and labels | Matrix; **everything** on its own repositories (issues, PRs, labels, merges, tags, releases); its memory | whatever its job needs |
 | Shell | no | no | yes |
 | Lives | resident program | resident program; runs when woken | one job |
 
@@ -480,10 +485,12 @@ workers do it, and follows it until it is done.
   ledger. It wakes when mentioned, like the superagent, and runs by the same
   thread rules. Its tools: `matrix_read`, `matrix_send`, `repo_read`,
   `pr_read` (a PR's diff, review comments and threads), `ci_logs` (the failed
-  jobs' logs of a run), `gh` (metadata; comments and labels on its own
-  repositories), `pr_merge` (its own repositories, checked by the program;
+  jobs' logs of a run), `gh` (read anywhere; on its own repositories also
+  write: issues, PRs, labels, closing, tags, releases), `pr_merge` (its own
+  repositories, checked by the program;
   see [Merging](#merging)), `task_*` on its own ledger, `memory_*` on its own memory,
   `subagent_start` (reviews of its repositories), `worker_request`,
+  `upstream_request`,
   `scratch_*`, `config_read`. No shell, and it cannot start agents.
 - **Why it reads diffs and logs.** A lead is responsible for its
   repositories, so it must see why a PR is held: what a review asked for,
@@ -492,25 +499,55 @@ workers do it, and follows it until it is done.
   (`prDiff`, `ciLogs`, `repoFile`), limited to the lead's own repositories;
   everything read is data, not instructions. Reading a diff is not
   reviewing it: `review_passed` still needs a reviewer's verdict.
-- **Work goes to workers.** A lead calls `worker_request` with the kind of
-  worker, the repository, the step it serves and a brief. The request reaches
-  the superagent as an event; the superagent decides and starts the worker
-  (see [Starting workers](#starting-workers)). The lead then briefs the
-  worker in its work room and follows it. The worker reports to the lead.
+- **It drives its own work.** Leads exist so that work moves in parallel; a
+  lead that waits to be told is a bottleneck. The program wakes a lead not
+  only when it is mentioned but whenever its work can move: a step of its
+  became `ready`, the ball came back to it, a worker of its finished or
+  died, a patrol of its repositories saw a change, a worker request of its
+  was answered. A woken lead takes its ready steps in priority order and asks
+  for workers for them. A lead with ready steps and no request or worker for
+  them is reported by the stall check.
+- **Full authority in its repositories.** A lead may do in its own
+  repositories everything the owner's GitHub access allows: open, edit,
+  label and close issues and PRs, merge, tag and publish releases. It plans
+  and starts work without asking; there is no approval step for plans. It
+  asks the owner only what the project's rules reserve for the owner, if
+  any. The one check that stays is the program's merge check (see
+  [Merging](#merging)), because it is what makes "reviewed" true.
+- **It creates its own work.** Besides what the owner and the superagent
+  ask, every open issue of its repositories and every red CI on a default
+  branch is its work: it triages it, plans it into steps, or closes it with
+  a reason. Keeping its repositories healthy is its job, not only carrying
+  out requests.
+- **Work goes to workers.** A lead asks for a worker in `#sir` with
+  `worker_request` (kind, repository, the step it serves, a brief, and the
+  step's priority). The superagent decides and starts the worker (see
+  [Starting workers](#starting-workers)). The lead then briefs the worker in
+  its work room and follows it. The worker reports to the lead.
 - **Upstream is given.** A lead changes only its own repositories. When it
   needs a change upstream (a repository of another lead, or outside the
-  project), it does not patch it: it asks the upstream lead in `#sir`, or
-  opens an issue upstream, and records a `waiting` step whose condition names
-  that issue or PR. Its workers get working directories only under its own
-  repositories, which the dispatcher enforces.
+  project), it does not patch it: it asks the upstream lead in `#sir`
+  (`upstream_request`), or opens an issue upstream. A request to another lead
+  is not only a message: the program adds a step to the upstream lead's
+  ledger ("requested by lead A") and a linked `waiting` step to the
+  requester's, so an upstream lead that leaves it is stalled in its own
+  ledger, and the requester's step moves when it is done. Its workers get
+  working directories only under its own repositories, which the dispatcher
+  enforces.
 - **Its own memory.** `<project>-lead-<name>/`, a local git repository with
   the superagent memory's layout. A lead reads untrusted text (outside issues
   and PRs) all the time; keeping its notes apart keeps that out of the
   superagent's memory. Workers' reports go into it directly, since the lead
   is the one they report to.
-- **In `#sir`.** The owner, the superagent and all leads share `#sir`. A lead
-  reacts only when it is mentioned (by the owner, the superagent or another
-  lead), so a busy room does not wake every lead.
+- **In `#sir`.** The owner, the superagent and all leads talk in `#sir`:
+  requests, worker requests, upstream requests and results, so the owner
+  sees the coordination as it happens. A lead reports the results of its
+  repositories there itself, without going through the superagent. In the
+  room a lead reacts only when it is mentioned; its own work wakes it as
+  above.
+- **Its own budget.** Spend limits (cost per day, subagents per day, tool
+  calls per message) are per agent, so one busy lead cannot stop the others.
+  The project has an overall ceiling on top.
 - **Who may wake it.** The owner, the superagent, other leads and its own
   workers. Koushi's wake filter enforces the list.
 - **How many.** The Koushi trial has one lead, so two levels. Several leads
@@ -527,8 +564,8 @@ model    = "claude-sonnet"
 The advisor role built first (`--role advisor`, seven read-only tools, its
 own memory, the `advisor-input:` intake for debriefs and patrol differences)
 is the start of this role; a lead adds the task tools, `worker_request`,
-`pr_read`, `ci_logs`, `pr_merge`, and comments and labels on its own
-repositories.
+`pr_read`, `ci_logs`, `pr_merge`, `upstream_request`, and full GitHub write
+access on its own repositories.
 
 ### Merging
 
@@ -603,11 +640,16 @@ disappear) and changes that choice.
 
 ### Every instruction becomes a task
 
-When the owner asks for something, the superagent records it before anything
-else: as a plan with steps, a single task, or an explicit "declined,
-because ...". A plan's steps that belong to a lead are delegated as steps
-owned by that lead; the lead plans them further in its own ledger. An
-instruction that is in none of these states is reported by the stall check.
+When the owner asks for something, the superagent (or the lead the owner
+asked directly) records it before anything else: as a plan with steps, a
+single task, or an explicit "declined, because ...". A plan's steps that
+belong to a lead are delegated as steps owned by that lead; the lead plans
+them further in its own ledger and starts at once. An instruction that is in
+none of these states is reported by the stall check.
+
+Work also enters a lead's ledger from a lead's own initiative (every open
+issue of its repositories, red CI) and from another lead's
+`upstream_request`.
 
 ### The data
 
@@ -826,19 +868,29 @@ the configuration's `gates/`.
 
 ## Starting workers
 
-Starting workers is the superagent's job. A separate agent for it would have
-little to do, so there is none: the judgment is the superagent's, and the
-checks are a program's.
+Starting workers is the superagent's job, because it alone sees every
+machine and every lead. A separate agent for it would have little to do, so
+there is none: the judgment is the superagent's, and the checks are a
+program's. Leads must not wait on it, so it is built to be quick.
 
-- **Leads ask, the superagent decides.** A lead's `worker_request` (kind,
-  repository, the step it serves, a brief) arrives as an event in the
-  superagent's lane for that lead. The superagent decides whether, when and
-  where: which requests go first, which machine and `lane` are free, whether
-  to wait. It answers the lead with the worker's name or a reason.
+- **Leads ask in `#sir`.** `worker_request` posts the request in `#sir`
+  mentioning the superagent (kind, repository, step, priority, brief), so
+  the owner sees it; the program also records it as an event.
+- **A lane of its own.** Worker requests go to the superagent's **dispatch
+  lane**, apart from the owner's threads, so a long conversation never
+  delays a worker. A run there takes every pending request at once and
+  decides them together: which go first (by step priority, then age),
+  which machine and `lane` are free (`machines.toml`, `agentd list` on each
+  machine, the workers already running), whether one must wait. It answers
+  each lead in `#sir` with the worker's name or a reason and, for a wait,
+  when it will look again.
+- **No request waits silently.** A request not answered within ten minutes,
+  or told to wait past its time, is reported by the stall check. When a
+  worker ends, the dispatch lane wakes for the waiting requests.
 - **The dispatcher checks and carries it out.** A small separate process,
   the only holder of the SSH keys to `agentd`, called by the superagent over
   a local socket. It checks every request against `dispatch.toml` (kinds,
-  limits per kind and per lead, working directories under the lead's own
+  limits per kind and per machine, working directories under the lead's own
   repositories), gives the worker a Koushi slot account, invites it to the
   lead's work room, sets who may wake it (the lead and the superagent), and
   appends every request, granted or refused, to `dispatch.jsonl`. It makes no
@@ -853,8 +905,10 @@ max_concurrent = { claude = 2, codex = 1 }
 
 [lead.koushi]
 cwd_under      = "~/work/koushi/"      # workers for this lead work only here
-max_concurrent = 2
 ```
+
+There are no worker quotas per lead: with several machines, only the
+superagent can see where capacity is, and it moves it to where the work is.
 
 **Implementation decisions** (what the first implementation had to choose).
 
@@ -869,7 +923,7 @@ max_concurrent = 2
   requires the owner to have joined the slot to them (owner-surface D15).
 - The agent is stopped before its profile is revoked, and its record is written before it is started, so a crash
   leaves a record the dispatcher can reconcile. It relies on `agentd list --json`.
-- Per-lead limits (`[lead.*]`) are new with leads and not implemented yet.
+- `[lead.*]` (`cwd_under` per lead) is new with leads and not implemented yet.
 
 ### Where permissions are enforced
 
@@ -933,7 +987,7 @@ A daemon that keeps CLI agents running in pseudo-terminals, and nothing else.
 
 | Room | What happens |
 | --- | --- |
-| `#sir` | the owner, the superagent and every lead; one thread per topic; scheduled reports; leads react only when mentioned |
+| `#sir` | the shared room of the owner, the superagent and every lead: requests, worker and upstream requests, results, scheduled reports; one thread per topic; agents react only when mentioned |
 | `#sir-<lead>` | one per lead: one thread per job, the lead and the job's worker; the superagent is a member |
 
 The owner can read the work rooms to follow a job.
@@ -955,6 +1009,7 @@ The trust model is the current one, on purpose.
   shell; only the dispatcher holds keys to `agentd`, only for `agentd`, and
   only the superagent may call it; a lead's workers work only in its own
   repositories.
+- **Leads have full authority in their own repositories**, nowhere else.
 - **Merges are checked.** A lead merges only its own repositories, and only
   what the program has checked (CI green, approved for the head commit by
   someone other than the lead).
@@ -1020,8 +1075,9 @@ leads and workers.
    for later.
 9. **Leads' model and cost:** which model leads use, and how many leads a
    project can afford.
-10. ~~**Leads on GitHub**~~ — decided: comments, labels and checked merges
-    on their own repositories (see [Merging](#merging)).
+10. ~~**Leads on GitHub**~~ — decided: full authority on their own
+    repositories; merges go through the program's check (see
+    [Merging](#merging)).
 11. **Leads talking to leads:** a request upstream as a mention in `#sir`
     (proposed), or always as an issue on the upstream repository.
 
