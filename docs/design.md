@@ -43,7 +43,7 @@ replaces only the parts that keep breaking:
 | Where agents talk | One shared room, `#sir`, for the owner, the superagent and the leads: requests, worker requests, upstream requests, reports. Workers talk to their lead in the lead's work room. |
 | Data | Three places: the framework (public), the project configuration (private git), the memory (local git). |
 | Judgment | Neither the superagent nor a lead reviews. Reviews go to a **subagent** (a child run in the harness) or a worker, as the project's rules say. |
-| Merging | A lead merges in its own repositories once the program has checked the PR (CI green, approved for its head commit), or leaves the merge to a worker. The superagent does not merge. |
+| Merging | A lead merges in its own repositories, or leaves the merge to a worker, following each repository's own rules (its branch protection and contribution rules). The framework adds no merge rules of its own. The superagent does not merge. |
 | Tasks | A ledger per responsible agent, kept by the program: decisions are stored, state is derived from GitHub, and the program always knows who has the ball. |
 | First project | Koushi. sparse-ir, tensor4all and the others move only after Koushi runs well. |
 
@@ -273,7 +273,7 @@ sequenceDiagram
   W->>Ld: report in the job thread
   Ld->>R: subagent_start(reviewer, PR #2201)
   R-->>Ld: approve (head 9f3c)
-  Ld->>Ld: pr_merge: the program checks CI and the approval, then merges
+  Ld->>Ld: merge, as the repository's rules require (GitHub enforces branch protection)
   Ld-->>O: "#sir: cause and the merged fix" (the program saw the merge; step ci-mac done)
 ```
 
@@ -447,8 +447,7 @@ other rule, for example:
 > building, benchmarking or running notebooks goes to a Claude Code worker.
 
 The superagent and the leads follow that rule when they plan; nothing in the
-program encodes which reviewer to choose. What the program does enforce is
-that some reviewer approved before a merge (see [Merging](#merging)). The same
+program encodes it. The same
 mechanism serves other judgment that should not sit in the superagent's
 context, such as triaging a long issue or reading a failed CI log.
 
@@ -459,9 +458,9 @@ A rule in the prompt is not enough; the tools make it impossible:
 - the superagent's `gh` tool reads metadata only (state, checks, reviews,
   labels, titles, comment threads), **not diffs or file contents**;
 - a lead reads diffs, but has no tool that records a verdict;
-- a review step (`done_when: review_passed`) and a merge are met only by a
-  verdict from a subagent or a worker, never from the superagent or a lead,
-  and the program records which one produced it.
+- a review step (`done_when: review_passed`) is met only by a verdict from a
+  subagent or a worker, never from the superagent or a lead, and the program
+  records which one produced it.
 
 ## Leads
 
@@ -486,8 +485,7 @@ workers do it, and follows it until it is done.
   thread rules. Its tools: `matrix_read`, `matrix_send`, `repo_read`,
   `pr_read` (a PR's diff, review comments and threads), `ci_logs` (the failed
   jobs' logs of a run), `gh` (read anywhere; on its own repositories also
-  write: issues, PRs, labels, closing, tags, releases), `pr_merge` (its own
-  repositories, checked by the program;
+  write: issues, PRs, labels, closing, merges, tags, releases; see
   see [Merging](#merging)), `task_*` on its own ledger, `memory_*` on its own memory,
   `subagent_start` (reviews of its repositories), `worker_request`,
   `upstream_request`,
@@ -512,8 +510,7 @@ workers do it, and follows it until it is done.
   label and close issues and PRs, merge, tag and publish releases. It plans
   and starts work without asking; there is no approval step for plans. It
   asks the owner only what the project's rules reserve for the owner, if
-  any. The one check that stays is the program's merge check (see
-  [Merging](#merging)), because it is what makes "reviewed" true.
+  any. Merges follow the repository's own rules (see [Merging](#merging)).
 - **It creates its own work.** Besides what the owner and the superagent
   ask, every open issue of its repositories and every red CI on a default
   branch is its work: it triages it, plans it into steps, or closes it with
@@ -564,7 +561,7 @@ model    = "claude-sonnet"
 The advisor role built first (`--role advisor`, seven read-only tools, its
 own memory, the `advisor-input:` intake for debriefs and patrol differences)
 is the start of this role; a lead adds the task tools, `worker_request`,
-`pr_read`, `ci_logs`, `pr_merge`, `upstream_request`, and full GitHub write
+`pr_read`, `ci_logs`, `upstream_request`, and full GitHub write
 access on its own repositories.
 
 ### Merging
@@ -572,20 +569,24 @@ access on its own repositories.
 A lead is responsible for its repositories, so it merges there. It may also
 leave the merge to a worker, for example one that is still fixing the PR.
 
-`pr_merge` is not a bare `gh pr merge`. The program refuses it unless:
+**The rules for merging belong to the repository, not to this framework.**
+What must hold before a merge (which checks, how many reviews, whether the
+owner must agree, which CI runs before and which after merging) differs
+between repositories and changes over time, so it lives where the
+repository keeps it:
 
-- the repository is one of the lead's own;
-- the PR is not a draft and its CI is green on the head commit;
-- a subagent or a worker recorded `approve` for **that head commit** (a push
-  after the approval needs a new one);
-- no review on GitHub requests changes.
+- **Branch protection and rulesets on GitHub.** Required checks and required
+  reviews are enforced by GitHub itself; a merge that breaks them fails,
+  whoever tries it.
+- **The repository's contribution rules** (`AGENTS.md`, `CONTRIBUTING.md`,
+  the project's rule book). The lead reads them and follows them, like a
+  maintainer would.
 
-A project's rules may ask for more (two reviewers, the owner's yes for a
-release branch); the lead follows them, and they can be added to the checks
-later. The merge method (squash, merge, rebase) is the repository's
-default. When a worker merges, the same conditions are its brief's rule, and
-the ledger sees the merge either way: the step's `pr_merged` is met when the
-program observes it, whoever pressed the button.
+The program checks only that the repository is one of the lead's own. The
+merge method is the repository's default. When a worker merges, the same
+repository rules are in its brief. The ledger sees the merge either way:
+`pr_merged` is met when the program observes it, whoever pressed the
+button.
 
 Leads are not subagents. A subagent is a one-off child run for one judgment
 (a review) and keeps nothing. A lead keeps its repositories' history for
@@ -1010,9 +1011,9 @@ The trust model is the current one, on purpose.
   only the superagent may call it; a lead's workers work only in its own
   repositories.
 - **Leads have full authority in their own repositories**, nowhere else.
-- **Merges are checked.** A lead merges only its own repositories, and only
-  what the program has checked (CI green, approved for the head commit by
-  someone other than the lead).
+- **Merges follow the repository's rules.** A lead merges only its own
+  repositories; what a merge requires is the repository's branch protection
+  and contribution rules, enforced by GitHub where they are configured.
 - **Memory is reviewable.** It is plain text in git; the owner can read and
   revert it. Rules are never written by agents.
 
@@ -1030,7 +1031,7 @@ current orchestrator until their own move.
    the current orchestrator: the harness, the Koushi configuration and
    memories, Koushi's current patrols, `lead-koushi`, and talking to the
    owner in `#sir`, with the task ledgers, the stall check, a reviewer
-   subagent and the lead's checked merge complete from the start.
+   subagent and the lead's merges complete from the start.
    No workers yet. For a week it runs beside the current jobs and only
    reports; when the two agree, the current Koushi jobs are paused.
 2. **Workers on the same Mac.** The dispatcher with per-lead limits,
@@ -1076,7 +1077,7 @@ leads and workers.
 9. **Leads' model and cost:** which model leads use, and how many leads a
    project can afford.
 10. ~~**Leads on GitHub**~~ — decided: full authority on their own
-    repositories; merges go through the program's check (see
+    repositories; merges follow each repository's own rules (see
     [Merging](#merging)).
 11. **Leads talking to leads:** a request upstream as a mention in `#sir`
     (proposed), or always as an issue on the upstream repository.
