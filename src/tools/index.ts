@@ -257,8 +257,8 @@ const upstreamRequest = (ctx: LeadContext) =>
       return text({ requested: eventId, my_waiting_step: step.id, upstream_ledger_step: "not created: no lead writes another's ledger until the ledger v2; the request message is what the upstream lead sees" });
     });
 
-/** A lead starts a subagent only for a PR of its own repositories. */
-const leadSubagent = (ctx: LeadContext) => subagentTool(ctx, ctx.subagents, (r) => leadRepo(ctx, r, "write"), ctx.repos);
+/** A lead's subagents read its repositories and its upstream (to brief an upstream request); they write nothing either way. */
+const leadSubagent = (ctx: LeadContext) => subagentTool(ctx, ctx.subagents, (r) => leadRepo(ctx, r, "read"), [...ctx.repos, ...ctx.upstream]);
 
 // ---- the table -----------------------------------------------------------------------
 export type Role = "superagent" | "lead";

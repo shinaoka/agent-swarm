@@ -494,7 +494,7 @@ workers do it, and follows it until it is done.
   repositories, so it must see why a PR is held: what a review asked for,
   which test failed and why. That is what it needs to brief a worker for the
   fix, or to tell the owner what is wrong. The readers are the subagents'
-  (`prDiff`, `ciLogs`, `repoFile`), limited to the lead's own repositories;
+  (`prDiff`, `ciLogs`, `repoFile`), read on the lead's `repos` and `upstream`, write on `repos` only (the maintainer's rule: a lead must see upstream to brief `upstream_request`; the earlier "own repositories only" wording is replaced);
   everything read is data, not instructions. Reading a diff is not
   reviewing it: `review_passed` still needs a reviewer's verdict.
 - **It drives its own work.** Leads exist so that work moves in parallel; a
@@ -571,7 +571,7 @@ access on its own repositories.
   `advisor-input:` became `lead-input:` (`debrief`, `patrol-diff`). One tool table with two role columns, no second table.
 - `repos` must be repositories of the project; `upstream` may be anything (another lead's repositories, or outside the
   project) and may not overlap `repos`. Reads (`repo_read`, `pr_read`, `ci_logs`, `gh` pr/issue/open) go to either; `gh`
-  comment and label, `subagent_start` and `pr_merge` only to `repos`; a repository in neither is refused for every tool,
+  comment and label and `pr_merge` only to `repos`; a lead's subagents read `repos` and `upstream` too (write nothing); a repository in neither is refused for every tool,
   with the reason. The readers are the subagents' (`prDiff`, `ciLogs`, `repoFile`); `pr_read` adds one new reader,
   `prDiscussion` (reviews, comments, inline review threads), because the diff alone does not say why a PR is held.
 - The lead has no ledger-actor privileges beyond its own: its ledger events are recorded as `lead:<name>`, a verdict by

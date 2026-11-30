@@ -101,11 +101,29 @@ describe("what the lead's tools can do", () => {
     }
   });
 
-  it("upstream is read-only: comment, label, subagent and merge are refused", async () => {
+  it("refuses a repository in neither list with a reason different from the upstream-write one", async () => {
+    const ctx = leadCtx();
+    const reads: [string, any][] = [["repo_read", { path: "a", ref: "main" }], ["pr_read", { number: 3 }], ["ci_logs", { number: 3 }]];
+    for (const [tool, args] of reads) {
+      const err = await call(ctx, tool, { repo: "org/elsewhere", ...args }).then(() => "", (e: Error) => e.message);
+      expect(err).toMatch(/not one of this lead's repositories or its upstream/);
+      expect(err).not.toMatch(/read-only/);
+    }
+    const w = await call(ctx, "gh", { action: "comment", repo: "org/up", number: 1, body: "x" }).then(() => "", (e: Error) => e.message);
+    expect(w).toMatch(/read-only/);
+    expect(w).not.toMatch(/not one of this lead's repositories/);
+  });
+
+  it("a subagent of a lead may read upstream and not a repository in neither list", async () => {
+    const ctx = leadCtx();
+    await expect(call(ctx, "subagent_start", { role: "reviewer", task: "t", repo: "org/up", pr: 1 })).resolves.toBeTruthy();
+    await expect(call(ctx, "subagent_start", { role: "reviewer", task: "t", repo: "org/elsewhere", pr: 1 })).rejects.toThrow(/not one of this lead's repositories or its upstream/);
+  });
+
+  it("upstream is read-only: comment, label and merge are refused", async () => {
     const ctx = leadCtx();
     await expect(call(ctx, "gh", { action: "comment", repo: "org/up", number: 1, body: "x" })).rejects.toThrow(/upstream of this lead and read-only/);
     await expect(call(ctx, "gh", { action: "label", repo: "org/up", number: 1, label: "x" })).rejects.toThrow(/read-only/);
-    await expect(call(ctx, "subagent_start", { role: "reviewer", task: "t", repo: "org/up", pr: 1 })).rejects.toThrow(/read-only/);
     await expect(call(ctx, "pr_merge", { repo: "org/up", number: 1 })).rejects.toThrow(/read-only/);
     await expect(call(ctx, "worker_request", { kind: "claude", repo: "org/up", brief: "b" })).rejects.toThrow(/read-only/);
     expect(ctx.posted).toEqual([]);
@@ -183,11 +201,11 @@ describe("what the lead's tools can do", () => {
     expect(ctx.ledger.steps()).toEqual([]);
   });
 
-  it("a lead's subagent is limited to the lead's repositories: the allow-list is passed on", async () => {
+  it("a lead's subagent is limited to the lead's repositories and upstream: the allow-list is passed on", async () => {
     let got: any;
     const ctx = leadCtx({ subagents: { start: async (a: any) => { got = a; return "sub-1"; } } });
     await call(ctx, "subagent_start", { role: "reviewer", task: "t", repo: "org/repo-a", pr: 1 });
-    expect(got.repos).toEqual(["org/repo-a"]);
+    expect(got.repos).toEqual(["org/repo-a", "org/up"]);
   });
 
   it("worker_request and pr_merge answer a typed 'not available yet' while unwired, never success", async () => {

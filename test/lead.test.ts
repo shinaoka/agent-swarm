@@ -375,6 +375,15 @@ describe("the program wakes the lead when its work can move", () => {
     f.reg.unregister();
   });
 
+  it("a lead's allow-list may name an upstream repository outside the project; the reader lets the subagent through", async () => {
+    const f = faux();
+    const gh = new FakeGh();
+    gh.prs.set(1, { number: 1, headSha: "h1" } as any);
+    const { d } = boot(f, { gh });
+    await expect(d.subagents.start({ role: "reviewer", task: "t", repo: "org/up", pr: 1, parentRun: "r", repos: ["org/repo", "org/up"] })).resolves.toBeTruthy();
+    f.reg.unregister();
+  });
+
   it("wakeForStep is the one entry point item 4 calls: every reason it will use already starts a run", async () => {
     const f = faux();
     const { d } = boot(f);

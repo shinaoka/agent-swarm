@@ -63,7 +63,8 @@ export class SubagentRunner implements SubagentStarter {
   private tools(role: SubagentRole, a: { repo?: string; pr?: number; repos?: string[] }, setResult: (r: ReviewResult | string) => void, id: string): AgentTool<any>[] {
     const { reader } = this.d;
     const allowed = (repo: string) => {
-      if (!this.d.cfg.project.repositories.includes(repo)) throw new Error(`repository not in this project: ${repo}`);
+      // A lead's allow-list may name upstream repositories outside the project; without one, the project decides.
+      if (!a.repos && !this.d.cfg.project.repositories.includes(repo)) throw new Error(`repository not in this project: ${repo}`);
       if (a.repos && !a.repos.includes(repo)) throw new Error(`repository not allowed for this subagent: ${repo}`);
       return repo;
     };

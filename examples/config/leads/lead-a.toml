@@ -2,8 +2,8 @@
 #   npm start -- --config <dir> --role lead --lead lead-a
 # (the file name is the lead's name for --lead and for its memory directory).
 name     = "lead-a"
-repos    = ["example-org/example-repo"]          # must be repositories of project.toml; it may read, comment, label and merge here
-upstream = ["example-org/example-lib"]          # repositories it depends on but must not change: reads only
+repos    = ["example-org/example-repo"]          # must be repositories of project.toml; write scope: comment, label, merge here
+upstream = ["example-org/example-lib"]          # read scope = repos + upstream; write scope = repos only
 model    = "anthropic/claude-sonnet-4-5"   # provider/model-id, like models.superagent
 
 # Optional. Matrix ids besides the owner that may wake it: the superagent, other leads and its own workers.

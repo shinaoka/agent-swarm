@@ -100,9 +100,9 @@ and optionally `askers` and `account_id`) and start it:
 npm start -- --config /tmp/demo-config --role lead --lead lead-a
 ```
 
-`repos` must be repositories of the project; the lead reads and writes there (and, later, merges). `upstream` is
-read-only: reads are allowed; every write, subagent and merge is refused with the reason. A repository named in neither is
-refused for every tool. `--role advisor` no longer exists: an advisor's file `advisors/<name>.toml` becomes
+Two scopes: **read `repos` and `upstream`, write `repos` only** (readers and the lead's subagents see both; `gh` writes and `pr_merge` stay on `repos`). `repos` must be repositories of the project; `upstream` is
+read-only: every write and merge is refused with the reason. A repository named in neither is
+refused for every tool, with a different reason. `--role advisor` no longer exists: an advisor's file `advisors/<name>.toml` becomes
 `leads/<name>.toml` (drop `area`, add `upstream` if needed), and the first line `advisor-input:` becomes `lead-input:`.
 
 Its memory is `<project>-lead-<name>/` next to the configuration directory (`--memory <dir>` overrides it), a local git
