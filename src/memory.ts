@@ -18,10 +18,9 @@ export class Memory {
     this.root = resolve(root);
   }
 
-  /** `ledger: false` gives the layout without the task ledger (no role uses it now; kept for tests). */
-  init(o: { ledger?: boolean } = {}): void {
+  init(): void {
     ensureDir(this.root);
-    for (const d of o.ledger === false ? DIRS.filter((x) => x !== "tasks") : DIRS) ensureDir(join(this.root, d));
+    for (const d of DIRS) ensureDir(join(this.root, d));
     for (const f of ["MEMORY.md", "handoff.md"]) {
       if (!existsSync(join(this.root, f))) writeFileSync(join(this.root, f), "");
     }

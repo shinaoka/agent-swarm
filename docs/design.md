@@ -586,8 +586,6 @@ access on its own repositories.
   work room needs a send to another room; it comes with `worker_request` (item 2).
 - Only the owner's messages are recorded as instructions (`instructions.jsonl`); what the superagent, other leads and
   workers say is data the lead weighs.
-- Not in item 1: the lead's scheduler, ten-minute stall check and ready-step wake. A lead's ledger is derived and checked
-  when read, but nothing wakes the lead for a stalled step yet.
 
 **Decided in implementation** (item 1 of the new leads brief: tools, wakes, own work).
 
@@ -602,7 +600,7 @@ access on its own repositories.
   message in the shared room; a run the program started has no thread, so it can only report.
 - The program wakes a lead through one scheduler (the same `Scheduler` class, one internal ten-minute job) and three
   entry points on the lead's program: `wakeForStep(stepId, reason)`, `wakeForWorker(worker, finished|died)` and
-  `wakeForPatrol(gate, diff)`. Live: step `ready` and `stalled` (the phase-1 ledger can express them), a worker event and
+  `wakeForPatrol(gate, diff)`. All ready work (steps just settled, steps newly ready, and open issues or red default-branch CI of its repositories that no step names) goes into ONE lane, `job:work`, as one item with the ready steps oldest first, so one run decides what to do; a lane per step would start unordered parallel runs. Priority order waits for a priority field in the ledger v2 (the one place to sort is `wakeForWork`). The own-work listing runs at most every thirty minutes and repeats an item no sooner than a day. Live: step `ready`, `settled` and `stalled` (the phase-1 ledger can express them), a worker event and
   a patrol change (called, and reachable as `lead-input: worker-event|patrol-diff`; nothing in the superagent's scheduler
   is pointed at a lead yet, because a schedule has no lead). Wired but unreachable until the ledger v2: `ball_returned`,
   `request_answered`, `github_event`.
@@ -1087,8 +1085,7 @@ current orchestrator until their own move.
    **Pending in the lead role** (declared in its tool list, not built; each answers a typed "not available yet" and
    never succeeds silently): `worker_request` (the request event to the superagent, the answer back, the dispatcher's
    per-lead limits) comes with this phase; `pr_merge` (the program's checks: CI green on the head commit, an approval for
-   it, no changes requested, then the merge) comes with the checked merge. The lead's stall check and ready-step wake
-   come with them.
+   it, no changes requested, then the merge) comes with the checked merge.
 3. **Workers on other machines.** `agentd` over SSH with the restricted key.
    Which machines is decided here.
 

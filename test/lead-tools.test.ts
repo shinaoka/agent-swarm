@@ -176,6 +176,20 @@ describe("what the lead's tools can do", () => {
     expect(ctx.ledger.steps().map((x) => x.state)).toEqual(["dropped"]);
   });
 
+  it("upstream_request validates until before anything is sent or planned", async () => {
+    const ctx = leadCtx();
+    await expect(call(ctx, "upstream_request", { repo: "org/up", to: "@up:x", title: "t", brief: "b", done_when: { type: "owner_confirms" }, until: "next tuesday" })).rejects.toThrow(/until is not a date/);
+    expect((ctx.matrix as FakeMatrix).sent).toEqual([]);
+    expect(ctx.ledger.steps()).toEqual([]);
+  });
+
+  it("a lead's subagent is limited to the lead's repositories: the allow-list is passed on", async () => {
+    let got: any;
+    const ctx = leadCtx({ subagents: { start: async (a: any) => { got = a; return "sub-1"; } } });
+    await call(ctx, "subagent_start", { role: "reviewer", task: "t", repo: "org/repo-a", pr: 1 });
+    expect(got.repos).toEqual(["org/repo-a"]);
+  });
+
   it("worker_request and pr_merge answer a typed 'not available yet' while unwired, never success", async () => {
     const ctx = leadCtx();
     for (const [tool, args] of [["worker_request", { kind: "claude", repo: "org/repo-a", brief: "b" }], ["pr_merge", { repo: "org/repo-a", number: 1 }]] as const) {
@@ -208,7 +222,9 @@ describe("what the lead's tools can do", () => {
 
   it("memory_write refuses the superagent's kinds", async () => {
     const ctx = leadCtx();
-    for (const kind of ["decision", "verdict", "proposal"]) await expect(call(ctx, "memory_write", { kind, content: "x", name: "n" })).rejects.toThrow(/unknown kind/);
+    for (const kind of ["decision", "verdict"]) await expect(call(ctx, "memory_write", { kind, content: "x", name: "n" })).rejects.toThrow(/unknown kind/);
+    // a proposal is a new file, not a rule: docs/design.md "its lead writes a proposal into proposals/"
+    expect((await call(ctx, "memory_write", { kind: "proposal", content: "Add gate X.", name: "gate x" })).content[0].text).toMatch(/^proposals\/.*-gate-x\.md$/);
     await call(ctx, "memory_write", { kind: "memory", content: "convention: X" });
     expect(ctx.memory.read("MEMORY.md")).toBe("convention: X");
   });

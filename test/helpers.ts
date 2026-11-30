@@ -57,6 +57,8 @@ export class FakeGh implements GithubApi, GithubReader, GithubWriter {
   async tagExists(_r: string, t: string) { return this.tags.has(t); }
   async releasePublished() { return false; }
   async latestRun() { return undefined; }
+  red: Array<{ workflow: string; url: string }> = [];
+  async redDefaultBranch() { return this.red; }
   async comment(_r: string, n: number, b: string) { this.posted.push(`comment ${n}: ${b}`); }
   async addLabel(_r: string, n: number, l: string) { this.posted.push(`label ${n}: ${l}`); }
   async prDiff() { return "diff --git a/x b/x"; }

@@ -15,7 +15,8 @@ export interface WorkerPort {
 }
 
 export interface SubagentStarter {
-  start(a: { role: string; task: string; repo?: string; pr?: number; thread?: string; parentRun: string }): Promise<string>;
+  /** `repos`: when given, the only repositories the subagent's tools may name (a lead's own); absent: the whole project. */
+  start(a: { role: string; task: string; repo?: string; pr?: number; thread?: string; parentRun: string; repos?: string[] }): Promise<string>;
 }
 
 /** A declared tool whose backing feature has not landed. A typed refusal, so nothing mistakes it for success. */

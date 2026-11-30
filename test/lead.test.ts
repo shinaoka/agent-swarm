@@ -7,7 +7,7 @@ import { Daemon } from "../src/daemon.js";
 import { Memory } from "../src/memory.js";
 import { FRAMEWORK_PROMPT, LEAD_PROMPT } from "../src/prompt.js";
 import { loadConfig, parseLead } from "../src/config.js";
-import { FakeGh, FakeMatrix, faux, makeConfigDir, router, tmp } from "./helpers.js";
+import { FakeGh, FakeMatrix, faux, issue, makeConfigDir, router, tmp } from "./helpers.js";
 
 const LEAD_TOML = `name = "lead-demo"
 repos = ["org/repo"]
@@ -35,12 +35,12 @@ function snapshot(root: string, rel = ""): Record<string, string> {
   return out;
 }
 
-function boot(f: ReturnType<typeof faux>, o: { memoryDir?: string; superagentMemory?: string[]; gh?: FakeGh } = {}) {
+function boot(f: ReturnType<typeof faux>, o: { memoryDir?: string; superagentMemory?: string[]; gh?: FakeGh; clock?: () => Date } = {}) {
   const matrix = new FakeMatrix();
   const memoryDir = o.memoryDir ?? tmp();
   const d = new LeadDaemon({
     configDir: configWithLead(), lead: "demo", memoryDir, stateDir: tmp(), superagentMemory: o.superagentMemory, matrix,
-    gh: o.gh ?? new FakeGh(), resolveModel: () => f.reg.getModel(), log: () => {},
+    gh: o.gh ?? new FakeGh(), resolveModel: () => f.reg.getModel(), log: () => {}, clock: o.clock,
   });
   return { d, matrix, memoryDir };
 }
@@ -294,6 +294,84 @@ describe("the program wakes the lead when its work can move", () => {
     expect(d.wakeForStep("p9.9", "ready")).toBe("ignored");
     d.ledger.setState("p1.1", "dropped", { actor: "lead:demo", reason: "obsolete" });
     expect(d.wakeForStep("p1.1", "ready")).toBe("ignored");
+    f.reg.unregister();
+  });
+
+  it("several ready steps start ONE run, listing them oldest first, not one run per step", async () => {
+    const f = faux();
+    const { d } = boot(f);
+    d.ledger.createPlan({ title: "p", steps: [{ title: "first", done_when: { type: "owner_confirms" } }, { title: "second", done_when: { type: "owner_confirms" } }, { title: "third", done_when: { type: "owner_confirms" } }] }, "lead:demo");
+    const seen: string[] = [];
+    router(f, { parent: Array.from({ length: 6 }, () => (ctx: any) => { seen.push(JSON.stringify(ctx.messages)); return f.say("ok"); }) });
+    await d.stallTick();
+    await d.lanes.idle();
+    expect(seen).toHaveLength(1);
+    const m = seen[0];
+    expect(m.indexOf("first")).toBeGreaterThan(-1);
+    expect(m.indexOf("first")).toBeLessThan(m.indexOf("second"));
+    expect(m.indexOf("second")).toBeLessThan(m.indexOf("third"));
+    f.reg.unregister();
+  });
+
+  it("a step the program just settled wakes it, so the merge is reported", async () => {
+    const f = faux();
+    const gh = new FakeGh();
+    const { d } = boot(f, { gh });
+    d.ledger.createPlan({ title: "p", steps: [{ title: "ship it", done_when: { type: "tag_exists", repo: "org/repo", tag: "v1" } }] }, "lead:demo");
+    d.ledger.setState("p1.1", "active", { actor: "lead:demo" });
+    gh.tags.add("v1");
+    const seen: string[] = [];
+    router(f, { parent: [(ctx: any) => { seen.push(JSON.stringify(ctx.messages)); return f.say("ok"); }] });
+    await d.stallTick();
+    await d.lanes.idle();
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toContain("settled these steps as done");
+    expect(seen[0]).toContain("ship it");
+    f.reg.unregister();
+  });
+
+  it("own work: an open issue and a red CI with no step wake it once; a step that names them keeps it quiet", async () => {
+    const f = faux();
+    const gh = new FakeGh();
+    gh.issues.set(5, issue({ repo: "org/repo", number: 5, title: "crash on start" }));
+    gh.issues.set(6, issue({ repo: "org/repo", number: 6, title: "typo in docs" }));
+    gh.red = [{ workflow: "ci", url: "https://example.test/run/1" }];
+    let now = Date.parse("2026-03-01T00:00:00Z");
+    const { d } = boot(f, { gh, clock: () => new Date(now) });
+    const seen: string[] = [];
+    router(f, { parent: Array.from({ length: 8 }, () => (ctx: any) => { seen.push(JSON.stringify(ctx.messages)); return f.say("ok"); }) });
+    await d.stallTick();
+    await d.lanes.idle();
+    expect(seen).toHaveLength(1);
+    for (const w of ["org/repo#5", "crash on start", "org/repo#6", "red CI on the default branch of org/repo"]) expect(seen[0]).toContain(w);
+    // the lead plans #5 (typed condition) and #6 (named in the title); the CI stays unplanned
+    d.ledger.createPlan({ title: "p", steps: [
+      { title: "fix the crash", done_when: { type: "issue_closed", repo: "org/repo", issue: 5 } },
+      { title: "org/repo#6: typo", done_when: { type: "owner_confirms" } },
+    ] }, "lead:demo");
+    // (the two new steps are ready: that is the only thing the next scan may wake for)
+    now += 60 * 60_000; // past the scan interval, inside the re-announce window
+    await d.stallTick();
+    await d.lanes.idle();
+    expect(seen).toHaveLength(2);
+    expect(seen[1]).toContain("A step became ready");
+    expect(seen[1]).not.toContain("Your own work with no step yet");
+    // a day later the CI is still unplanned and is announced again; the issues never are
+    now += 25 * 3_600_000;
+    await d.stallTick();
+    await d.lanes.idle();
+    // (the stall check may also report the two unstarted steps by now: look only at the own-work item)
+    const own = seen.slice(2).filter((m) => m.includes("Your own work with no step yet"));
+    expect(own).toHaveLength(1);
+    expect(own[0]).toContain("red CI on the default branch");
+    expect(own[0]).not.toContain("crash on start");
+    f.reg.unregister();
+  });
+
+  it("a subagent started with an allow-list refuses a repository outside it", async () => {
+    const f = faux();
+    const { d } = boot(f);
+    await expect(d.subagents.start({ role: "reviewer", task: "t", repo: "org/repo", pr: 1, parentRun: "r", repos: ["org/other"] })).rejects.toThrow(/not among the repositories/);
     f.reg.unregister();
   });
 

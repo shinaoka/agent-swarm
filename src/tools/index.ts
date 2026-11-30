@@ -4,6 +4,7 @@ import { AgentTool } from "@mariozechner/pi-agent-core";
 import { Static, TSchema, Type } from "@mariozechner/pi-ai";
 import { dateOf, ensureDir } from "../util.js";
 import { DoneWhen } from "../ledger/types.js";
+import { checkTag } from "../github.js";
 import { LedgerError } from "../ledger/ledger.js";
 import { LeadContext, SubagentStarter, NotAvailableYet, SharedContext, ToolContext, WorkerPort } from "./context.js";
 
@@ -74,8 +75,11 @@ const memorySearch = (ctx: Shared) =>
     (a) => ctx.memory.search(a.query, a.limit ?? 8).map((r) => `${r.path}: ${r.snippet}`).join("\n") || "no matches");
 
 const SUPERAGENT_MEMORY_KINDS = ["memory", "handoff", "log", "proposal", "decision", "verdict", "thread_summary"];
-/** A lead writes what it learned and nothing the superagent's books or the owner's rules are made of. */
-const LEAD_MEMORY_KINDS = ["memory", "handoff", "log", "thread_summary"];
+/**
+ * A lead writes what it learned, and a proposal (docs/design.md: "its lead writes a proposal into proposals/"; a
+ * proposal is a new file, not a rule). Not the superagent's books (decision, verdict) and never the rules.
+ */
+const LEAD_MEMORY_KINDS = ["memory", "handoff", "log", "proposal", "thread_summary"];
 
 const memoryWrite = (ctx: Shared, kinds: string[]) =>
   mk("memory_write",
@@ -115,7 +119,7 @@ function leadRepo(ctx: LeadContext, repo: string, mode: "read" | "write"): strin
   if (ctx.repos.includes(repo)) return repo;
   if (ctx.upstream.includes(repo)) {
     if (mode === "read") return repo;
-    throw new Error(`refused: ${repo} is upstream of this lead and read-only; ask the upstream lead or open an issue there instead`);
+    throw new Error(`refused: ${repo} is upstream of this lead and read-only; ask the upstream lead with upstream_request instead`);
   }
   throw new Error(`refused: ${repo} is not one of this lead's repositories${ctx.upstream.length ? " or its upstream" : ""} (${[...ctx.repos, ...ctx.upstream].join(", ") || "none"})`);
 }
@@ -171,8 +175,8 @@ const leadGh = (ctx: LeadContext) =>
         case "pr_create": { const r = leadRepo(ctx, a.repo, "write"); return `created ${await ctx.gh.createPr(r, { title: req(a.title, "title"), body: a.body ?? "", head: req(a.head, "head"), base: req(a.base, "base"), draft: a.draft })}`; }
         case "edit": { const r = leadRepo(ctx, a.repo, "write"); await ctx.gh.edit(r, kind(), need(), { title: a.title, body: a.body }); return "edited"; }
         case "close": { const r = leadRepo(ctx, a.repo, "write"); await ctx.gh.close(r, kind(), need(), { reason: a.reason, comment: a.body }); return "closed"; }
-        case "tag": { const r = leadRepo(ctx, a.repo, "write"); await ctx.gh.createTag(r, req(a.tag, "tag"), req(a.sha, "sha")); return `tag ${a.tag} created`; }
-        case "release": { const r = leadRepo(ctx, a.repo, "write"); return `released ${await ctx.gh.createRelease(r, req(a.tag, "tag"), { title: a.title, notes: a.body ?? "", draft: a.draft, prerelease: a.prerelease })}`; }
+        case "tag": { const r = leadRepo(ctx, a.repo, "write"); await ctx.gh.createTag(r, checkTag(req(a.tag, "tag")), req(a.sha, "sha")); return `tag ${a.tag} created`; }
+        case "release": { const r = leadRepo(ctx, a.repo, "write"); return `released ${await ctx.gh.createRelease(r, checkTag(req(a.tag, "tag")), { title: a.title, notes: a.body ?? "", draft: a.draft, prerelease: a.prerelease })}`; }
         default: throw new Error(`refused: gh action "${a.action}" is not allowed${GH_REFUSED[a.action] ? `: ${GH_REFUSED[a.action]}` : ""}. Allowed: pr, issue, open, comment, label, unlabel, issue_create, pr_create, edit, close, tag, release`);
       }
     });
@@ -233,6 +237,8 @@ const upstreamRequest = (ctx: LeadContext) =>
       leadRepo(ctx, a.repo, "read");
       if (!ctx.upstream.includes(a.repo)) throw new Error(`refused: ${a.repo} is one of your own repositories, not upstream; change it yourself`);
       const until = a.until ?? new Date(ctx.clock().getTime() + 86_400_000).toISOString();
+      // Before anything is sent or planned: a bad date must not leave a request out and a step stuck in `todo`.
+      if (Number.isNaN(Date.parse(until))) throw new LedgerError(`until is not a date: ${a.until}`);
       const when = a.done_when as DoneWhen;
       // The plan is created before anything is sent: the ledger raises on a condition it cannot hold.
       if (a.blocks && !ctx.ledger.step(a.blocks)) throw new LedgerError(`no such step: ${a.blocks}`);
@@ -252,7 +258,7 @@ const upstreamRequest = (ctx: LeadContext) =>
     });
 
 /** A lead starts a subagent only for a PR of its own repositories. */
-const leadSubagent = (ctx: LeadContext) => subagentTool(ctx, ctx.subagents, (r) => leadRepo(ctx, r, "write"));
+const leadSubagent = (ctx: LeadContext) => subagentTool(ctx, ctx.subagents, (r) => leadRepo(ctx, r, "write"), ctx.repos);
 
 // ---- the table -----------------------------------------------------------------------
 export type Role = "superagent" | "lead";
@@ -352,12 +358,12 @@ function superagentOnly(ctx: ToolContext): AgentTool<any>[] {
 }
 
 /** `subagent_start`, with the role's own rule about which repositories may be named. */
-function subagentTool(ctx: Shared, starter: SubagentStarter, allowRepo: (repo: string) => string): AgentTool<any> {
+function subagentTool(ctx: Shared, starter: SubagentStarter, allowRepo: (repo: string) => string, repos?: string[]): AgentTool<any> {
   return mk("subagent_start", `Hand a review or other judgment to a subagent role (${Object.keys(ctx.cfg.subagents).join(", ") || "none defined"}). Returns at once; the result arrives later as a message in the thread.`,
     Type.Object({ role: Type.String(), task: Type.String({ description: "What to judge and what to look for" }), repo: opt(Type.String()), pr: opt(Type.Integer()) }),
     async (a) => {
       if (a.repo) allowRepo(a.repo);
-      const id = await starter.start({ ...a, thread: ctx.thread, parentRun: ctx.runId });
+      const id = await starter.start({ ...a, thread: ctx.thread, parentRun: ctx.runId, ...(repos ? { repos } : {}) });
       return `started subagent ${id}; its result will arrive in this thread`;
     });
 }

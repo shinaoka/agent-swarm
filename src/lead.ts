@@ -10,6 +10,7 @@ import { World } from "./ledger/checks.js";
 import { stallCheck } from "./ledger/stall.js";
 import { Scheduler } from "./scheduler.js";
 import { Ledger } from "./ledger/ledger.js";
+import { Step } from "./ledger/types.js";
 import { MatrixPort, Mention } from "./matrix/types.js";
 import { ThreadLog } from "./matrix/threadlog.js";
 import { Memory } from "./memory.js";
@@ -102,6 +103,11 @@ export function classify(body: string, fromOwner: boolean): { kind: InboundItem[
   return { kind, text: `${m[2] ? `(${m[2].trim()})\n` : ""}${body.slice(m[0].length)}` };
 }
 
+/** The own-work listing (open issues, red CI) runs at most this often, and an announced item repeats no sooner than the second. */
+const OWN_WORK_SCAN_MS = 30 * 60_000;
+const OWN_WORK_REANNOUNCE_MS = 24 * 3_600_000;
+interface OwnWork { key: string; text: string }
+
 const RETRY_BASE_MS = 5_000;
 const RETRY_MAX_MS = 300_000;
 
@@ -124,7 +130,7 @@ const STEP_WAKE_TEXT: Record<StepWakeReason, string> = {
 /**
  * The lead's program: the superagent's harness in another role, with its own memory and its own task ledger. It
  * wakes when mentioned in `#sir`, and the program wakes it when its work can move (`wakeForStep`, `wakeForWorker`,
- * `wakeForPatrol`; one lane per cause, one scheduler, the same as the superagent's). It has no worker port: it
+ * `wakeForPatrol`; ready work in one lane, one scheduler, the same as the superagent's). It has no worker port: it
  * cannot start an agent, and nothing here starts a superagent run.
  */
 export class LeadDaemon {
@@ -144,6 +150,8 @@ export class LeadDaemon {
   private stopTicks?: () => void;
   private ticking = false;
   private lastStallText = "";
+  private lastOwnScan = -Infinity;
+  private announced = new Map<string, number>();
   private pending: Entry[] = [];
   private dispatched = new Set<string>();
   private retries = new Map<string, { m: Mention; entry: Entry; attempts: number; due: number }>();
@@ -204,14 +212,65 @@ export class LeadDaemon {
   // ---- the program wakes the lead ------------------------------------------------
 
   /**
-   * The one entry point for "this step can move". The lead's own check calls it for `ready` and `stalled`; the
-   * ledger v2 (item 4) calls it for the rest. A step that does not exist or is finished is not woken for.
+   * The entry point for one step that can move (the events of ledger v2 call it). All ready work shares ONE lane,
+   * `job:work`, so a woken lead is one run that decides what to do; a lane per step would start N unordered runs,
+   * each able to ask for a worker. A step that does not exist or is finished is not woken for.
    */
   wakeForStep(stepId: string, reason: StepWakeReason | "stalled", detail?: string): Dispatch | "ignored" {
     const s = this.ledger.step(stepId);
     if (!s || s.state === "done" || s.state === "dropped") return "ignored";
     const why = reason === "stalled" ? "" : STEP_WAKE_TEXT[reason];
-    return this.lanes.dispatch(`job:step-${stepId}`, { kind: reason === "stalled" ? "stall" : "step_ready", text: `Step ${s.id} "${s.title}" [${s.state}] (plan ${s.plan}): ${why}${detail ? `\n${detail}` : ""}` });
+    return this.lanes.dispatch("job:work", { kind: reason === "stalled" ? "stall" : "step_ready", text: `Step ${s.id} "${s.title}" [${s.state}] (plan ${s.plan}): ${why}${detail ? `\n${detail}` : ""}` });
+  }
+
+  /**
+   * One item for everything that can move after a check: the steps the program just settled, the steps newly
+   * ready, and the own work nobody has planned. Ready steps are listed oldest first. Where priority goes: when the
+   * ledger v2 gives a step a priority, sort by (priority, updated) here and nowhere else.
+   */
+  private wakeForWork(w: { finished: Step[]; ready: Step[]; own: OwnWork[] }): Dispatch | "ignored" {
+    const ready = w.ready.map((s, i) => ({ s, i })).sort((x, y) => Date.parse(x.s.updated) - Date.parse(y.s.updated) || x.i - y.i).map((x) => x.s);
+    const parts: string[] = [];
+    if (w.finished.length) parts.push(`The program settled these steps as done (the world met their condition): report what matters in #sir.\n${w.finished.map((s) => `- ${s.id} "${s.title}" (plan ${s.plan})`).join("\n")}`);
+    if (ready.length) parts.push(`${STEP_WAKE_TEXT.ready} Oldest first:\n${ready.map((s) => `- ${s.id} "${s.title}" [${s.state}] (plan ${s.plan})${s.detail ? `: ${s.detail}` : ""}`).join("\n")}`);
+    if (w.own.length) parts.push(`Your own work with no step yet (no ledger step names it): plan each or close it with a reason.\n${w.own.map((o) => `- ${o.text}`).join("\n")}`);
+    if (!parts.length) return "ignored";
+    return this.lanes.dispatch("job:work", { kind: "step_ready", text: parts.join("\n\n") });
+  }
+
+  /**
+   * Open issues and red default-branch CI of its repositories that no ledger step has. Cost: two `gh` calls per
+   * repository, so the listing runs at most every OWN_WORK_SCAN_MS (not every ten-minute tick), and an item already
+   * announced is not announced again for OWN_WORK_REANNOUNCE_MS, even if the lead declined to plan it.
+   */
+  private async ownWork(): Promise<OwnWork[]> {
+    const now = this.clock().getTime();
+    if (now - this.lastOwnScan < OWN_WORK_SCAN_MS) return [];
+    this.lastOwnScan = now;
+    const steps = this.ledger.steps();
+    const text = (s: Step) => `${s.title}\n${s.detail}\n${s.links.join("\n")}`;
+    const found: OwnWork[] = [];
+    for (const repo of this.lead.repos) {
+      try {
+        const { issues } = await this.gh.listOpen(repo);
+        for (const i of issues) {
+          const ref = `${repo}#${i.number}`;
+          const mention = { test: (t: string) => new RegExp(`${ref.replace(/[^\w#]/g, "\\$&")}(?!\\d)`).test(t) };
+          const has = steps.some((s) => (s.done_when.type === "issue_closed" && s.done_when.repo === repo && s.done_when.issue === i.number) || mention.test(text(s)));
+          if (!has) found.push({ key: `issue:${repo}#${i.number}`, text: `issue ${repo}#${i.number} "${i.title}" ${i.url}` });
+        }
+      } catch (e) { this.log(`own work: issues of ${repo}: ${(e as Error).message}`); }
+      try {
+        for (const r of await this.gh.redDefaultBranch(repo)) {
+          // Only an active step counts for CI: a finished one met an earlier red.
+          const has = steps.some((s) => s.state !== "done" && s.state !== "dropped" && s.done_when.type === "ci_green" && s.done_when.repo === repo && (!s.done_when.workflow || s.done_when.workflow === r.workflow));
+          if (!has) found.push({ key: `ci:${repo}:${r.workflow}`, text: `red CI on the default branch of ${repo}: workflow "${r.workflow}" ${r.url}` });
+        }
+      } catch (e) { this.log(`own work: CI of ${repo}: ${(e as Error).message}`); }
+    }
+    const fresh = found.filter((f) => now - (this.announced.get(f.key) ?? -Infinity) >= OWN_WORK_REANNOUNCE_MS);
+    for (const f of fresh) this.announced.set(f.key, now);
+    return fresh;
   }
 
   /** One of its workers finished or died. The program knows it; the lead decides what follows. */
@@ -227,7 +286,8 @@ export class LeadDaemon {
   /** The ten-minute check of its own ledger: settles what the world settled, wakes for what is ready or stalled. */
   async stallTick(): Promise<void> {
     const rep = await stallCheck(this.ledger, this.world, this.memory, this.cfg.project.stall, this.clock());
-    for (const s of rep.ready) this.wakeForStep(s.id, "ready", s.detail);
+    // One item, one lane: what was settled (a merged PR is reported in #sir), what is ready, and own work with no step.
+    this.wakeForWork({ finished: rep.finished, ready: rep.ready, own: await this.ownWork() });
     const lines = rep.stalled.map((s) => `STALLED: ${s.detail}`);
     if (!lines.length) { this.lastStallText = ""; return; }
     const text = `The stall check reports. For each stalled step: act, set waiting with a reason and until, or move it to needs_owner with one question. For an instruction without a task, plan it or decline it.\n${lines.join("\n")}`;

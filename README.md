@@ -112,10 +112,10 @@ repository with the superagent memory's layout and a `.lead` marker file; its cu
 marker (another lead's too). It is woken by a mention in `#sir` from the owner or the `askers` (the superagent, other leads and its own
 workers; anyone else is not answered; Koushi's wake filter is the hard boundary, this list the soft one), **and by the
 program when its work can move**: its own ten-minute check wakes it for a step that became `ready` and for what is
-stalled, and `wakeForWorker`, `wakeForPatrol` and `wakeForStep` (one entry point each, in `src/lead.ts`) wake it for a
+stalled, and `wakeForWorker`, `wakeForPatrol` and `wakeForStep` (three entry points, in `src/lead.ts`; the step reasons share `wakeForStep`, and all ready work shares one lane) wake it for a
 worker that finished or died, a patrol change, and a step whose ball came back, whose worker request was answered or
 that got a GitHub event. The last three are wired but nothing calls them until the ledger v2 lands. Every open issue and
-every red CI on a default branch of its repositories is its work. No plan needs the owner's approval.
+every red CI on a default branch of its repositories is its work: the ten-minute check lists those that no ledger step names (at most every thirty minutes, an item once a day) and wakes it with them. No plan needs the owner's approval.
 
 It learns from messages on the same lane. A message whose first line is `lead-input: debrief <job>` (a worker's report),
 `lead-input: patrol-diff <gate>` (the difference a gate found) or `lead-input: worker-event <finished|died> <worker>` is recorded in its memory; any other message is a
