@@ -122,31 +122,58 @@ function leadRepo(ctx: LeadContext, repo: string, mode: "read" | "write"): strin
 
 const cap = (s: string, n = 60_000) => (s.length > n ? s.slice(0, n) + "\n[truncated]" : s);
 
-/** A lead writes to Matrix only as a reply in the thread it was woken in, to the room that thread lives in. */
+/**
+ * A lead writes to Matrix in two ways and nowhere else: a reply in the thread it was woken in (to the room that
+ * thread lives in), and a report, a new top-level message in `#sir`, the shared room. A run the program started
+ * (a ready step, a worker event) has no thread, so everything it sends is a report. A lead posts the results of its
+ * repositories itself, not through the superagent.
+ */
 const leadReply = (ctx: LeadContext) =>
-  mk("matrix_send", "Reply in the thread you were woken in. You cannot write anywhere else. `mentions` is required: the Matrix ids to wake (whoever must act on it), [] for nobody.",
-    Type.Object({ body: Type.String(), mentions: Type.Array(Type.String(), { description: "Matrix user ids this reply wakes; [] for nobody" }) }),
+  mk("matrix_send", "Reply in the thread you were woken in, or with `report: true` post a new message in #sir (the shared room): results of your repositories, a worker request, a question to the owner. A run without a thread can only report. You cannot write anywhere else. `mentions` is required: the Matrix ids to wake (whoever must act on it), [] for nobody.",
+    Type.Object({ body: Type.String(), mentions: Type.Array(Type.String(), { description: "Matrix user ids this message wakes; [] for nobody" }), report: opt(Type.Boolean({ description: "a new top-level message in #sir instead of a thread reply" })) }),
     async (a) => {
-      const room = ctx.thread && ctx.replyRoom;
-      if (!room || !ctx.thread) throw new Error("nothing to reply to: this run has no thread");
-      const { eventId } = await ctx.matrix.send({ roomId: room, threadRoot: ctx.thread, body: a.body, mentions: a.mentions });
-      ctx.threadLog.add(ctx.thread, { eventId, senderId: ctx.cfg.project.matrix.accountId, timestampMs: ctx.clock().getTime(), body: a.body, from: "agent" });
+      const reply = !a.report && ctx.thread && ctx.replyRoom;
+      const roomId = reply ? ctx.replyRoom! : ctx.cfg.project.matrix.ownerRoom;
+      const threadRoot = reply ? ctx.thread : undefined;
+      const { eventId } = await ctx.matrix.send({ roomId, threadRoot, body: a.body, mentions: a.mentions });
+      ctx.threadLog.add(threadRoot ?? eventId, { eventId, senderId: ctx.cfg.project.matrix.accountId, timestampMs: ctx.clock().getTime(), body: a.body, from: "agent" });
       ctx.onOwnerReply();
       return `sent ${eventId}`;
     });
 
+/** Why a `gh` action is refused, for the ones a lead might reasonably try. */
+const GH_REFUSED: Record<string, string> = {
+  merge: "merging is `pr_merge`, which the program checks first (CI green, an approval for the head commit)",
+  review: "a review is a subagent's or a worker's verdict; a lead records none", approve: "a review is a subagent's or a worker's verdict; a lead records none",
+  delete: "a lead deletes nothing on GitHub", reopen: "a lead opens a new issue instead of reopening", api: "there is no free-form API call; use the actions listed",
+};
+
 const leadGh = (ctx: LeadContext) =>
-  mk("gh", "GitHub metadata of your repositories and your upstream: state, checks, reviews, labels, titles. Actions: pr, issue, open (open PRs and issues), comment, label. Comments and labels only on your own repositories; upstream is read-only.",
-    Type.Object({ action: Type.String(), repo: Type.String(), number: opt(Type.Integer()), body: opt(Type.String()), label: opt(Type.String()) }),
+  mk("gh", "GitHub on your repositories and your upstream. Read anywhere (own and upstream): pr, issue, open (open PRs and issues). Write on your own repositories only: comment, label, unlabel, issue_create, pr_create (from a branch that exists), edit (title/body of an issue or PR), close (an issue or PR), tag (a lightweight tag at a commit), release. Upstream is read-only. Merging is `pr_merge`; reviews are not yours; nothing is deleted.",
+    Type.Object({
+      action: Type.String(), repo: Type.String(), number: opt(Type.Integer()), body: opt(Type.String()), label: opt(Type.String()),
+      title: opt(Type.String()), kind: opt(Type.String({ description: "issue | pr, for edit and close" })), labels: opt(Type.Array(Type.String())),
+      head: opt(Type.String({ description: "pr_create: the branch" })), base: opt(Type.String({ description: "pr_create: the target branch" })), draft: opt(Type.Boolean()),
+      reason: opt(Type.String({ description: "close of an issue: completed | not planned" })), tag: opt(Type.String()), sha: opt(Type.String()), prerelease: opt(Type.Boolean()),
+    }),
     async (a) => {
       const need = () => { if (a.number === undefined) throw new Error("number is required"); return a.number; };
+      const req = <T>(v: T | undefined, what: string): T => { if (v === undefined || v === "") throw new Error(`${what} is required`); return v; };
+      const kind = (): "issue" | "pr" => { if (a.kind !== "issue" && a.kind !== "pr") throw new Error("kind is required: issue or pr"); return a.kind; };
       switch (a.action) {
         case "pr": return text(await ctx.gh.pr(leadRepo(ctx, a.repo, "read"), need()));
         case "issue": return text(await ctx.gh.issue(leadRepo(ctx, a.repo, "read"), need()));
         case "open": return text(await ctx.gh.listOpen(leadRepo(ctx, a.repo, "read")));
-        case "comment": { const r = leadRepo(ctx, a.repo, "write"); if (!a.body) throw new Error("body is required"); await ctx.gh.comment(r, need(), a.body); return "commented"; }
-        case "label": { const r = leadRepo(ctx, a.repo, "write"); if (!a.label) throw new Error("label is required"); await ctx.gh.addLabel(r, need(), a.label); return "labelled"; }
-        default: throw new Error(`unknown action: ${a.action}`);
+        case "comment": { const r = leadRepo(ctx, a.repo, "write"); await ctx.gh.comment(r, need(), req(a.body, "body")); return "commented"; }
+        case "label": { const r = leadRepo(ctx, a.repo, "write"); await ctx.gh.addLabel(r, need(), req(a.label, "label")); return "labelled"; }
+        case "unlabel": { const r = leadRepo(ctx, a.repo, "write"); await ctx.gh.removeLabel(r, need(), req(a.label, "label")); return "label removed"; }
+        case "issue_create": { const r = leadRepo(ctx, a.repo, "write"); return `created ${await ctx.gh.createIssue(r, { title: req(a.title, "title"), body: a.body ?? "", labels: a.labels })}`; }
+        case "pr_create": { const r = leadRepo(ctx, a.repo, "write"); return `created ${await ctx.gh.createPr(r, { title: req(a.title, "title"), body: a.body ?? "", head: req(a.head, "head"), base: req(a.base, "base"), draft: a.draft })}`; }
+        case "edit": { const r = leadRepo(ctx, a.repo, "write"); await ctx.gh.edit(r, kind(), need(), { title: a.title, body: a.body }); return "edited"; }
+        case "close": { const r = leadRepo(ctx, a.repo, "write"); await ctx.gh.close(r, kind(), need(), { reason: a.reason, comment: a.body }); return "closed"; }
+        case "tag": { const r = leadRepo(ctx, a.repo, "write"); await ctx.gh.createTag(r, req(a.tag, "tag"), req(a.sha, "sha")); return `tag ${a.tag} created`; }
+        case "release": { const r = leadRepo(ctx, a.repo, "write"); return `released ${await ctx.gh.createRelease(r, req(a.tag, "tag"), { title: a.title, notes: a.body ?? "", draft: a.draft, prerelease: a.prerelease })}`; }
+        default: throw new Error(`refused: gh action "${a.action}" is not allowed${GH_REFUSED[a.action] ? `: ${GH_REFUSED[a.action]}` : ""}. Allowed: pr, issue, open, comment, label, unlabel, issue_create, pr_create, edit, close, tag, release`);
       }
     });
 
@@ -185,6 +212,43 @@ const prMerge = (ctx: LeadContext) =>
       leadRepo(ctx, a.repo, "write");
       if (!ctx.merges) throw new NotAvailableYet("pr_merge", "the checked merge is not available yet; leave the merge to a worker or the owner");
       return ctx.merges.merge({ repo: a.repo, pr: a.number });
+    });
+
+/**
+ * Ask the lead of an upstream repository for a change. Against the phase-1 ledger this is two things, both real:
+ * a request message in `#sir` that wakes the upstream lead, and a linked `waiting` step in the requester's own
+ * ledger whose completion is a condition the program can check. The step in the UPSTREAM lead's ledger ("requested
+ * by lead A") is not created: a ledger is one lead's own and no lead writes another's. That arrives with the
+ * ledger v2 (item 4), and the answer says so; it never reports a success it did not have.
+ */
+const upstreamRequest = (ctx: LeadContext) =>
+  mk("upstream_request", "Ask the lead of an upstream repository for a change. Posts the request in #sir to wake that lead (`to`: its Matrix id) and adds a linked waiting step to your own ledger, completed when `done_when` (what you will observe upstream: a merged PR, a closed issue, a tag, a release) holds. Upstream is never changed by you.",
+    Type.Object({
+      repo: Type.String({ description: "the upstream repository the change is for" }), to: Type.String({ description: "Matrix id of the upstream lead" }),
+      title: Type.String(), brief: Type.String({ description: "what you need and why" }),
+      done_when: DoneWhenSchema, until: opt(Type.String({ description: "ISO 8601 time to check again; default one day" })),
+      blocks: opt(Type.String({ description: "id of your own step this request blocks" })),
+    }),
+    async (a) => {
+      leadRepo(ctx, a.repo, "read");
+      if (!ctx.upstream.includes(a.repo)) throw new Error(`refused: ${a.repo} is one of your own repositories, not upstream; change it yourself`);
+      const until = a.until ?? new Date(ctx.clock().getTime() + 86_400_000).toISOString();
+      const when = a.done_when as DoneWhen;
+      // The plan is created before anything is sent: the ledger raises on a condition it cannot hold.
+      if (a.blocks && !ctx.ledger.step(a.blocks)) throw new LedgerError(`no such step: ${a.blocks}`);
+      const plan = ctx.ledger.createPlan({ title: `Upstream: ${a.title}`, thread: ctx.thread, steps: [{ title: `${a.repo}: ${a.title}`, detail: a.brief, done_when: when, owner_of_step: `upstream:${a.repo}` }] }, ctx.actor);
+      const step = plan.steps[0];
+      let eventId: string;
+      try {
+        ({ eventId } = await ctx.matrix.send({ roomId: ctx.cfg.project.matrix.ownerRoom, body: `Upstream request from ${ctx.actor} for ${a.repo}: ${a.title}\n\n${a.brief}\n\n(I wait for: ${JSON.stringify(when)}; my step ${step.id}.)`, mentions: [a.to] }));
+      } catch (e) {
+        ctx.ledger.setState(step.id, "dropped", { actor: ctx.actor, reason: `the request could not be sent: ${(e as Error).message}` });
+        throw e;
+      }
+      ctx.ledger.addLink(step.id, `upstream-request:${a.repo}:${eventId}`, ctx.actor);
+      ctx.ledger.setState(step.id, "waiting", { actor: ctx.actor, waiting_on: `${a.to} (upstream ${a.repo}), request ${eventId}`, until });
+      if (a.blocks) ctx.ledger.addLink(a.blocks, `waits-for:${step.id}`, ctx.actor);
+      return text({ requested: eventId, my_waiting_step: step.id, upstream_ledger_step: "not created: no lead writes another's ledger until the ledger v2; the request message is what the upstream lead sees" });
     });
 
 /** A lead starts a subagent only for a PR of its own repositories. */
@@ -227,6 +291,7 @@ export const TOOL_TABLE: Record<string, ToolEntry> = {
   config_read: { superagent: of(superagentOnly, "config_read"), lead: (c) => scratchAndConfig(c).find((t) => t.name === "config_read")! },
   worker_request: { lead: workerRequest },
   pr_merge: { lead: prMerge },
+  upstream_request: { lead: upstreamRequest },
 };
 
 /** The tool names of a role, in table order. */
@@ -328,23 +393,22 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
         if (!a.title || !a.steps?.length) throw new LedgerError("title and steps are required");
         const { plan, steps } = ledger.createPlan({ title: a.title, thread: ctx.thread, instruction: a.instruction, steps: a.steps.map((s: any) => ({ ...ownedBy(s), done_when: s.done_when as DoneWhen })) }, actor);
         if (a.instruction) setInstruction(a.instruction, "planned", { plan: plan.id });
-        return text({ plan, steps: steps.map((s) => ({ id: s.id, title: s.title, after: s.after, state: s.state })), note: plan.approved ? "single step: no approval needed" : "show this plan to the owner; approve it with task_update when they agree" });
+        return text({ plan, steps: steps.map((s) => ({ id: s.id, title: s.title, after: s.after, state: s.state })) });
       }),
     mk("task_add", "Add a step to an existing plan.",
       Type.Object({ plan: Type.String(), ...StepSchema.properties }),
       (a) => text(ledger.addStep(a.plan, ownedBy(a) as any, actor))),
-    mk("task_update", "Change the ledger. Step: set `step` and `to` (todo steps start with active). Plan: `plan` with approve:true and owner_event. Other fields: link, pr (fills the PR number of the condition), clear_flag.",
+    mk("task_update", "Change the ledger. Step: set `step` and `to` (todo steps start with active). Plan: `plan` with clear_flag and owner_event. Other fields: link, pr (fills the PR number of the condition), clear_flag.",
       Type.Object({
         step: opt(Type.String()), to: opt(Type.String({ description: "active | waiting | needs_owner | done | dropped" })),
         reason: opt(Type.String()), waiting_on: opt(Type.String()), until: opt(Type.String({ description: "ISO 8601 time to check again" })),
         question: opt(Type.String()), evidence: opt(Type.String({ description: "for owner_confirms: the owner's Matrix event id" })),
         link: opt(Type.String()), pr: opt(Type.Integer()),
-        plan: opt(Type.String()), approve: opt(Type.Boolean()), clear_flag: opt(Type.Boolean()), owner_event: opt(Type.String()),
+        plan: opt(Type.String()), clear_flag: opt(Type.Boolean()), owner_event: opt(Type.String()),
       }),
       (a) => {
         const out: string[] = [];
         if (a.plan) {
-          if (a.approve) { ledger.approvePlan(a.plan, a.owner_event ?? "", actor); out.push(`plan ${a.plan} approved`); }
           if (a.clear_flag) { ledger.clearFlag(a.plan, a.owner_event ?? ""); out.push(`plan ${a.plan} flag cleared`); }
         }
         if (a.step) {
@@ -355,7 +419,7 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
             out.push(`${s.id} is now ${s.state}`);
           }
         }
-        if (!out.length) throw new LedgerError("nothing to do: give step+to, or plan+approve");
+        if (!out.length) throw new LedgerError("nothing to do: give step+to, or plan+clear_flag");
         return out.join("; ");
       }),
     mk("task_query", "Read the ledger. view: plans | steps | needs_owner | history | instructions.",

@@ -3,8 +3,12 @@ import { dirname, join, resolve } from "node:path";
 import { StreamFn } from "@mariozechner/pi-agent-core";
 import { Model } from "@mariozechner/pi-ai";
 import { LeadConfig, LoadedConfig, loadConfig, loadLead } from "./config.js";
-import { GhCli, GithubApi, GithubReader } from "./github.js";
-import { Lanes } from "./lanes.js";
+import { GateRunner, gateExitCode, makeGateRunner } from "./gates/run.js";
+import { GhCli, GithubApi, GithubReader, GithubWriter, HttpRegistry, PackageRegistry } from "./github.js";
+import { Dispatch, Lanes } from "./lanes.js";
+import { World } from "./ledger/checks.js";
+import { stallCheck } from "./ledger/stall.js";
+import { Scheduler } from "./scheduler.js";
 import { Ledger } from "./ledger/ledger.js";
 import { MatrixPort, Mention } from "./matrix/types.js";
 import { ThreadLog } from "./matrix/threadlog.js";
@@ -14,7 +18,7 @@ import { leadPrompt } from "./prompt.js";
 import { InboundItem, executeRun } from "./run.js";
 import { buildContext } from "./session.js";
 import { Spend } from "./spend.js";
-import { cursorState, spendState } from "./state.js";
+import { cursorState, jobState, spendState } from "./state.js";
 import { SubagentRunner } from "./subagents.js";
 import { LeadContext, MergePort, WorkerRequestPort } from "./tools/context.js";
 import { buildLeadTools } from "./tools/index.js";
@@ -66,7 +70,11 @@ export interface LeadOptions {
   /** Directories known to be the superagent's memory; the lead refuses to start on any of them. */
   superagentMemory?: string[];
   matrix: MatrixPort;
-  gh?: GithubApi & GithubReader;
+  gh?: GithubApi & GithubReader & GithubWriter;
+  packages?: PackageRegistry;
+  gateRunner?: GateRunner;
+  /** Call `fn` every `ms`; returns the stop function. Tests inject one that fires by hand. */
+  interval?: (fn: () => void, ms: number) => () => void;
   ghTimeoutMs?: number;
   resolveModel?: (spec: string) => Model<any>;
   streamFn?: StreamFn;
@@ -77,8 +85,8 @@ export interface LeadOptions {
   log?: (m: string) => void;
 }
 
-/** A message may open with a line naming what it is: `lead-input: debrief` or `lead-input: patrol-diff <gate>`. */
-const HEADER = /^\s*lead-input:\s*(debrief|patrol-diff)\b[ \t]*([^\n]*)\n?/i;
+/** A message may open with a line naming what it is: `lead-input: debrief`, `lead-input: patrol-diff <gate>` or `lead-input: worker-event <finished|died> <worker>`. */
+const HEADER = /^\s*lead-input:\s*(debrief|patrol-diff|worker-event)\b[ \t]*([^\n]*)\n?/i;
 
 /**
  * Two ways a lead learns arrive as ordinary messages on the same lane, with a kind, rather than as a separate
@@ -89,7 +97,8 @@ const HEADER = /^\s*lead-input:\s*(debrief|patrol-diff)\b[ \t]*([^\n]*)\n?/i;
 export function classify(body: string, fromOwner: boolean): { kind: InboundItem["kind"]; text: string } {
   const m = HEADER.exec(body);
   if (!m) return { kind: fromOwner ? "owner" : "ask", text: body };
-  const kind = m[1].toLowerCase() === "debrief" ? "debrief" : "patrol_diff";
+  const k = m[1].toLowerCase();
+  const kind = k === "debrief" ? "debrief" : k === "worker-event" ? "worker_event" : "patrol_diff";
   return { kind, text: `${m[2] ? `(${m[2].trim()})\n` : ""}${body.slice(m[0].length)}` };
 }
 
@@ -99,9 +108,24 @@ const RETRY_MAX_MS = 300_000;
 type Entry = { cursor: string; eventId: string | null; done: boolean };
 
 /**
+ * Why the program wakes a lead for one step. `ready` and `stalled` come from the lead's ten-minute check of its own
+ * ledger and are live. The others are the events of ledger v2 (item 4) and of the worker and GitHub plumbing
+ * (items 2 and 3): `wakeForStep` accepts them, and nothing calls it with them yet.
+ */
+export type StepWakeReason = "ready" | "ball_returned" | "request_answered" | "github_event";
+
+const STEP_WAKE_TEXT: Record<StepWakeReason, string> = {
+  ready: "A step became ready: take it, in priority order, and ask for a worker or do what it needs.",
+  ball_returned: "The ball came back to you on this step: decide the next move.",
+  request_answered: "Your worker request for this step was answered: brief the worker and follow it.",
+  github_event: "A GitHub event (review, CI, merge) arrived on this step: read it and move the step.",
+};
+
+/**
  * The lead's program: the superagent's harness in another role, with its own memory and its own task ledger. It
- * wakes when mentioned, runs, answers and ends. It has no scheduler yet and no worker port: it cannot start an
- * agent, and nothing here starts a superagent run.
+ * wakes when mentioned in `#sir`, and the program wakes it when its work can move (`wakeForStep`, `wakeForWorker`,
+ * `wakeForPatrol`; one lane per cause, one scheduler, the same as the superagent's). It has no worker port: it
+ * cannot start an agent, and nothing here starts a superagent run.
  */
 export class LeadDaemon {
   readonly cfg: LoadedConfig;
@@ -114,7 +138,12 @@ export class LeadDaemon {
   readonly spend: Spend;
   private cursors;
   private threadLog: ThreadLog;
-  private gh: GithubApi & GithubReader;
+  private gh: GithubApi & GithubReader & GithubWriter;
+  private world: World;
+  readonly scheduler: Scheduler;
+  private stopTicks?: () => void;
+  private ticking = false;
+  private lastStallText = "";
   private pending: Entry[] = [];
   private dispatched = new Set<string>();
   private retries = new Map<string, { m: Mention; entry: Entry; attempts: number; due: number }>();
@@ -146,6 +175,14 @@ export class LeadDaemon {
     this.threadLog = new ThreadLog(o.stateDir);
     this.gh = o.gh ?? new GhCli(o.ghTimeoutMs);
     this.resolve = o.resolveModel ?? ((spec) => defaultResolveModel(spec, this.cfg.project.custom));
+    const gateRunner = o.gateRunner ?? makeGateRunner(o.configDir, this.gh, this.cfg.project.github.members);
+    this.world = { gh: this.gh, packages: o.packages ?? new HttpRegistry(), gate: gateExitCode(gateRunner) };
+    // The same Scheduler class as the superagent's, with the one internal job a lead needs: the check of its own ledger.
+    this.scheduler = new Scheduler({
+      memory: this.memory, state: jobState(o.stateDir), clock: this.clock, runGate: gateRunner, log: this.log,
+      busy: (id) => this.lanes.isBusy(`job:${id}`), start: () => {},
+    });
+    this.scheduler.setJobs([{ id: "stall-check", schedule: "*/10 * * * *", prompt: "", report: "on-change", internal: () => this.stallTick() }]);
     this.lanes = new Lanes((lane, first, inbox) => this.run(lane, first, inbox), this.log);
     this.subagents = new SubagentRunner({
       cfg: this.cfg, memory: this.memory, ledger: this.ledger, gh: this.gh, reader: this.gh, clock: this.clock, spend: this.spend,
@@ -162,6 +199,47 @@ export class LeadDaemon {
    */
   private mayWake(senderId: string): boolean {
     return senderId === this.cfg.project.matrix.ownerId || this.lead.askers.includes(senderId);
+  }
+
+  // ---- the program wakes the lead ------------------------------------------------
+
+  /**
+   * The one entry point for "this step can move". The lead's own check calls it for `ready` and `stalled`; the
+   * ledger v2 (item 4) calls it for the rest. A step that does not exist or is finished is not woken for.
+   */
+  wakeForStep(stepId: string, reason: StepWakeReason | "stalled", detail?: string): Dispatch | "ignored" {
+    const s = this.ledger.step(stepId);
+    if (!s || s.state === "done" || s.state === "dropped") return "ignored";
+    const why = reason === "stalled" ? "" : STEP_WAKE_TEXT[reason];
+    return this.lanes.dispatch(`job:step-${stepId}`, { kind: reason === "stalled" ? "stall" : "step_ready", text: `Step ${s.id} "${s.title}" [${s.state}] (plan ${s.plan}): ${why}${detail ? `\n${detail}` : ""}` });
+  }
+
+  /** One of its workers finished or died. The program knows it; the lead decides what follows. */
+  wakeForWorker(worker: string, event: "finished" | "died", detail = ""): Dispatch {
+    return this.lanes.dispatch("job:worker-events", { kind: "worker_event", text: `Worker ${worker} ${event}.${detail ? `\n${detail}` : ""}`, senderId: "program" });
+  }
+
+  /** A patrol of its repositories changed: the gate's name and its difference. */
+  wakeForPatrol(gate: string, diff: string): Dispatch {
+    return this.lanes.dispatch("job:patrol", { kind: "patrol_diff", text: `(${gate})\n${diff}`, senderId: "program" });
+  }
+
+  /** The ten-minute check of its own ledger: settles what the world settled, wakes for what is ready or stalled. */
+  async stallTick(): Promise<void> {
+    const rep = await stallCheck(this.ledger, this.world, this.memory, this.cfg.project.stall, this.clock());
+    for (const s of rep.ready) this.wakeForStep(s.id, "ready", s.detail);
+    const lines = rep.stalled.map((s) => `STALLED: ${s.detail}`);
+    if (!lines.length) { this.lastStallText = ""; return; }
+    const text = `The stall check reports. For each stalled step: act, set waiting with a reason and until, or move it to needs_owner with one question. For an instruction without a task, plan it or decline it.\n${lines.join("\n")}`;
+    if (text === this.lastStallText && this.lanes.isBusy("job:stall")) return;
+    this.lastStallText = text;
+    this.lanes.dispatch("job:stall", { kind: "stall", text });
+  }
+
+  async tickSafe(): Promise<void> {
+    if (this.ticking) return;
+    this.ticking = true;
+    try { await this.scheduler.tick(); } catch (e) { this.log(`tick: ${(e as Error).message}`); } finally { this.ticking = false; }
   }
 
   // ---- Matrix in -------------------------------------------------------------
@@ -294,8 +372,12 @@ export class LeadDaemon {
     const ctx: LeadContext = {
       cfg, memory: this.memory, ledger: this.ledger, matrix: this.o.matrix, threadLog: this.threadLog, clock: this.clock, runId: id, thread, replyRoom: roomOf,
       actor: `lead:${this.lead.id}`,
-      // Narrowed on purpose: a lead's GitHub is reads, comments and labels, not the whole client (no review, no merge).
-      gh: { pr: (r, n) => this.gh.pr(r, n), issue: (r, n) => this.gh.issue(r, n), listOpen: (r) => this.gh.listOpen(r), comment: (r, n, b) => this.gh.comment(r, n, b), addLabel: (r, n, l) => this.gh.addLabel(r, n, l) },
+      // Narrowed on purpose: reads, comments, labels, issues, PRs, tags and releases; not the whole client (no review, no merge).
+      gh: {
+        pr: (r, n) => this.gh.pr(r, n), issue: (r, n) => this.gh.issue(r, n), listOpen: (r) => this.gh.listOpen(r), comment: (r, n, b) => this.gh.comment(r, n, b),
+        addLabel: (r, n, l) => this.gh.addLabel(r, n, l), removeLabel: (r, n, l) => this.gh.removeLabel(r, n, l), createIssue: (r, a) => this.gh.createIssue(r, a), createPr: (r, a) => this.gh.createPr(r, a),
+        edit: (r, k, n, a) => this.gh.edit(r, k, n, a), close: (r, k, n, a) => this.gh.close(r, k, n, a), createTag: (r, t, s) => this.gh.createTag(r, t, s), createRelease: (r, t, a) => this.gh.createRelease(r, t, a),
+      },
       reader: { prDiff: (r, n) => this.gh.prDiff(r, n), prDiscussion: (r, n) => this.gh.prDiscussion(r, n), ciLogs: (r, n) => this.gh.ciLogs(r, n), repoFile: (r, p, ref) => this.gh.repoFile(r, p, ref) },
       repos: this.lead.repos, upstream: this.lead.upstream,
       subagents: this.subagents, scratchDir, workerRequests: this.o.workerRequests, merges: this.o.merges,
@@ -337,11 +419,14 @@ export class LeadDaemon {
   async start(): Promise<void> {
     ensureDir(this.o.stateDir);
     this.log(`lead "${this.lead.name}" of "${this.cfg.project.name}", memory ${this.memory.root}`);
+    await this.scheduler.catchUp();
+    this.stopTicks = (this.o.interval ?? ((fn, ms) => { const t = setInterval(fn, ms); return () => clearInterval(t); }))(() => { void this.tickSafe(); }, 30_000);
     void this.feedLoop();
   }
 
   async stop(): Promise<void> {
     this.abort.abort();
+    this.stopTicks?.();
     await this.lanes.idle();
     this.memory.commit("stop");
   }

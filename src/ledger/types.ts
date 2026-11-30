@@ -41,7 +41,6 @@ export interface Plan {
   title: string;
   thread?: string;
   instruction?: string;
-  approved: boolean;
   needs_owner?: string; // reason, when set
   created: string;
 }
@@ -59,6 +58,7 @@ interface Base { seq: number; time: string; actor: Actor; evidence?: string }
 export type LedgerEvent = Base &
   (
     | { type: "plan_created"; plan: Plan }
+    /** Legacy: written by the phase-1 plan-approval rule, which is gone. Read when an old log replays; never written. */
     | { type: "plan_approved"; plan: string }
     | { type: "plan_flagged"; plan: string; reason: string }
     | { type: "plan_unflagged"; plan: string }

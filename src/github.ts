@@ -43,6 +43,22 @@ export interface GithubReader {
   postReview(repo: string, n: number, body: string, event: "approve" | "request_changes" | "comment"): Promise<void>;
 }
 
+/**
+ * What a lead may write on its own repositories, beyond comments and labels: issues and PRs (create, edit, close),
+ * tags and releases. No merge (that is `pr_merge`, after the program's checks), no review (that is a verdict), no delete.
+ */
+export interface GithubWriter {
+  createIssue(repo: string, a: { title: string; body: string; labels?: string[] }): Promise<string>;
+  /** A PR from a branch that already exists: a lead has no shell to push one. */
+  createPr(repo: string, a: { title: string; body: string; head: string; base: string; draft?: boolean }): Promise<string>;
+  edit(repo: string, kind: "issue" | "pr", n: number, a: { title?: string; body?: string }): Promise<void>;
+  close(repo: string, kind: "issue" | "pr", n: number, a: { reason?: string; comment?: string }): Promise<void>;
+  removeLabel(repo: string, n: number, label: string): Promise<void>;
+  /** A lightweight tag at a commit. */
+  createTag(repo: string, tag: string, sha: string): Promise<void>;
+  createRelease(repo: string, tag: string, a: { title?: string; notes: string; draft?: boolean; prerelease?: boolean }): Promise<string>;
+}
+
 export interface PackageRegistry {
   published(registry: string, name: string, version: string): Promise<boolean>;
 }
@@ -91,7 +107,7 @@ const toIssue = (repo: string, j: any): IssueMeta => ({
 });
 
 /** The `gh` command-line client. Only fixed argument templates; no free-form `gh api`. */
-export class GhCli implements GithubApi, GithubReader {
+export class GhCli implements GithubApi, GithubReader, GithubWriter {
   constructor(private timeoutMs = 60_000) {}
   private gh = (args: string[]) => ghRun(args, this.timeoutMs);
   private ghJson = async (args: string[]) => JSON.parse(await this.gh(args));
@@ -120,6 +136,28 @@ export class GhCli implements GithubApi, GithubReader {
   async comment(repo: string, n: number, body: string) { await this.gh(["issue", "comment", String(n), "-R", checkRepo(repo), "--body", body]); }
   async repoOwner(repo: string) { return (await this.gh(["api", `repos/${checkRepo(repo)}`, "--jq", ".owner.login"])).trim(); }
   async addLabel(repo: string, n: number, label: string) { await this.gh(["issue", "edit", String(n), "-R", checkRepo(repo), "--add-label", label]); }
+
+  async createIssue(repo: string, a: { title: string; body: string; labels?: string[] }) {
+    return (await this.gh(["issue", "create", "-R", checkRepo(repo), "--title", a.title, "--body", a.body, ...(a.labels ?? []).flatMap((l) => ["--label", l])])).trim();
+  }
+  async createPr(repo: string, a: { title: string; body: string; head: string; base: string; draft?: boolean }) {
+    return (await this.gh(["pr", "create", "-R", checkRepo(repo), "--title", a.title, "--body", a.body, "--head", a.head, "--base", a.base, ...(a.draft ? ["--draft"] : [])])).trim();
+  }
+  async edit(repo: string, kind: "issue" | "pr", n: number, a: { title?: string; body?: string }) {
+    if (a.title === undefined && a.body === undefined) throw new Error("nothing to edit: give title or body");
+    await this.gh([kind, "edit", String(n), "-R", checkRepo(repo), ...(a.title !== undefined ? ["--title", a.title] : []), ...(a.body !== undefined ? ["--body", a.body] : [])]);
+  }
+  async close(repo: string, kind: "issue" | "pr", n: number, a: { reason?: string; comment?: string }) {
+    const reason = kind === "issue" && a.reason ? ["--reason", a.reason] : [];
+    await this.gh([kind, "close", String(n), "-R", checkRepo(repo), ...reason, ...(a.comment ? ["--comment", a.comment] : [])]);
+  }
+  async removeLabel(repo: string, n: number, label: string) { await this.gh(["issue", "edit", String(n), "-R", checkRepo(repo), "--remove-label", label]); }
+  async createTag(repo: string, tag: string, sha: string) {
+    await this.gh(["api", "-X", "POST", `repos/${checkRepo(repo)}/git/refs`, "-f", `ref=refs/tags/${tag}`, "-f", `sha=${sha}`, "--silent"]);
+  }
+  async createRelease(repo: string, tag: string, a: { title?: string; notes: string; draft?: boolean; prerelease?: boolean }) {
+    return (await this.gh(["release", "create", tag, "-R", checkRepo(repo), "--title", a.title ?? tag, "--notes", a.notes, ...(a.draft ? ["--draft"] : []), ...(a.prerelease ? ["--prerelease"] : [])])).trim();
+  }
 
   async prDiff(repo: string, n: number) { return this.gh(["pr", "diff", String(n), "-R", checkRepo(repo)]); }
   async prDiscussion(repo: string, n: number) {

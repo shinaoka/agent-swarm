@@ -74,13 +74,13 @@ export class Ledger {
       .map((r: any) => JSON.parse(r.json) as Verdict)
       .filter((v) => v.repo === repo && v.pr === pr);
   }
-  /** Steps whose dependencies are all done, in an approved plan, still `todo`, not yet announced. */
+  /** Steps whose dependencies are all done, still `todo`, not yet announced. A plan needs nobody's approval. */
   readySteps(): Step[] {
     return this.steps({ state: "todo" }).filter((s) => !s.ready_notified && this.isStartable(s));
   }
   isStartable(s: Step): boolean {
     const p = this.plan(s.plan);
-    return !!p?.approved && !p.needs_owner && s.after.every((a) => this.step(a)?.state === "done");
+    return !!p && !p.needs_owner && s.after.every((a) => this.step(a)?.state === "done");
   }
 
   // ---- writing ---------------------------------------------------------------
@@ -92,7 +92,7 @@ export class Ledger {
     return ev;
   }
 
-  /** Create a plan with steps. A one-step plan needs no approval. */
+  /** Create a plan with steps. Its steps may start at once: the owner is asked only what the rules reserve. */
   createPlan(input: { title: string; thread?: string; instruction?: string; steps: StepInput[] }, actor: Actor): { plan: Plan; steps: Step[] } {
     if (!input.steps.length) throw new LedgerError("a plan needs at least one step");
     const planId = `p${this.plans().length + 1}`;
@@ -101,7 +101,7 @@ export class Ledger {
     for (const s of input.steps) this.validateCondition(s.done_when);
     const plan: Plan = {
       id: planId, title: input.title, thread: input.thread, instruction: input.instruction,
-      approved: input.steps.length === 1, created: iso(this.clock()),
+      created: iso(this.clock()),
     };
     this.emit({ type: "plan_created", plan, actor });
     const steps = input.steps.map((s, i) => {
@@ -139,13 +139,6 @@ export class Ledger {
     return this.step(id)!;
   }
 
-  /** The owner agreed to a multi-step plan; `ownerEvent` is the Matrix event that says so. */
-  approvePlan(planId: string, ownerEvent: string, actor: Actor): void {
-    if (!this.plan(planId)) throw new LedgerError(`no such plan: ${planId}`);
-    if (!ownerEvent) throw new LedgerError("approving a plan needs the owner's Matrix event id");
-    this.emit({ type: "plan_approved", plan: planId, actor, evidence: ownerEvent });
-  }
-
   /**
    * Move a step. `evidence` is what proves it: for `done` by the program, the check's
    * output; for `owner_confirms`, the owner's Matrix event id.
@@ -162,7 +155,6 @@ export class Ledger {
       case "todo":
         throw new LedgerError("a step does not go back to todo");
       case "active": {
-        if (!this.plan(s.plan)?.approved) throw new LedgerError(`plan ${s.plan} is not approved by the owner yet`);
         const open = s.after.filter((x) => this.step(x)?.state !== "done");
         if (open.length) throw new LedgerError(`${stepId} waits for ${open.join(", ")}`);
         break;
@@ -266,7 +258,7 @@ export class Ledger {
     };
     switch (e.type) {
       case "plan_created": putPlan(e.plan); break;
-      case "plan_approved": { const p = this.plan(e.plan); if (p) putPlan({ ...p, approved: true }); break; }
+      case "plan_approved": break; // legacy event of the phase-1 approval rule: kept so an old log replays, changes nothing
       case "plan_flagged": { const p = this.plan(e.plan); if (p) putPlan({ ...p, needs_owner: e.reason }); break; }
       case "plan_unflagged": { const p = this.plan(e.plan); if (p) { delete p.needs_owner; putPlan(p); } break; }
       case "step_added": putStep({ state: "todo", links: [], ...e.step, updated: e.time } as Step); break;

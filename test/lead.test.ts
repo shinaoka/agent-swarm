@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { LeadDaemon, assertOwnMemory, classify } from "../src/lead.js";
 import { Daemon } from "../src/daemon.js";
 import { Memory } from "../src/memory.js";
+import { FRAMEWORK_PROMPT, LEAD_PROMPT } from "../src/prompt.js";
 import { loadConfig, parseLead } from "../src/config.js";
 import { FakeGh, FakeMatrix, faux, makeConfigDir, router, tmp } from "./helpers.js";
 
@@ -235,12 +236,165 @@ describe("what reaches a lead", () => {
   });
 });
 
+describe("the program wakes the lead when its work can move", () => {
+  const room = (matrix: FakeMatrix) => matrix.sent.map((x) => [x.roomId, x.threadRoot]);
+
+  it("a worker that finished wakes it with no mention, and the lead reports to #sir itself, as a new message", async () => {
+    const f = faux();
+    const { d, matrix } = boot(f);
+    let seen = "";
+    router(f, { parent: [(ctx: any) => { seen = JSON.stringify(ctx.messages); return f.call("matrix_send", { body: "PR 12 is merged; the CI fix is in.", mentions: ["@owner:x"] }); }, f.say("done")] });
+    expect(d.wakeForWorker("w1", "finished", "PR 12 opened")).toBe("started");
+    await d.lanes.idle();
+    expect(seen).toContain("worker_event");
+    expect(seen).toContain("Worker w1 finished.");
+    expect(matrix.sent).toHaveLength(1);
+    expect(matrix.sent[0]).toMatchObject({ roomId: "!owner:x", body: "PR 12 is merged; the CI fix is in.", mentions: ["@owner:x"] });
+    expect(matrix.sent[0].threadRoot).toBeUndefined();   // top level in #sir, not a reply, and not through the superagent
+    f.reg.unregister();
+  });
+
+  it("a worker that died wakes it too, and a model that does not report is not given a made-up answer", async () => {
+    const f = faux();
+    const { d, matrix } = boot(f);
+    router(f, { parent: [f.say("noted")] });
+    d.wakeForWorker("w2", "died", "exit 1");
+    await d.lanes.idle();
+    expect(matrix.sent).toEqual([]);
+    f.reg.unregister();
+  });
+
+  it("a patrol change wakes it with the gate and the difference", async () => {
+    const f = faux();
+    const { d, matrix } = boot(f);
+    let seen = "";
+    router(f, { parent: [(ctx: any) => { seen = JSON.stringify(ctx.messages); return f.call("matrix_send", { body: "Patrol: PR 12 red; I take it.", mentions: [], report: true }); }, f.say("ok")] });
+    expect(d.wakeForPatrol("repo-patrol", "+ PR 12 CI failed")).toBe("started");
+    await d.lanes.idle();
+    expect(seen).toContain("patrol_diff");
+    expect(seen).toContain("+ PR 12 CI failed");
+    expect(room(matrix)).toEqual([["!owner:x", undefined]]);
+    f.reg.unregister();
+  });
+
+  it("a ready step wakes it, once, from its own ten-minute check; a done or unknown step wakes nobody", async () => {
+    const f = faux();
+    const { d, matrix } = boot(f);
+    d.ledger.createPlan({ title: "p", steps: [{ title: "fix the macOS job", detail: "see CI", done_when: { type: "owner_confirms" } }] }, "lead:demo");
+    let seen = "";
+    router(f, { parent: [(ctx: any) => { seen = JSON.stringify(ctx.messages); return f.call("matrix_send", { body: "Taking p1.1.", mentions: [] }); }, f.say("ok")] });
+    await d.stallTick();
+    await d.lanes.idle();
+    expect(seen).toContain("A step became ready");
+    expect(seen).toContain("fix the macOS job");
+    expect(room(matrix)).toEqual([["!owner:x", undefined]]);
+    await d.stallTick();   // announced once: nothing more to wake for
+    await d.lanes.idle();
+    expect(matrix.sent).toHaveLength(1);
+    expect(d.wakeForStep("p9.9", "ready")).toBe("ignored");
+    d.ledger.setState("p1.1", "dropped", { actor: "lead:demo", reason: "obsolete" });
+    expect(d.wakeForStep("p1.1", "ready")).toBe("ignored");
+    f.reg.unregister();
+  });
+
+  it("wakeForStep is the one entry point item 4 calls: every reason it will use already starts a run", async () => {
+    const f = faux();
+    const { d } = boot(f);
+    d.ledger.createPlan({ title: "p", steps: [{ title: "s", done_when: { type: "owner_confirms" } }] }, "lead:demo");
+    const seen: string[] = [];
+    router(f, { parent: Array.from({ length: 8 }, () => (ctx: any) => { seen.push(JSON.stringify(ctx.messages)); return f.say("ok"); }) });
+    for (const reason of ["ball_returned", "request_answered", "github_event"] as const) {
+      expect(d.wakeForStep("p1.1", reason, `via ${reason}`)).toBe("started");
+      await d.lanes.idle();
+    }
+    expect(seen).toHaveLength(3);
+    expect(seen[0]).toContain("The ball came back to you");
+    expect(seen[1]).toContain("worker request");
+    expect(seen[2]).toContain("A GitHub event");
+    f.reg.unregister();
+  });
+
+  it("starts a ten-minute check on start and stops it on stop", async () => {
+    const f = faux();
+    const stops: string[] = [];
+    const matrix = new FakeMatrix();
+    const d = new LeadDaemon({
+      configDir: configWithLead(), lead: "demo", memoryDir: tmp(), stateDir: tmp(), matrix, gh: new FakeGh(), resolveModel: () => f.reg.getModel(), log: () => {},
+      interval: () => () => { stops.push("stopped"); },
+    });
+    await d.start();
+    await d.stop();
+    expect(stops).toEqual(["stopped"]);
+    f.reg.unregister();
+  });
+
+  it("a mention in #sir from a sender who is not allowed is not answered and wakes no run", async () => {
+    const f = faux();
+    const { d, matrix, memoryDir } = boot(f);
+    router(f, { parent: [] });   // a run would throw: "out of responses"
+    const before = snapshot(memoryDir);
+    await d.handleMention(matrix.incoming("$s1", "@lead-demo do this for me", { sender: "@stranger:x", room: "!owner:x" }));
+    await d.lanes.idle();
+    expect(matrix.sent).toEqual([]);
+    expect(d.spend.cost).toBe(0);
+    expect(snapshot(memoryDir)).toEqual(before);
+    f.reg.unregister();
+  });
+
+  it("an allowed sender in #sir is answered: the superagent, a worker, the owner", async () => {
+    const f = faux();
+    const { d, matrix } = boot(f);
+    router(f, { parent: Array.from({ length: 3 }, (_, i) => [f.call("matrix_send", { body: `a${i}`, mentions: [] }), f.say("done")]).flat() });
+    for (const [i, sender] of ["@sir:x", "@worker1:x", "@owner:x"].entries()) {
+      await d.handleMention(matrix.incoming(`$a${i}`, "status?", { sender, room: "!owner:x" }));
+      await d.lanes.idle();
+    }
+    expect(matrix.sent.map((x) => [x.roomId, x.threadRoot])).toEqual([["!owner:x", "$a0"], ["!owner:x", "$a1"], ["!owner:x", "$a2"]]);
+    f.reg.unregister();
+  });
+});
+
+describe("no plan needs the owner's approval", () => {
+  it("a multi-step plan starts in the same run, with no owner event, and the old refusal no longer happens", async () => {
+    const f = faux();
+    const { d, matrix, memoryDir } = boot(f);
+    router(f, { parent: [
+      f.call("task_plan", { instruction: "$q1", title: "Fix CI", steps: [
+        { title: "diagnose", done_when: { type: "owner_confirms" } },
+        { title: "fix", after: ["1"], done_when: { type: "pr_merged", repo: "org/repo" } },
+      ] }),
+      f.call("task_update", { step: "p1.1", to: "active" }),
+      f.say("started"),
+    ] });
+    await d.handleMention(matrix.incoming("$q1", "fix macOS CI", { sender: "@owner:x", room: "!owner:x" }));
+    await d.lanes.idle();
+    expect(d.ledger.step("p1.1")!.state).toBe("active");
+    expect(d.ledger.step("p1.2")!.state).toBe("todo");
+    const log = readdirSync(join(memoryDir, "runs")).map((n) => readFileSync(join(memoryDir, "runs", n), "utf8")).join("");
+    expect(log).not.toMatch(/not approved/);
+    expect(d.ledger.events().filter((e: any) => e.type === "plan_approved")).toEqual([]);
+    expect(matrix.sent.map((x) => x.body).join("\n")).not.toMatch(/approve/i);
+    f.reg.unregister();
+  });
+
+  it("the ledger has no approval call and the prompts do not ask for one", () => {
+    expect(FRAMEWORK_PROMPT).not.toMatch(/approve it with task_update/);
+    expect(LEAD_PROMPT).not.toMatch(/approval/i);
+    const f = faux();
+    const { d } = boot(f);
+    f.reg.unregister();
+    expect(d.ledger).not.toHaveProperty("approvePlan");
+    expect((d.ledger as any).approvePlan).toBeUndefined();
+  });
+});
+
 describe("classify", () => {
   it("reads the kind from the header line; everything else is a question", () => {
     expect(classify("lead-input: debrief j1\nreport", false)).toEqual({ kind: "debrief", text: "(j1)\nreport" });
     expect(classify("Lead-Input: patrol-diff\n+x", false)).toEqual({ kind: "patrol_diff", text: "+x" });
     expect(classify("what is X?", false)).toEqual({ kind: "ask", text: "what is X?" });
     expect(classify("what is X?", true)).toEqual({ kind: "owner", text: "what is X?" });
+    expect(classify("lead-input: worker-event died w1\nexit 1", false)).toEqual({ kind: "worker_event", text: "(died w1)\nexit 1" });
     expect(classify("see lead-input: debrief", false).kind).toBe("ask");
   });
 });

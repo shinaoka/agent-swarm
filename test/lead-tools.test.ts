@@ -11,11 +11,11 @@ import { systemClock } from "../src/util.js";
 /** The lead's tools, exactly. Adding one here is a design decision, not a refactor. */
 const LEAD_TOOLS = [
   "ci_logs", "config_read", "gh", "matrix_read", "matrix_send", "memory_read", "memory_search", "memory_write", "pr_merge", "pr_read",
-  "repo_read", "scratch_read", "scratch_write", "subagent_start", "task_add", "task_plan", "task_query", "task_update", "worker_request",
+  "repo_read", "scratch_read", "scratch_write", "subagent_start", "task_add", "task_plan", "task_query", "task_update", "upstream_request", "worker_request",
 ];
 
 /** What a lead has and the superagent does not: reading code and logs, asking for workers, merging. */
-const LEAD_ONLY = ["ci_logs", "pr_merge", "pr_read", "repo_read", "worker_request"];
+const LEAD_ONLY = ["ci_logs", "pr_merge", "pr_read", "repo_read", "upstream_request", "worker_request"];
 
 /** What the superagent has and a lead does not: the dispatcher's tools, the only way to start a worker. */
 const SUPERAGENT_ONLY = ["worker_kill", "worker_list", "worker_send", "worker_spawn", "worker_tail"];
@@ -53,6 +53,13 @@ describe("the lead's tool list", () => {
     const names = buildLeadTools(leadCtx()).map((t) => t.name);
     expect(names).not.toContain("worker_spawn");
     expect(names.filter((n) => n.startsWith("worker_"))).toEqual(["worker_request"]);
+  });
+
+  it("has upstream_request, and still no worker_spawn, no shell and no verdict tool", () => {
+    const names = buildLeadTools(leadCtx()).map((t) => t.name);
+    expect(names).toContain("upstream_request");
+    expect(names).not.toContain("worker_spawn");
+    expect(names.filter((n) => /shell|bash|exec|run|review|verdict|post_review/.test(n))).toEqual([]);
   });
 
   it("has no shell and no verdict: nothing runs code, nothing records a review", () => {
@@ -104,13 +111,69 @@ describe("what the lead's tools can do", () => {
     expect(ctx.posted).toEqual([]);
   });
 
-  it("comments and labels on its own repositories", async () => {
+  it("writes on its own repositories: comments, labels, issues, PRs, tags and releases", async () => {
     const ctx = leadCtx();
-    await call(ctx, "gh", { action: "comment", repo: "org/repo-a", number: 1, body: "hello" });
-    await call(ctx, "gh", { action: "label", repo: "org/repo-a", number: 1, label: "bug" });
-    expect(ctx.posted).toEqual(["comment 1: hello", "label 1: bug"]);
-    await expect(call(ctx, "gh", { action: "merge", repo: "org/repo-a", number: 1 })).rejects.toThrow(/unknown action/);
-    await expect(call(ctx, "subagent_start", { role: "reviewer", task: "t", repo: "org/repo-a", pr: 1 })).resolves.toBeTruthy();
+    const r = "org/repo-a";
+    await call(ctx, "gh", { action: "comment", repo: r, number: 1, body: "hello" });
+    await call(ctx, "gh", { action: "label", repo: r, number: 1, label: "bug" });
+    await call(ctx, "gh", { action: "unlabel", repo: r, number: 1, label: "bug" });
+    await call(ctx, "gh", { action: "issue_create", repo: r, title: "an issue", body: "b" });
+    await call(ctx, "gh", { action: "pr_create", repo: r, title: "a pr", head: "topic", base: "main" });
+    await call(ctx, "gh", { action: "edit", repo: r, kind: "issue", number: 2, title: "renamed" });
+    await call(ctx, "gh", { action: "close", repo: r, kind: "pr", number: 3, reason: "superseded" });
+    await call(ctx, "gh", { action: "tag", repo: r, tag: "v1", sha: "abc" });
+    await call(ctx, "gh", { action: "release", repo: r, tag: "v1", body: "notes" });
+    expect(ctx.posted).toEqual([
+      "comment 1: hello", "label 1: bug", `unlabel ${r}#1: bug`, `create-issue ${r}: an issue`, `create-pr ${r}: a pr from topic`,
+      `edit-issue ${r}#2: renamed`, `close-pr ${r}#3: superseded`, `tag ${r} v1 abc`, `release ${r} v1`,
+    ]);
+    await expect(call(ctx, "subagent_start", { role: "reviewer", task: "t", repo: r, pr: 1 })).resolves.toBeTruthy();
+  });
+
+  it("refuses every write on upstream, with the reason", async () => {
+    const ctx = leadCtx();
+    const writes: any[] = [
+      { action: "issue_create", title: "t" }, { action: "pr_create", title: "t", head: "h", base: "b" }, { action: "edit", kind: "issue", number: 1, title: "t" },
+      { action: "close", kind: "pr", number: 1 }, { action: "unlabel", number: 1, label: "x" }, { action: "tag", tag: "v", sha: "s" }, { action: "release", tag: "v" },
+    ];
+    for (const w of writes) await expect(call(ctx, "gh", { repo: "org/up", ...w })).rejects.toThrow(/refused: org\/up is upstream of this lead and read-only/);
+    expect(ctx.posted).toEqual([]);
+  });
+
+  it("refuses the rest of gh with a reason: merge, review, delete and the free-form API", async () => {
+    const ctx = leadCtx();
+    await expect(call(ctx, "gh", { action: "merge", repo: "org/repo-a", number: 1 })).rejects.toThrow(/not allowed: merging is `pr_merge`/);
+    await expect(call(ctx, "gh", { action: "review", repo: "org/repo-a", number: 1 })).rejects.toThrow(/verdict/);
+    await expect(call(ctx, "gh", { action: "approve", repo: "org/repo-a", number: 1 })).rejects.toThrow(/verdict/);
+    await expect(call(ctx, "gh", { action: "delete", repo: "org/repo-a", number: 1 })).rejects.toThrow(/deletes nothing/);
+    await expect(call(ctx, "gh", { action: "api", repo: "org/repo-a" })).rejects.toThrow(/no free-form API/);
+    expect(ctx.posted).toEqual([]);
+  });
+
+  it("upstream_request: a request in #sir that wakes the upstream lead, and a linked waiting step; the upstream ledger is not faked", async () => {
+    const ctx = leadCtx();
+    ctx.ledger.createPlan({ title: "mine", steps: [{ title: "needs upstream", done_when: { type: "owner_confirms" } }] }, "lead:demo");
+    const out = JSON.parse((await call(ctx, "upstream_request", { repo: "org/up", to: "@up:x", title: "expose X", brief: "I need X", done_when: { type: "issue_closed", repo: "org/up", issue: 7 }, blocks: "p1.1" })).content[0].text);
+    const sent = (ctx.matrix as FakeMatrix).sent;
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ roomId: "!owner:x", mentions: ["@up:x"] });
+    expect(sent[0].threadRoot).toBeUndefined();
+    const step = ctx.ledger.step(out.my_waiting_step)!;
+    expect(step).toMatchObject({ state: "waiting", owner_of_step: "upstream:org/up", done_when: { type: "issue_closed", issue: 7 } });
+    expect(step.links).toContain(`upstream-request:org/up:${out.requested}`);
+    expect(ctx.ledger.step("p1.1")!.links).toContain(`waits-for:${step.id}`);
+    expect(out.upstream_ledger_step).toMatch(/not created/);
+  });
+
+  it("upstream_request refuses a repository that is not upstream, and does not leave a step behind when the send fails", async () => {
+    const ctx = leadCtx();
+    const args = { to: "@up:x", title: "t", brief: "b", done_when: { type: "owner_confirms" } };
+    await expect(call(ctx, "upstream_request", { repo: "org/repo-a", ...args })).rejects.toThrow(/not upstream/);
+    await expect(call(ctx, "upstream_request", { repo: "org/elsewhere", ...args })).rejects.toThrow(/refused/);
+    expect(ctx.ledger.steps()).toEqual([]);
+    (ctx.matrix as FakeMatrix).send = async () => { throw new Error("matrix down"); };
+    await expect(call(ctx, "upstream_request", { repo: "org/up", ...args })).rejects.toThrow(/matrix down/);
+    expect(ctx.ledger.steps().map((x) => x.state)).toEqual(["dropped"]);
   });
 
   it("worker_request and pr_merge answer a typed 'not available yet' while unwired, never success", async () => {
@@ -131,11 +194,16 @@ describe("what the lead's tools can do", () => {
     expect(seen).toHaveLength(2);
   });
 
-  it("matrix_send replies in the asking thread only", async () => {
+  it("matrix_send replies in the asking thread, or reports top-level in #sir; nowhere else", async () => {
     const ctx = leadCtx();
+    const m = ctx.matrix as FakeMatrix;
     await call(ctx, "matrix_send", { body: "answer", mentions: ["@a:x"], room: "work", thread: "$elsewhere" });
-    expect((ctx.matrix as FakeMatrix).sent).toEqual([{ roomId: "!owner:x", threadRoot: "$t", body: "answer", mentions: ["@a:x"] }]);
-    await expect(call({ ...ctx, thread: undefined }, "matrix_send", { body: "x", mentions: [] })).rejects.toThrow(/nothing to reply to/);
+    expect(m.sent).toEqual([{ roomId: "!owner:x", threadRoot: "$t", body: "answer", mentions: ["@a:x"] }]);
+    await call(ctx, "matrix_send", { body: "result", mentions: [], report: true });
+    expect(m.sent[1]).toEqual({ roomId: "!owner:x", threadRoot: undefined, body: "result", mentions: [] });
+    // a run the program started has no thread: what it sends is a report in #sir
+    await call({ ...ctx, thread: undefined, replyRoom: undefined }, "matrix_send", { body: "x", mentions: [] });
+    expect(m.sent[2]).toMatchObject({ roomId: "!owner:x", threadRoot: undefined, body: "x" });
   });
 
   it("memory_write refuses the superagent's kinds", async () => {

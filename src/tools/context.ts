@@ -1,5 +1,5 @@
 import { LoadedConfig } from "../config.js";
-import { GithubApi, GithubReader } from "../github.js";
+import { GithubApi, GithubReader, GithubWriter } from "../github.js";
 import { Ledger } from "../ledger/ledger.js";
 import { MatrixPort } from "../matrix/types.js";
 import { ThreadLog } from "../matrix/threadlog.js";
@@ -42,8 +42,8 @@ export interface SharedContext {
   onOwnerReply: () => void;
 }
 
-/** What a lead may read and write on GitHub: metadata, comments and labels. No review, no merge, no diff here. */
-export type LeadGithub = Pick<GithubApi, "pr" | "issue" | "listOpen" | "comment" | "addLabel">;
+/** What a lead may read and write on GitHub: metadata, comments and labels, issues and PRs, tags and releases. No review, no merge, no diff here. */
+export type LeadGithub = Pick<GithubApi, "pr" | "issue" | "listOpen" | "comment" | "addLabel"> & GithubWriter;
 /** The subagents' readers, as a lead gets them. No `postReview`: a lead has no way to record a verdict. */
 export type LeadReader = Pick<GithubReader, "prDiff" | "prDiscussion" | "ciLogs" | "repoFile">;
 

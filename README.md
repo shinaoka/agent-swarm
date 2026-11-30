@@ -87,10 +87,11 @@ npm start -- --config /tmp/demo-config --memory /tmp/demo-memory
 ### Starting a lead
 
 A lead is the same program started with another role: responsible for one group of repositories, with its own memory
-and its own task ledger. Its tools are `matrix_read`; `matrix_send` (replies in the thread it was woken in); `repo_read`,
-`pr_read` (diff, review comments and threads) and `ci_logs` on its repositories and its upstream; `gh` (metadata, plus
-comments and labels on its own repositories only); `task_*` and `memory_*` on its own ledger and memory; `scratch_*`;
-`config_read`; `subagent_start`; `worker_request`; `pr_merge`. No shell, and no `worker_spawn`: only the superagent
+and its own task ledger. Its tools are `matrix_read`; `matrix_send` (a reply in the thread it was woken in, or with `report: true` a new message in `#sir`: a lead posts its results itself); `repo_read`,
+`pr_read` (diff, review comments and threads) and `ci_logs` on its repositories and its upstream; `gh` (read on its repositories and its upstream; write on its own
+repositories only: comment, label, create/edit/close issues and PRs, tags, releases; never merge, review or delete); `task_*` and `memory_*` on its own ledger and memory; `scratch_*`;
+`config_read`; `subagent_start`; `worker_request`; `pr_merge`; `upstream_request` (a request in `#sir` that wakes the upstream lead, and a linked
+`waiting` step in its own ledger). No shell, and no `worker_spawn`: only the superagent
 starts workers. `worker_request` and `pr_merge` are declared but not built yet, and say so ("not available yet").
 Describe the lead in `leads/<name>.toml` (see `examples/config/leads/lead-a.toml`: `name`, `repos`, `upstream`, `model`,
 and optionally `askers` and `account_id`) and start it:
@@ -99,8 +100,8 @@ and optionally `askers` and `account_id`) and start it:
 npm start -- --config /tmp/demo-config --role lead --lead lead-a
 ```
 
-`repos` must be repositories of the project; the lead reads, comments, labels and (later) merges there. `upstream` is
-read-only: reads are allowed, comments, labels, subagents and merges are refused. A repository named in neither is
+`repos` must be repositories of the project; the lead reads and writes there (and, later, merges). `upstream` is
+read-only: reads are allowed; every write, subagent and merge is refused with the reason. A repository named in neither is
 refused for every tool. `--role advisor` no longer exists: an advisor's file `advisors/<name>.toml` becomes
 `leads/<name>.toml` (drop `area`, add `upstream` if needed), and the first line `advisor-input:` becomes `lead-input:`.
 
@@ -108,11 +109,16 @@ Its memory is `<project>-lead-<name>/` next to the configuration directory (`--m
 repository with the superagent memory's layout and a `.lead` marker file; its cursors are in
 `~/.local/state/agent-swarm/<project>-lead-<name>/`. It refuses to start on the superagent's memory: a directory equal to
 `--superagent-memory <dir>` or to `<project>-memory` next to the configuration, or any non-empty directory without its own
-marker (another lead's too). It runs only when mentioned. The owner and the `askers` (the superagent, other leads and
-its own workers) are answered; Koushi's wake filter is the hard boundary, this list the soft one.
+marker (another lead's too). It is woken by a mention in `#sir` from the owner or the `askers` (the superagent, other leads and its own
+workers; anyone else is not answered; Koushi's wake filter is the hard boundary, this list the soft one), **and by the
+program when its work can move**: its own ten-minute check wakes it for a step that became `ready` and for what is
+stalled, and `wakeForWorker`, `wakeForPatrol` and `wakeForStep` (one entry point each, in `src/lead.ts`) wake it for a
+worker that finished or died, a patrol change, and a step whose ball came back, whose worker request was answered or
+that got a GitHub event. The last three are wired but nothing calls them until the ledger v2 lands. Every open issue and
+every red CI on a default branch of its repositories is its work. No plan needs the owner's approval.
 
-It learns from messages on the same lane. A message whose first line is `lead-input: debrief <job>` (a worker's report)
-or `lead-input: patrol-diff <gate>` (the difference a gate found) is recorded in its memory; any other message is a
+It learns from messages on the same lane. A message whose first line is `lead-input: debrief <job>` (a worker's report),
+`lead-input: patrol-diff <gate>` (the difference a gate found) or `lead-input: worker-event <finished|died> <worker>` is recorded in its memory; any other message is a
 question or report and is answered in its thread.
 
 ### Running the dispatcher
@@ -212,6 +218,6 @@ config) are therefore not exercised by the suite; try the commands above once on
 | `src/subagents.ts` | child runs from `subagents/<role>.toml` |
 | `src/dispatcher/` | the dispatcher: `dispatch.toml` and its rules, the socket and audit, the Koushi owner client, `agentd` over SSH, provisioning, the superagent's client |
 | `src/agentd/` | `agentd`: command parsing, `workers.toml`, the tmux runner, the disk record, `serve-ssh` |
-| `src/lead.ts` | the lead role: memory guard, who may wake it, debrief and patrol-diff intake |
+| `src/lead.ts` | the lead role: memory guard, who may wake it, intake, the program's wakes (`wakeFor*`) and its ten-minute check |
 | `src/memory.ts` | the memory layout and its full-text index |
 | `src/matrix/` | the Matrix interface; Koushi's command-line client; a console stand-in |

@@ -589,6 +589,27 @@ access on its own repositories.
 - Not in item 1: the lead's scheduler, ten-minute stall check and ready-step wake. A lead's ledger is derived and checked
   when read, but nothing wakes the lead for a stalled step yet.
 
+**Decided in implementation** (item 1 of the new leads brief: tools, wakes, own work).
+
+- `upstream_request` against the phase-1 ledger: a request message in `#sir` mentioning the upstream lead (`to`), and a
+  linked `waiting` step in the requester's own ledger, one-step plan owned by `upstream:<repo>`, whose `done_when` the
+  caller must give (what it will observe upstream). The step in the upstream lead's ledger is **not** created: a ledger
+  is one lead's own and no lead writes another's. The answer says so. That half comes with the ledger v2.
+- `gh` on a lead's own repositories writes: comment, label, unlabel, create issue, create PR (from an existing branch; a
+  lead has no shell to push one), edit, close, lightweight tag, release. Upstream writes, merge, review, delete and any
+  free-form API call are refused with the reason.
+- A lead reports in `#sir` itself: `matrix_send` replies in the thread, or with `report: true` posts a new top-level
+  message in the shared room; a run the program started has no thread, so it can only report.
+- The program wakes a lead through one scheduler (the same `Scheduler` class, one internal ten-minute job) and three
+  entry points on the lead's program: `wakeForStep(stepId, reason)`, `wakeForWorker(worker, finished|died)` and
+  `wakeForPatrol(gate, diff)`. Live: step `ready` and `stalled` (the phase-1 ledger can express them), a worker event and
+  a patrol change (called, and reachable as `lead-input: worker-event|patrol-diff`; nothing in the superagent's scheduler
+  is pointed at a lead yet, because a schedule has no lead). Wired but unreachable until the ledger v2: `ball_returned`,
+  `request_answered`, `github_event`.
+- The plan-approval rule is gone from the ledger for every role: `Plan.approved`, `approvePlan`, the `approve` option of
+  `task_update`, the `not approved` refusal and the prompt line are removed; steps of a plan start when their
+  dependencies are done. `plan_approved` stays as a legacy event type so an old log replays.
+
 ### Merging
 
 A lead is responsible for its repositories, so it merges there. It may also
