@@ -1,0 +1,131 @@
+import { mkdirSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import type { Command } from "./args.js";
+import { DiskRecord } from "./record.js";
+import { Tmux, TMUX_CONF, type Pane } from "./tmux.js";
+import { expandHome, type Workers } from "./workers.js";
+
+/** Exit 2: the request is understood and refused. */
+export class Refused extends Error {}
+
+const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+
+/**
+ * The shell command a worker's tmux session runs: wait for the log pipe to be in place, run the command, write its
+ * exit code to disk, and exit with it (the pane stays, because remain-on-exit is on, so the screen can still be read).
+ */
+export function wrapperScript(argv: string[], env: Record<string, string>, ready: string, exitFile: string): string {
+  const envPart = Object.keys(env).length ? `env ${Object.entries(env).map(([k, v]) => shq(`${k}=${v}`)).join(" ")} ` : "";
+  return [
+    `i=0; while [ ! -e ${shq(ready)} ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i+1)); done`,
+    `${envPart}${argv.map(shq).join(" ")}`,
+    `c=$?; printf '%s\\n' "$c" > ${shq(exitFile)}; exit "$c"`,
+  ].join("; ");
+}
+
+export interface Deps {
+  tmux: Tmux;
+  record: DiskRecord;
+  workers: () => Workers;
+  stateDir: string;
+  home?: string;
+}
+
+export const tmuxConfPath = (stateDir: string) => join(stateDir, "tmux.conf");
+
+const fmtTime = (epoch: number) => (epoch ? new Date(epoch * 1000).toISOString().replace(/\.\d+Z$/, "Z") : "-");
+
+export class Agentd {
+  constructor(private d: Deps) {}
+
+  /** Runs one parsed command and returns what to print. Throws Refused (exit 2) or any other Error (exit 3). */
+  async execute(c: Command): Promise<string> {
+    switch (c.cmd) {
+      case "spawn": return this.spawn(c.kind, c.name, c.cwd);
+      case "list": return this.list(c.json);
+      case "tail": return this.tail(c.name, c.lines);
+      case "send": return this.send(c.name, c.text);
+      case "kill": return this.kill(c.name);
+      case "check": return `ok: ${Object.keys(this.d.workers()).join(", ") || "(no kinds)"}\n`;
+      case "serve-ssh": throw new Error("serve-ssh is handled by main");
+    }
+  }
+
+  private state(p: Pane): string {
+    if (!p.dead) return "running";
+    const code = this.d.record.exit(p.name) ?? (p.status !== undefined ? String(p.status) : "?");
+    return `exited ${code}`;
+  }
+
+  private async spawn(kindName: string, name: string, cwdArg?: string): Promise<string> {
+    const kind = this.d.workers()[kindName];
+    if (!kind) throw new Refused(`unknown kind ${JSON.stringify(kindName)}`);
+    const home = this.d.home ?? homedir();
+    let cwd: string;
+    if (cwdArg !== undefined) {
+      if (!isDir(cwdArg)) throw new Refused(`cwd does not exist: ${cwdArg}`);
+      cwd = cwdArg;
+    } else if (kind.cwd !== undefined) {
+      cwd = expandHome(kind.cwd.replaceAll("{name}", name), home);
+      mkdirSync(cwd, { recursive: true });
+    } else cwd = home;
+    if ((await this.d.tmux.panes()).some((p) => p.name === name)) throw new Refused(`a worker named ${name} already exists (agentd kill ${name} first)`);
+
+    mkdirSync(this.d.stateDir, { recursive: true, mode: 0o700 });
+    writeFileSync(tmuxConfPath(this.d.stateDir), TMUX_CONF);
+    const r = this.d.record;
+    r.begin({ name, kind: kindName, cwd, started: new Date().toISOString(), command: kind.command });
+    try {
+      await this.d.tmux.newSession(name, cwd, wrapperScript(kind.command, kind.env, r.readyPath(name), r.exitPath(name)));
+      await this.d.tmux.setKind(name, kindName);
+      await this.d.tmux.pipeToFile(name, r.logPath(name));
+      r.ready(name);
+    } catch (e) {
+      await this.d.tmux.kill(name).catch(() => {});
+      throw e;
+    }
+    return `spawned ${name} (${kindName}) in ${cwd}\n`;
+  }
+
+  private async list(json: boolean): Promise<string> {
+    const panes = await this.d.tmux.panes();
+    const rows = panes.map((p) => ({ name: p.name, kind: p.kind || this.d.record.meta(p.name)?.kind || "", state: this.state(p), started: fmtTime(p.created) }));
+    if (json) return JSON.stringify(rows.map(({ name, kind, state }) => ({ name, kind, state }))) + "\n";
+    if (rows.length === 0) return "no workers\n";
+    const cols = ["NAME", "KIND", "STATE", "STARTED"] as const;
+    const get = (r: (typeof rows)[number], c: (typeof cols)[number]) => r[c.toLowerCase() as "name"];
+    const w = cols.map((c) => Math.max(c.length, ...rows.map((r) => get(r, c).length)));
+    const line = (f: (c: (typeof cols)[number]) => string) => cols.map((c, i) => f(c).padEnd(w[i])).join("  ").trimEnd() + "\n";
+    return line((c) => c) + rows.map((r) => line((c) => get(r, c))).join("");
+  }
+
+  private async tail(name: string, lines: number): Promise<string> {
+    if ((await this.d.tmux.panes()).some((p) => p.name === name)) return this.d.tmux.capture(name, lines);
+    if (this.d.record.has(name)) {
+      const code = this.d.record.exit(name);
+      return `[${name} is not in tmux any more${code ? `; exit ${code}` : ""}; from ${this.d.record.logPath(name)}]\n` + this.d.record.logTail(name, lines);
+    }
+    throw new Refused(`no such worker ${name}`);
+  }
+
+  private async send(name: string, text: string): Promise<string> {
+    const p = (await this.d.tmux.panes()).find((x) => x.name === name);
+    if (!p) throw new Refused(`no such worker ${name}`);
+    if (p.dead) throw new Refused(`${name} has exited; nothing to type into`);
+    await this.d.tmux.type(name, text);
+    return `sent to ${name}\n`;
+  }
+
+  private async kill(name: string): Promise<string> {
+    if (!(await this.d.tmux.panes()).some((p) => p.name === name)) throw new Refused(`no such worker ${name}`);
+    await this.d.tmux.kill(name);
+    this.d.record.markKilled(name);
+    return `killed ${name}\n`;
+  }
+}
+
+function isDir(p: string): boolean {
+  try { return statSync(p).isDirectory(); } catch { return false; }
+}
+
