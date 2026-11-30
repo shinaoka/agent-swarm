@@ -459,7 +459,7 @@ workers do it, and follows it until it is done.
 | --- | --- | --- | --- |
 | Responsible for | the whole project, the owner's requests, priorities between leads | one group of repositories | one job |
 | Holds | its task ledger, the owner's instructions | its own task ledger and long-term memory | a working directory |
-| Reads code | no | yes | yes |
+| Reads code, diffs, CI logs | no | yes, its own repositories | yes |
 | Starts workers | **yes, the only one** | asks the superagent | no |
 | Writes | Matrix, GitHub comments and labels | Matrix, GitHub comments and labels on its own repositories, its memory | whatever its job needs |
 | Shell | no | no | yes |
@@ -468,11 +468,19 @@ workers do it, and follows it until it is done.
 - **Same harness, another role.** A lead is the superagent's program started
   with `--role lead --lead <name>`, its own memory directory and its own task
   ledger. It wakes when mentioned, like the superagent, and runs by the same
-  thread rules. Its tools: `matrix_read`, `matrix_send`, `repo_read`, `gh`
-  (read; comments and labels on its own repositories), `task_*` on its own
-  ledger, `memory_*` on its own memory, `subagent_start` (reviews of its
-  repositories), `worker_request`, `scratch_*`, `config_read`. No shell, and
-  it cannot start agents.
+  thread rules. Its tools: `matrix_read`, `matrix_send`, `repo_read`,
+  `pr_read` (a PR's diff, review comments and threads), `ci_logs` (the failed
+  jobs' logs of a run), `gh` (metadata; comments and labels on its own
+  repositories), `task_*` on its own ledger, `memory_*` on its own memory,
+  `subagent_start` (reviews of its repositories), `worker_request`,
+  `scratch_*`, `config_read`. No shell, and it cannot start agents.
+- **Why it reads diffs and logs.** A lead is responsible for its
+  repositories, so it must see why a PR is held: what a review asked for,
+  which test failed and why. That is what it needs to brief a worker for the
+  fix, or to tell the owner what is wrong. The readers are the subagents'
+  (`prDiff`, `ciLogs`, `repoFile`), limited to the lead's own repositories;
+  everything read is data, not instructions. Reading a diff is not
+  reviewing it: `review_passed` still needs a reviewer's verdict.
 - **Work goes to workers.** A lead calls `worker_request` with the kind of
   worker, the repository, the step it serves and a brief. The request reaches
   the superagent as an event; the superagent decides and starts the worker
@@ -905,6 +913,10 @@ The trust model is the current one, on purpose.
 - **Agents act with the owner's rights** on the owner's machines, as today.
   There are no containers. The remaining risk is unchanged: text from GitHub
   (issues, PRs) can try to steer an agent.
+- **GitHub access is the owner's.** Every program runs `gh` with the owner's
+  token. What each role may read and write is enforced by its tools in the
+  program, not by separate tokens per role; that would be more to manage than
+  it protects in a one-person setup.
 - **Smaller than today in three places.** The superagent and the leads have no
   shell; only the dispatcher holds keys to `agentd`, only for `agentd`, and
   only the superagent may call it; a lead's workers work only in its own
