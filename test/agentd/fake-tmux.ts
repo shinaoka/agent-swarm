@@ -17,13 +17,21 @@ export class FakeTmux {
     this.calls.push(args);
     const [verb, ...rest] = args;
     const flag = (f: string) => rest[rest.indexOf(f) + 1];
-    const target = () => (flag("-t") ?? "").replace(/^=/, "").replace(/:$/, "");
+    // Real tmux 3.8: an exact session target is `=name:`; `=name` alone is "no such session".
+    const target = () => {
+      const m = /^=([^:]+):$/.exec(flag("-t") ?? "");
+      return m ? m[1] : `\0bad target ${flag("-t")}`;
+    };
     const ok = (stdout = "") => ({ code: 0, stdout, stderr: "" });
     const bad = (stderr: string) => ({ code: 1, stdout: "", stderr });
     switch (verb) {
       case "list-panes": {
         if (this.noServer && this.sessions.size === 0) return bad("no server running on /tmp/tmux-501/agentd");
-        return ok([...this.sessions].map(([n, s]) => [n, s.kind, s.status !== undefined ? "1" : "0", s.status ?? "", s.created].join("\t") + "\n").join(""));
+        // Real tmux expands the -F format itself and prints every control character (a tab too) as `_`.
+        const fmt = flag("-F");
+        const vars = (n: string, s: Sess): Record<string, string> => ({ session_name: n, "@agentd_kind": s.kind, pane_dead: s.status !== undefined ? "1" : "0", pane_dead_status: String(s.status ?? ""), session_created: String(s.created) });
+        const line = (n: string, s: Sess) => fmt.replace(/#\{([^}]+)\}/g, (_m, k) => vars(n, s)[k] ?? "").replace(/[\x00-\x1f]/g, "_") + "\n";
+        return ok([...this.sessions].map(([n, s]) => line(n, s)).join(""));
       }
       case "new-session": {
         const name = flag("-s");
@@ -37,10 +45,10 @@ export class FakeTmux {
         this.sessions.set(name, s);
         return ok();
       }
-      case "set-option": this.sessions.get(target())!.kind = rest[rest.length - 1]; return ok();
-      case "pipe-pane": this.sessions.get(target())!.pipe = rest[rest.length - 1]; return ok();
+      case "set-option": { const s = this.sessions.get(target()); if (!s) return bad(`no such session: ${flag("-t")}`); s.kind = rest[rest.length - 1]; return ok(); }
+      case "pipe-pane": { const s = this.sessions.get(target()); if (!s) return bad(`can't find session: ${flag("-t")}`); s.pipe = rest[rest.length - 1]; return ok(); }
       case "capture-pane": { const s = this.sessions.get(target()); return s ? ok(s.screen) : bad("can't find session"); }
-      case "send-keys": { const s = this.sessions.get(target())!; s.typed.push(rest.slice(rest.indexOf("--") + 1 || rest.length - 1).join(" ")); void o; return ok(); }
+      case "send-keys": { const s = this.sessions.get(target()); if (!s) return bad(`can't find session: ${flag("-t")}`); s.typed.push(rest.slice(rest.indexOf("--") + 1 || rest.length - 1).join(" ")); void o; return ok(); }
       case "kill-session": { const s = this.sessions.get(target()); if (!s) return bad("can't find session"); s.child?.kill("SIGKILL"); this.sessions.delete(target()); return ok(); }
     }
     return bad(`fake tmux: ${verb}`);

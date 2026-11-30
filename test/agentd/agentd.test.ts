@@ -16,6 +16,12 @@ cwd = "~/w/{name}"
 command = ["sh", "-c", "echo $GREETING"]
 [kind.envy.env]
 GREETING = "hi there"
+[kind.expand]
+command = ["sh", "-c", "echo name=$NAME dir=$DIR plain=$PLAIN"]
+[kind.expand.env]
+NAME = "{name}"
+DIR = "~/x/{name}"
+PLAIN = "a~b"
 `);
 
 let dir: string, tmux: FakeTmux, env: NodeJS.ProcessEnv, deps: MainDeps;
@@ -54,6 +60,12 @@ describe("spawn", () => {
     await agentd("kill", "l1");
   });
 
+  it("expands {name} and a leading ~ in env values, as cwd does", async () => {
+    await agentd("spawn", "expand", "--name", "x1");
+    await tmux.finished("x1");
+    expect(readFileSync(join(dir, "state/x1/log"), "utf8")).toContain(`name=x1 dir=${join(dir, "x/x1")} plain=a~b`);
+  });
+
   it("refuses an unknown kind, a duplicate name and a missing cwd with exit 2", async () => {
     expect(await agentd("spawn", "nope", "--name", "x")).toMatchObject({ code: 2, stderr: expect.stringContaining("unknown kind") });
     expect(await agentd("spawn", "long", "--name", "x", "--cwd", join(dir, "absent"))).toMatchObject({ code: 2, stderr: expect.stringContaining("cwd does not exist") });
@@ -88,7 +100,7 @@ describe("list", () => {
   });
 
   it("reads a canned session list as the dispatcher would see it", async () => {
-    const canned = async () => ({ code: 0, stderr: "", stdout: "w1\tclaude\t0\t\t1700000000\nw2\tcodex\t1\t7\t1700000500\n" });
+    const canned = async () => ({ code: 0, stderr: "", stdout: "w1|claude|0||1700000000\nw2|codex|1|7|1700000500\n" });
     const r = await main(["list", "--json"], env, { run: canned, workers: () => workers });
     expect(JSON.parse(r.stdout)).toEqual([
       { name: "w1", kind: "claude", state: "running" },
@@ -101,6 +113,30 @@ describe("list", () => {
 });
 
 describe("tail, send, kill", () => {
+  it("resolve a live worker by the name the user gave, and list reports it as {name, kind, state}", async () => {
+    await agentd("spawn", "long", "--name", "w2");
+    // The fake prints list-panes like real tmux 3.8: control characters in the result come out as `_`.
+    expect(JSON.parse((await agentd("list", "--json")).stdout)).toEqual([{ name: "w2", kind: "long", state: "running" }]);
+    expect((await agentd("tail", "w2")).code).toBe(0);
+    expect((await agentd("tail", "w2")).stdout).not.toContain("not in tmux any more");
+    expect(await agentd("send", "w2", "hi")).toMatchObject({ code: 0 });
+    expect(await agentd("kill", "w2")).toMatchObject({ code: 0, stdout: "killed w2\n" });
+    expect(JSON.parse((await agentd("list", "--json")).stdout)).toEqual([]);
+  });
+
+  it("never gives tmux an inexact target: every one is =name:", async () => {
+    await agentd("spawn", "long", "--name", "w2");
+    await agentd("spawn", "long", "--name", "w22");
+    await agentd("send", "w2", "x");
+    await agentd("tail", "w2");
+    await agentd("kill", "w2");
+    const targets = tmux.calls.filter((c) => c.includes("-t")).map((c) => c[c.indexOf("-t") + 1]);
+    expect(targets.length).toBeGreaterThan(4);
+    for (const t of targets) expect(t).toMatch(/^=[a-z0-9_-]+:$/);
+    expect(tmux.sessions.has("w22")).toBe(true);
+    await agentd("kill", "w22");
+  });
+
   it("refuse a worker that does not exist with exit 2", async () => {
     for (const a of [["tail", "ghost"], ["send", "ghost", "y"], ["kill", "ghost"]]) expect((await agentd(...a)).code).toBe(2);
   });

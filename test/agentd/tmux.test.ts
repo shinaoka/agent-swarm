@@ -15,11 +15,11 @@ describe("tmux runner", () => {
   it("always uses the agentd socket and its own config", async () => {
     const { calls, tmux } = rec(() => ({}));
     await tmux.kill("w1");
-    expect(calls[0]).toEqual(["-L", "agentd", "-f", "/c/tmux.conf", "kill-session", "-t", "=w1"]);
+    expect(calls[0]).toEqual(["-L", "agentd", "-f", "/c/tmux.conf", "kill-session", "-t", "=w1:"]);
   });
 
   it("parses panes: one per session, dead status, kind", async () => {
-    const { tmux } = rec(() => ({ stdout: "a\tclaude\t0\t\t1700000000\nb\tcodex\t1\t3\t1700000100\nb\tcodex\t0\t\t1700000100\n" }));
+    const { tmux } = rec(() => ({ stdout: "a|claude|0||1700000000\nb|codex|1|3|1700000100\nb|codex|0||1700000100\n" }));
     expect(await tmux.panes()).toEqual([
       { name: "a", kind: "claude", dead: false, created: 1700000000 },
       { name: "b", kind: "codex", dead: true, status: 3, created: 1700000100 },
