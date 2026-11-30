@@ -1,0 +1,19 @@
+# ~/.config/agentd/workers.toml on a worker machine (or $AGENTD_CONFIG). Placeholder values.
+# `agentd check` validates it. The kind names must match [kind.<name>] in the dispatcher's dispatch.toml.
+#
+# command: an argv array, not a shell string. cwd: optional; ~ and {name} (the worker's name) are expanded,
+# and the directory is created. `agentd spawn --cwd <dir>` overrides it, and that directory must exist.
+# env: added to the environment of the worker only.
+
+[kind.claude]
+command = ["claude"]
+cwd     = "~/work/koushi/{name}"
+
+[kind.codex]
+command = ["codex"]
+cwd     = "~/work/koushi/{name}"
+
+[kind.pi]
+command = ["pi"]
+[kind.pi.env]
+PI_OFFLINE = "0"
