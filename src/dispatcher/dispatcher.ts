@@ -14,6 +14,9 @@ const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /** Slot-level refusals: the next slot of the pool may still work. Anything else stops the spawn. */
 const TRY_NEXT_SLOT = new Set(["slot_held", "slot_in_use"]);
 
+/** Refusals whose cause is the book of running workers, which `prepare()` may correct (an ended worker frees its name and its place). */
+const BOOK_DEPENDENT = new Set(["concurrency_limit", "name_in_use"]);
+
 export interface DispatcherDeps {
   cfg: DispatchConfig;
   owner: OwnerPort;
@@ -93,10 +96,15 @@ export class Dispatcher {
     const kind = str(a.kind), name = str(a.name);
     if (!kind || !name) return asVerdict(refuse("bad_request", "worker_spawn needs kind and name"));
     if (a.cwd !== undefined && typeof a.cwd !== "string") return asVerdict(refuse("bad_request", "cwd must be a string"));
-    await this.prepare();
     const approval = str(a.approval);
     const approved = approval !== undefined && this.d.approvals.valid(approval, kind, name);
-    const decision = checkSpawn(this.d.cfg, caller, { kind, name, cwd: a.cwd as string | undefined, approved }, this.d.book.list(), this.d.home);
+    const check = () => checkSpawn(this.d.cfg, caller, { kind, name, cwd: a.cwd as string | undefined, approved }, this.d.book.list(), this.d.home);
+    // A refusal by rule must not touch Koushi (prepare() lists, and may revoke, there). Only a verdict that depends on
+    // the book being current is worth a second look after reconciling: a stale book can only overcount.
+    let decision = check();
+    if (!decision.ok && !BOOK_DEPENDENT.has(decision.reason)) return asVerdict(decision);
+    await this.prepare();
+    decision = check();
     if (!decision.ok) return asVerdict(decision);
     const k = this.d.cfg.kinds[kind];
     const used = new Set(this.d.book.list().filter((w) => !w.endedAt).map((w) => w.slot));
