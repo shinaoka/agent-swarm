@@ -39,7 +39,7 @@ superagent only when something changed.
 | memory | a local git repository written by the superagent, kept forever |
 
 Koushi is the first project; its current superagent is building the rest.
-Others move after it runs well. Advisors and the dispatcher are implemented (below); `agentd` is not.
+Others move after it runs well. Advisors, the dispatcher and `agentd` are implemented (below).
 
 ## Phase 1: running it
 
@@ -150,6 +150,42 @@ offers and which does not exist for repositories owned by a user. With no list, 
 To keep it running: `deploy/superagent.plist` (launchd) or `deploy/superagent.service` (systemd). They only
 restart the program; every scheduled job is in the program's own scheduler.
 
+### Installing `agentd` on a worker machine
+
+`agentd` keeps CLI agents running in tmux sessions on its own socket (`tmux -L agentd`, its own config; your `~/.tmux.conf`
+is not read) and does nothing else. It needs `tmux` and Node 22.13 or newer.
+
+```bash
+npm install && npm run build && npm link          # puts `agentd` on PATH (or run node dist/agentd/cli.js)
+mkdir -p ~/.config/agentd && cp examples/agentd/workers.toml ~/.config/agentd/workers.toml
+agentd check                                       # validates workers.toml
+agentd spawn claude --name job-1 && agentd list && agentd tail job-1 && agentd kill job-1
+```
+
+`workers.toml` (`$AGENTD_CONFIG`, default `~/.config/agentd/workers.toml`) maps a kind to `command` (an argv array), an
+optional `env` table and an optional `cwd` policy (`~` and `{name}` expand; the directory is created). The kind names must be
+the ones in the dispatcher's `dispatch.toml`. Exit codes: 0 done, 1 usage, 2 refused (duplicate name, unknown kind, no such
+worker, missing `--cwd`; anything `serve-ssh` will not run), 3 failed (tmux missing, bad `workers.toml`, disk).
+
+For the dispatcher's key, add one line to `authorized_keys` of the account that runs `agentd` on that machine:
+
+```text
+command="agentd serve-ssh",restrict ssh-ed25519 AAAA... dispatcher
+```
+
+`serve-ssh` runs the one command in `SSH_ORIGINAL_COMMAND`, which must be `spawn`, `list`, `tail`, `send` or `kill` with the
+arguments `agentd` accepts, in the single-quoted form the dispatcher writes. It is never given to a shell: `;`, `&`, `|`,
+`$`, backticks, redirections, double quotes and newlines outside single quotes are refused with exit 2.
+
+Where things are, in `$AGENTD_STATE` (default `~/.local/state/agentd`): `<name>/log` (everything the terminal printed, raw,
+appended live), `<name>/exit` (the exit code, or `killed`), `<name>/meta.json`, and `tmux.conf`. Starting a worker under a
+name again replaces its directory. Sessions outlive SSH disconnects and `agentd`; an exited worker stays in `agentd list` as
+`exited <code>` (its screen readable with `tail`) until `agentd kill <name>`.
+
+Tests: `npm test` runs `agentd` against a fake tmux (`test/agentd/fake-tmux.ts`) that runs each worker's wrapper with `sh`, so
+no test needs `tmux` and none is skipped when it is absent. The real tmux calls (`-t =name:` targets, `list-panes -F`, the
+config) are therefore not exercised by the suite; try the commands above once on each machine.
+
 ### Where things are
 
 | | |
@@ -161,6 +197,7 @@ restart the program; every scheduled job is in the program's own scheduler.
 | `src/scheduler.ts`, `src/gates/` | `schedules/*.toml`, gates, `github-patrol` |
 | `src/subagents.ts` | child runs from `subagents/<role>.toml` |
 | `src/dispatcher/` | the dispatcher: `dispatch.toml` and its rules, the socket and audit, the Koushi owner client, `agentd` over SSH, provisioning, the superagent's client |
+| `src/agentd/` | `agentd`: command parsing, `workers.toml`, the tmux runner, the disk record, `serve-ssh` |
 | `src/advisor.ts` | the advisor role: memory guard, who may ask, debrief and patrol-diff intake |
 | `src/memory.ts` | the memory layout and its full-text index |
 | `src/matrix/` | the Matrix interface; Koushi's command-line client; a console stand-in |

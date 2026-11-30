@@ -759,6 +759,11 @@ A daemon that keeps CLI agents running in pseudo-terminals, and nothing else.
   `command="agentd serve-ssh"`, so the dispatcher's key can run `agentd` and
   nothing else.
 
+- **Decided in implementation:** `workers.toml` is `[kind.<name>]` with `command` (argv array), optional `env` table and
+  `cwd` (`~`, `{name}`); on a machine it is `~/.config/agentd/workers.toml`. Per worker, `~/.local/state/agentd/<name>/` holds
+  `log` (raw terminal output), `exit` (code, or `killed`) and `meta.json`. Exit codes: 0, 1 usage, 2 refused, 3 failed;
+  `list --json` is `[{name, kind, state}]` with state `running` or `exited <code>`.
+
 ### Workers
 
 - A worker is a CLI agent started by `agentd`: Claude Code, Codex, pi, or
