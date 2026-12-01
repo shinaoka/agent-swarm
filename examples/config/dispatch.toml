@@ -1,8 +1,6 @@
 # Read by the dispatcher process only (`superagent --dispatcher`), never by the superagent. Placeholder values.
 # The dispatcher refuses to start if anything here is wrong: unknown kind, relative path, impossible limit.
 
-cwd_root = "~/work/"            # optional: no caller's cwd_under may lie outside it
-
 [koushi]
 owner_dir = "~/Library/Application Support/koushi/mcp/owner"   # where Koushi keeps owner.sock and delegate.secret
 
@@ -15,7 +13,9 @@ ssh = "agentd@evo.example.org"
 key = "~/.ssh/agentd_ed25519"   # authorized_keys on evo: command="agentd serve-ssh",restrict ssh-ed25519 ...
 
 # Kinds: what `agentd spawn <kind>` starts, and what Koushi sets up for it. A slot account belongs to one kind
-# and must already be in Koushi's pool and joined to the rooms (the owner does that).
+# and must already be in Koushi's pool and joined to the rooms (the owner does that). The account's local part is the slot's
+# name (`evo-w1`), which is also its agentd session and its directory: this list is how the dispatcher learns which slots
+# exist, and the superagent reads the same names in machines.toml. The superagent picks the slot; the dispatcher only checks it.
 [kind.claude]
 machine  = "evo"
 template = "worker"
@@ -40,5 +40,15 @@ rooms    = ["!workroom:example.org"]
 [caller.superagent]
 may_start      = ["claude", "codex", "advisor"]
 max_concurrent = { claude = 2, codex = 1 }
-cwd_under      = "~/work/koushi/"
 needs_owner    = ["advisor"]       # a new advisor needs the owner's yes
+
+# One block per lead (the file name of leads/<name>.toml). `repos` are the repositories that may be cloned for the lead's
+# workers; `upstream` ones may be cloned too, for reading only. Any other repository is refused with a reason. This is a
+# repository allow-list, not a path rule. `room` (the lead's work room, #sir-<lead>) is where its workers are invited;
+# `user` is the lead's Matrix account, which may wake them besides the kind's senders.
+# There is no per-lead quota here (a key such as max_concurrent stops the dispatcher): limits belong to kinds and machines.
+[lead.lead-a]
+repos    = ["org/example-repo"]
+upstream = ["org/example-upstream"]
+room     = "!sir-lead-a:example.org"
+user     = "@lead-a:example.org"

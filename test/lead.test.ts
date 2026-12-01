@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { LeadDaemon, assertOwnMemory, classify } from "../src/lead.js";
 import { Daemon } from "../src/daemon.js";
 import { Memory } from "../src/memory.js";
+import { stallCheck } from "../src/ledger/stall.js";
 import { FRAMEWORK_PROMPT, LEAD_PROMPT } from "../src/prompt.js";
 import { loadConfig, parseLead } from "../src/config.js";
 import { FakeGh, FakeMatrix, faux, issue, makeConfigDir, router, tmp } from "./helpers.js";
@@ -35,11 +36,11 @@ function snapshot(root: string, rel = ""): Record<string, string> {
   return out;
 }
 
-function boot(f: ReturnType<typeof faux>, o: { memoryDir?: string; superagentMemory?: string[]; gh?: FakeGh; clock?: () => Date } = {}) {
+function boot(f: ReturnType<typeof faux>, o: { memoryDir?: string; superagentMemory?: string[]; gh?: FakeGh; clock?: () => Date; configDir?: string } = {}) {
   const matrix = new FakeMatrix();
   const memoryDir = o.memoryDir ?? tmp();
   const d = new LeadDaemon({
-    configDir: configWithLead(), lead: "demo", memoryDir, stateDir: tmp(), superagentMemory: o.superagentMemory, matrix,
+    configDir: o.configDir ?? configWithLead(), lead: "demo", memoryDir, stateDir: tmp(), superagentMemory: o.superagentMemory, matrix,
     gh: o.gh ?? new FakeGh(), resolveModel: () => f.reg.getModel(), log: () => {}, clock: o.clock,
   });
   return { d, matrix, memoryDir };
@@ -188,7 +189,7 @@ describe("what reaches a lead", () => {
     ] });
     await d.handleMention(matrix.incoming("$q1", "fix macOS CI", { sender: "@owner:x", room: "!owner:x" }));
     await d.lanes.idle();
-    expect(d.ledger.steps().map((s) => [s.title, s.owner_of_step])).toEqual([["fix the macOS job", "lead:demo"]]);
+    expect(d.ledger.steps().map((s) => [s.title, s.owner])).toEqual([["fix the macOS job", "lead:demo"]]);
     expect(readFileSync(join(memoryDir, "instructions.jsonl"), "utf8")).toContain("$q1");
     expect(snapshot(sa)).toEqual(saBefore);
     expect(saDaemon.ledger.plans()).toEqual([]);
@@ -196,7 +197,46 @@ describe("what reaches a lead", () => {
     f.reg.unregister();
   });
 
-  it("a model that asks for a worker gets the typed refusal, a merge goes to GitHub's rules, and one that asks for worker_spawn gets 'no such tool'", async () => {
+  it("another lead's upstream request is entered in this lead's own ledger by its program; one for a repository it does not own is not; left alone it is reported", async () => {
+    const f = faux();
+    const { d, matrix } = boot(f);
+    router(f, { parent: [f.say("ok"), f.say("ok")] });
+    const req = (repo: string) => `lead-input: upstream-request\n${JSON.stringify({ from: "lead:a", repo, title: "expose X", brief: "I need X", done_when: { type: "issue_closed", repo, issue: 7 }, step: "p1.1" })}\n\nlead:a asks`;
+    await d.handleMention(matrix.incoming("$r1", req("org/repo"), { sender: "@worker1:x", room: "!work:x" }));
+    await d.handleMention(matrix.incoming("$r2", req("org/elsewhere"), { sender: "@worker1:x", room: "!work:x" }));
+    await d.lanes.idle();
+    // `from` in the body says lead:a; the sender is @worker1:x, and that is what is recorded
+    expect(d.ledger.steps().map((s) => [s.title, s.owner, s.requested_by, s.notes])).toEqual([["org/repo: expose X", "lead:demo", { from: "@worker1:x", event: "$r1" }, "requested by @worker1:x: I need X"]]);
+    expect(d.ledger.events().find((e: any) => e.type === "step_added")).toMatchObject({ actor: "program" });
+    const w = { gh: new FakeGh(), packages: { published: async () => false }, gate: async () => 1 };
+    const th = { activeSilentHours: 6, prReadyHours: 6, ciRedHours: 1, instructionMinutes: 10 };
+    const t0 = Date.now();
+    await stallCheck(d.ledger, w, new Memory(tmp()), th, new Date(t0)); // announced ready
+    const rep = await stallCheck(d.ledger, w, new Memory(tmp()), th, new Date(t0 + 30 * 60_000));
+    expect(rep.stalled.map((s) => s.kind)).toEqual(["ready_unattended"]);
+    f.reg.unregister();
+  });
+
+  it("an upstream request's sender decides who asked: a lead's own account is lead:<id>; the body cannot choose, nor refuse the program's checks", async () => {
+    const f = faux();
+    const configDir = configWithLead();
+    writeFileSync(join(configDir, "leads", "a.toml"), 'name = "lead-a"\nrepos = ["org/repo"]\nmodel = "faux/m"\naccount_id = "@lead-a:x"\n');
+    writeFileSync(join(configDir, "leads", "demo.toml"), LEAD_TOML.replace('"@worker1:x"]', '"@worker1:x", "@lead-a:x"]'));
+    const { d, matrix } = boot(f, { configDir });
+    router(f, { parent: Array.from({ length: 6 }, () => f.say("ok")) });
+    const req = (done_when: object, from = "lead:forged") => `lead-input: upstream-request\n${JSON.stringify({ from, repo: "org/repo", title: "expose X", brief: "b", done_when })}\n\nasks`;
+    const issueDone = { type: "issue_closed", repo: "org/repo", issue: 7 };
+    await d.handleMention(matrix.incoming("$r1", req(issueDone), { sender: "@lead-a:x", room: "!work:x" }));
+    await d.handleMention(matrix.incoming("$r1", req(issueDone), { sender: "@lead-a:x", room: "!work:x" })); // the same message again
+    for (const [i, w] of [{ type: "owner_confirms" }, { type: "gate", script: "x" }, { type: "children_done" }].entries()) {
+      await d.handleMention(matrix.incoming(`$bad${i}`, req(w), { sender: "@lead-a:x", room: "!work:x" }));
+    }
+    await d.lanes.idle();
+    expect(d.ledger.steps().map((s) => s.requested_by)).toEqual([{ from: "lead:a", event: "$r1" }]);
+    f.reg.unregister();
+  });
+
+  it("a model's worker_request is posted, a merge goes to GitHub's rules, and worker_spawn is 'no such tool'", async () => {
     const f = faux();
     const { d, matrix, memoryDir } = boot(f);
     router(f, { parent: [
@@ -209,8 +249,8 @@ describe("what reaches a lead", () => {
     await d.lanes.idle();
     const t = readdirSync(join(memoryDir, "runs")).map((n) => readFileSync(join(memoryDir, "runs", n), "utf8")).join("");
     const results = t.split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((l) => l.tool);
-    expect(results.filter((r) => ["worker_request", "pr_merge", "worker_spawn"].includes(r.tool)).map((r) => r.isError)).toEqual([true, false, true]);
-    expect(t).toContain("not available yet: worker_request");
+    expect(results.filter((r) => ["worker_request", "pr_merge", "worker_spawn"].includes(r.tool)).map((r) => r.isError)).toEqual([false, false, true]);
+    expect(matrix.sent.some((x) => x.body.startsWith("dispatch-input: worker-request"))).toBe(true);
     expect(t).not.toContain("not available yet: pr_merge");
     f.reg.unregister();
   });

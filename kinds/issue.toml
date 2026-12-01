@@ -1,0 +1,11 @@
+# An issue. The step is done when the issue is closed as completed; its PR must carry a closing reference.
+description = "An issue."
+observe = ["issue", "pr", "worker"]
+default_done_when = "issue_closed"
+done_when = ["issue_closed"]
+
+[handle]
+repo = "string"
+issue = "integer"
+pr = "integer?"          # the PR that is meant to close it; reported when it has no closing reference
+worker = "string?"

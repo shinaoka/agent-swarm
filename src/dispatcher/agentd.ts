@@ -18,9 +18,22 @@ export interface AgentdEntry {
   state: string;
 }
 
+export interface PrepareArgs { slot: string; repos: string[]; facts?: string; job?: string }
+/** What `agentd prepare` prints: see src/agentd/prepare.ts. */
+export interface PrepareReport {
+  slot: string;
+  dir: string;
+  job: string;
+  archived?: { path: string; previousJob: string; leftovers: Array<{ dir: string; reasons: string[] }> };
+  clones: Array<{ repo: string; sha: string }>;
+  factsDir: string | null;
+  env: Record<string, string>;
+}
+
 /** What the dispatcher does to a machine's `agentd`; the only place an SSH key is used. */
 export interface AgentdPort {
   spawn(machine: string, a: { kind: string; name: string; cwd?: string }): Promise<void>;
+  prepare(machine: string, a: PrepareArgs): Promise<PrepareReport>;
   list(machine: string): Promise<AgentdEntry[]>;
   tail(machine: string, name: string, lines?: number): Promise<string>;
   send(machine: string, name: string, text: string): Promise<void>;
@@ -44,13 +57,19 @@ export class Agentd implements AgentdPort {
     const m = this.o.machines[machine];
     if (!m) throw new Error(`unknown machine ${machine}`);
     const exec = this.o.exec ?? execFileText;
-    const opts = { timeoutMs: this.o.timeoutMs ?? 30_000 };
+    const opts = { timeoutMs: args[0] === "prepare" ? 600_000 : (this.o.timeoutMs ?? 30_000) };
     if (m.local) return exec("agentd", args, opts);
     return exec("ssh", ["-i", m.key!, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=10", m.ssh!, args.map(shq).join(" ")], opts);
   }
 
   async spawn(machine: string, a: { kind: string; name: string; cwd?: string }) {
     await this.run(machine, ["spawn", a.kind, "--name", a.name, ...(a.cwd ? ["--cwd", a.cwd] : [])]);
+  }
+  async prepare(machine: string, a: PrepareArgs): Promise<PrepareReport> {
+    const out = await this.run(machine, ["prepare", a.slot, "--repos", a.repos.join(","), ...(a.facts ? ["--facts", a.facts] : []), ...(a.job ? ["--job", a.job] : [])]);
+    const j = JSON.parse(out);
+    if (!j || !Array.isArray(j.clones) || typeof j.dir !== "string") throw new Error("agentd prepare: unexpected output");
+    return j as PrepareReport;
   }
   async list(machine: string): Promise<AgentdEntry[]> {
     const out = await this.run(machine, ["list", "--json"]);

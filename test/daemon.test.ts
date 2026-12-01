@@ -229,7 +229,7 @@ describe("spend", () => {
     await d.lanes.idle();
     expect(matrix.sent).toHaveLength(1);
     expect(matrix.sent[0].roomId).toBe("!owner:x");
-    expect(matrix.sent[0].body).toContain("daily cost ceiling");
+    expect(matrix.sent[0].body).toContain("reached its daily cost limit");
     expect(d.memory.instructions().map((i) => i.status)).toEqual(["failed", "failed"]);
     // the program is alive: the next day starts fresh
     expect(d.spend.reached(d.cfg.project.budget.dailyCost)).toBe(true);
@@ -402,6 +402,32 @@ describe("ticks", () => {
     await d.stallTick();
     await d.lanes.idle();
     expect(d.ledger.step("p1.1")!.state).toBe("done");
+    f.reg.unregister();
+  });
+});
+
+describe("the dead-worker row is live: the daemon asks the worker table", () => {
+  it("a step whose worker is listed as running keeps it; once the table says exited, the ball passes to the step's owner and the stall check says so", async () => {
+    const f = faux();
+    let table = "w1\tclaude\trunning\tm\t/x\tstarted 2026-01-01";
+    let now = new Date("2026-03-01T00:00:00Z");
+    const workers = { list: async () => table, spawn: async () => "", tail: async () => "", send: async () => "", kill: async () => "" };
+    const d = new Daemon({
+      configDir: makeConfigDir(), memoryDir: tmp(), stateDir: tmp(), matrix: new FakeMatrix(), gh: new FakeGh(), gateRunner: async () => ({ code: 0, out: "" }),
+      packages: { published: async () => false }, resolveModel: () => f.reg.getModel(), log: () => {}, clock: () => now, workers,
+    });
+    d.ledger.createPlan({ title: "x", steps: [{ title: "job", kind: "job", handle: { worker: "w1" }, done_when: { type: "owner_confirms" } }] }, "superagent");
+    d.ledger.setState("p1.1", "active", { actor: "superagent" });
+    router(f, { parent: [f.say("ok"), f.say("ok")] });
+    await d.stallTick();
+    await d.lanes.idle();
+    expect(d.ledger.derive(d.ledger.step("p1.1")!)).toMatchObject({ state: "active", ball: "worker:w1" });
+    table = "w1\tclaude\texited 1\tm\t/x\tstarted 2026-01-01";
+    now = new Date(now.getTime() + 60_000); // past the table's cache
+    await d.stallTick();
+    await d.lanes.idle();
+    expect(d.ledger.derive(d.ledger.step("p1.1")!)).toMatchObject({ ball: "superagent" });
+    expect(d.ledger.observed.get("p1.1")?.workerAlive).toBe(false);
     f.reg.unregister();
   });
 });

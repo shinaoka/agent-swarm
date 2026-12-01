@@ -23,8 +23,13 @@ export function appendJsonl(path: string, value: unknown): void {
  * the file is copied to `<path>.corrupt-<stamp>` and cut back to the last whole line, so the next append starts clean.
  * A line that does not parse anywhere else is an error: that is damage, not a torn write.
  */
-export function readJsonl<T = any>(path: string): T[] {
+/**
+ * `repair: false` is for a reader that does not own the file (another agent's ledger): a truncated last line is
+ * skipped, and nothing is copied, rewritten or appended. The owner repairs its own file.
+ */
+export function readJsonl<T = any>(path: string, opts: { repair?: boolean } = {}): T[] {
   if (!existsSync(path)) return [];
+  const repair = opts.repair !== false;
   const text = readFileSync(path, "utf8");
   const lines = text.split("\n");
   const out: T[] = [];
@@ -35,6 +40,7 @@ export function readJsonl<T = any>(path: string): T[] {
     } catch (e) {
       const last = lines.slice(i + 1).every((l) => !l.trim()) && i === lines.length - 1; // no newline after it
       if (!last) throw new Error(`${path}: line ${i + 1} is not valid JSON (${(e as Error).message}); the file is damaged, not just cut short`);
+      if (!repair) break;
       const copy = `${path}.corrupt-${stamp(new Date())}`;
       copyFileSync(path, copy);
       writeFileAtomic(path, lines.slice(0, i).filter((l) => l.trim()).map((l) => l + "\n").join(""));
@@ -42,7 +48,7 @@ export function readJsonl<T = any>(path: string): T[] {
     }
   }
   // A complete last line that lacks its newline would glue to the next append.
-  if (text.length && !text.endsWith("\n") && out.length && lines[lines.length - 1].trim()) appendFileSync(path, "\n");
+  if (repair && text.length && !text.endsWith("\n") && out.length && lines[lines.length - 1].trim()) appendFileSync(path, "\n");
   return out;
 }
 

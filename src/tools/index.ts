@@ -3,9 +3,13 @@ import { dirname, join, resolve, sep } from "node:path";
 import { AgentTool } from "@mariozechner/pi-agent-core";
 import { Static, TSchema, Type } from "@mariozechner/pi-ai";
 import { dateOf, ensureDir } from "../util.js";
-import { DoneWhen } from "../ledger/types.js";
-import { checkTag } from "../github.js";
-import { LedgerError } from "../ledger/ledger.js";
+import { DoneWhen, Step } from "../ledger/types.js";
+import { GithubApi, checkTag } from "../github.js";
+import { LedgerError, LedgerView } from "../ledger/ledger.js";
+import { closingReferenceMissing } from "../ledger/stall.js";
+import { upstreamRequestMessage } from "../ledger/request.js";
+import { DEFAULT_PRIORITY, describeRequest, formatAnswer, formatRequest } from "../worker-requests.js";
+import { RequestBook } from "../worker-requests.js";
 import { LeadContext, SubagentStarter, NotAvailableYet, SharedContext, ToolContext, WorkerPort } from "./context.js";
 
 function mk<T extends TSchema>(name: string, description: string, parameters: T, run: (a: Static<T>) => Promise<string> | string): AgentTool<T> {
@@ -27,10 +31,16 @@ const DoneWhenSchema = Type.Object({
 
 const StepSchema = Type.Object({
   key: opt(Type.String({ description: "Name for `after` of other steps in this plan; defaults to the position, from 1" })),
-  title: Type.String(), detail: opt(Type.String()),
+  title: Type.String(), notes: opt(Type.String({ description: "free text, read by the model only" })), detail: opt(Type.String({ description: "same as notes" })),
   after: opt(Type.Array(Type.String())),
-  done_when: DoneWhenSchema,
-  owner_of_step: opt(Type.String({ description: "superagent, a worker job, or owner" })),
+  done_when: opt(DoneWhenSchema),
+  owner: opt(Type.String({ description: "superagent, lead:<name>, a worker job, or owner; default: you" })), owner_of_step: opt(Type.String({ description: "same as owner" })),
+  kind: opt(Type.String({ description: "pr | issue | release | job | gate | decision, or a kind of the project: kinds/<kind>.toml says what the handle is and what done_when may be" })),
+  handle: opt(Type.Record(Type.String(), Type.Union([Type.String(), Type.Integer()]), { description: "what carries the step's state, e.g. {repo, pr}; the kind lists the fields" })),
+  parent: opt(Type.String({ description: "the step this one serves: an id here, or sa:<id> in the superagent's ledger" })),
+  lane: opt(Type.String({ description: "the resource it ties up; two steps on one lane are not active at once" })),
+  artifacts: opt(Type.Array(Type.Record(Type.String(), Type.Unknown()))),
+  extra: opt(Type.Record(Type.String(), Type.Unknown(), { description: "any other field you want to keep" })),
   planned_start: opt(Type.String()), planned_end: opt(Type.String()),
 });
 
@@ -199,14 +209,28 @@ const leadCiLogs = (ctx: LeadContext) =>
     Type.Object({ repo: Type.String(), number: Type.Integer() }),
     async (a) => cap(await ctx.reader.ciLogs(leadRepo(ctx, a.repo, "read"), a.number)));
 
-/** Declared, not built: items 2 and 3 of the leads brief. Until their ports are wired the answer is a typed refusal, never a success. */
+/**
+ * Ask the superagent for a worker. Two records, one fact: the request is posted in `#sir` mentioning the superagent
+ * (the owner reads it there, and the superagent's dispatch lane is built from it), and recorded as an event on the
+ * lead's OWN ledger, so a restart does not forget what the lead is waiting for. A request identical to one still
+ * open is not posted again: the answer names the open one.
+ */
 const workerRequest = (ctx: LeadContext) =>
-  mk("worker_request", "Ask the superagent for a worker: kind, repository (one of yours), the step it serves, and the brief. The superagent decides and answers in the thread.",
-    Type.Object({ kind: Type.String(), repo: Type.String(), step: opt(Type.String()), brief: Type.String() }),
+  mk("worker_request", "Ask the superagent for a worker: kind, repository (one of yours), the step it serves (one of your ledger's), its priority (1 is most urgent, default 5) and the brief. Posted in #sir; the superagent's dispatch lane answers there with the worker's name, or a reason and when it will look again. The same request while one is open is not posted twice.",
+    Type.Object({ kind: Type.String(), repo: Type.String(), step: opt(Type.String()), priority: opt(Type.Integer({ minimum: 1, maximum: 9 })), brief: Type.String() }),
     async (a) => {
       leadRepo(ctx, a.repo, "write");
-      if (!ctx.workerRequests) throw new NotAvailableYet("worker_request", "workers are not available to leads yet (phase 2); record a waiting step or ask the owner");
-      return ctx.workerRequests.request({ kind: a.kind, repo: a.repo, step: a.step, brief: a.brief });
+      if (a.step && !ctx.ledger.step(a.step)) throw new LedgerError(`no such step: ${a.step}`);
+      const priority = a.priority ?? DEFAULT_PRIORITY;
+      const same = ctx.ledger.workerRequests().find((r) => !r.outcome && r.kind === a.kind && r.repo === a.repo && r.step === a.step && r.priority === priority && r.brief === a.brief);
+      if (same) return text({ requested: same.id, duplicate: true, note: "an identical request is still open; the superagent answers it in #sir" });
+      const superagent = ctx.superagentId ?? ctx.cfg.project.matrix.accountId;
+      const { eventId } = await ctx.matrix.send({
+        roomId: ctx.cfg.project.matrix.ownerRoom, mentions: [superagent],
+        body: formatRequest({ lead: ctx.actor.replace(/^lead:/, ""), kind: a.kind, repo: a.repo, step: a.step, priority, brief: a.brief }),
+      });
+      ctx.ledger.recordWorkerRequest({ id: eventId, kind: a.kind, repo: a.repo, step: a.step, priority, brief: a.brief }, ctx.actor);
+      return text({ requested: eventId, priority, note: "posted in #sir; the answer comes there, in this request's thread" });
     });
 
 const prMerge = (ctx: LeadContext) =>
@@ -219,14 +243,14 @@ const prMerge = (ctx: LeadContext) =>
     });
 
 /**
- * Ask the lead of an upstream repository for a change. Against the phase-1 ledger this is two things, both real:
- * a request message in `#sir` that wakes the upstream lead, and a linked `waiting` step in the requester's own
- * ledger whose completion is a condition the program can check. The step in the UPSTREAM lead's ledger ("requested
- * by lead A") is not created: a ledger is one lead's own and no lead writes another's. That arrives with the
- * ledger v2 (item 4), and the answer says so; it never reports a success it did not have.
+ * Ask the lead of an upstream repository for a change. Two things, both recorded by the program that owns the ledger:
+ * a request message in `#sir` that wakes the upstream lead (its program adds a step "requested by ..." to ITS OWN
+ * ledger when the message arrives: one writer per ledger, so no lead writes another's), and a linked `waiting`
+ * step in the requester's own ledger. A request nobody answers is a ready step nobody took in the upstream lead's
+ * ledger, which that ledger's stall check reports.
  */
 const upstreamRequest = (ctx: LeadContext) =>
-  mk("upstream_request", "Ask the lead of an upstream repository for a change. Posts the request in #sir to wake that lead (`to`: its Matrix id) and adds a linked waiting step to your own ledger, completed when `done_when` (what you will observe upstream: a merged PR, a closed issue, a tag, a release) holds. Upstream is never changed by you.",
+  mk("upstream_request", "Ask the lead of an upstream repository for a change. Posts the request in #sir to wake that lead (`to`: its Matrix id); that lead's program adds a step \"requested by you\" to its own ledger. Adds a linked waiting step to your own ledger, completed when `done_when` (what you will observe upstream: a merged PR, a closed issue, a tag, a release) holds. Upstream is never changed by you.",
     Type.Object({
       repo: Type.String({ description: "the upstream repository the change is for" }), to: Type.String({ description: "Matrix id of the upstream lead" }),
       title: Type.String(), brief: Type.String({ description: "what you need and why" }),
@@ -242,11 +266,11 @@ const upstreamRequest = (ctx: LeadContext) =>
       const when = a.done_when as DoneWhen;
       // The plan is created before anything is sent: the ledger raises on a condition it cannot hold.
       if (a.blocks && !ctx.ledger.step(a.blocks)) throw new LedgerError(`no such step: ${a.blocks}`);
-      const plan = ctx.ledger.createPlan({ title: `Upstream: ${a.title}`, thread: ctx.thread, steps: [{ title: `${a.repo}: ${a.title}`, detail: a.brief, done_when: when, owner_of_step: `upstream:${a.repo}` }] }, ctx.actor);
+      const plan = ctx.ledger.createPlan({ title: `Upstream: ${a.title}`, thread: ctx.thread, steps: [{ title: `${a.repo}: ${a.title}`, notes: a.brief, done_when: when, owner: ctx.actor, ...(a.blocks ? { parent: a.blocks } : {}) }] }, ctx.actor);
       const step = plan.steps[0];
       let eventId: string;
       try {
-        ({ eventId } = await ctx.matrix.send({ roomId: ctx.cfg.project.matrix.ownerRoom, body: `Upstream request from ${ctx.actor} for ${a.repo}: ${a.title}\n\n${a.brief}\n\n(I wait for: ${JSON.stringify(when)}; my step ${step.id}.)`, mentions: [a.to] }));
+        ({ eventId } = await ctx.matrix.send({ roomId: ctx.cfg.project.matrix.ownerRoom, body: upstreamRequestMessage({ from: ctx.actor, repo: a.repo, title: a.title, brief: a.brief, done_when: when, step: step.id }), mentions: [a.to] }));
       } catch (e) {
         ctx.ledger.setState(step.id, "dropped", { actor: ctx.actor, reason: `the request could not be sent: ${(e as Error).message}` });
         throw e;
@@ -254,7 +278,7 @@ const upstreamRequest = (ctx: LeadContext) =>
       ctx.ledger.addLink(step.id, `upstream-request:${a.repo}:${eventId}`, ctx.actor);
       ctx.ledger.setState(step.id, "waiting", { actor: ctx.actor, waiting_on: `${a.to} (upstream ${a.repo}), request ${eventId}`, until });
       if (a.blocks) ctx.ledger.addLink(a.blocks, `waits-for:${step.id}`, ctx.actor);
-      return text({ requested: eventId, my_waiting_step: step.id, upstream_ledger_step: "not created: no lead writes another's ledger until the ledger v2; the request message is what the upstream lead sees" });
+      return text({ requested: eventId, my_waiting_step: step.id, upstream_ledger_step: `the upstream lead's program adds "requested by ${ctx.actor}" to its own ledger when it reads the request; if nobody takes it, that ledger's stall check reports it` });
     });
 
 /** A lead's subagents read its repositories and its upstream (to brief an upstream request); they write nothing either way. */
@@ -291,6 +315,7 @@ export const TOOL_TABLE: Record<string, ToolEntry> = {
   task_plan: { superagent: of(superagentOnly, "task_plan"), lead: (c) => taskTools(c, c.actor).find((t) => t.name === "task_plan")! },
   task_add: { superagent: of(superagentOnly, "task_add"), lead: (c) => taskTools(c, c.actor).find((t) => t.name === "task_add")! },
   task_update: { superagent: of(superagentOnly, "task_update"), lead: (c) => taskTools(c, c.actor).find((t) => t.name === "task_update")! },
+  owner_confirm: { superagent: of(superagentOnly, "owner_confirm"), lead: (c) => taskTools(c, c.actor).find((t) => t.name === "owner_confirm")! },
   task_query: { superagent: of(superagentOnly, "task_query"), lead: (c) => taskTools(c, c.actor).find((t) => t.name === "task_query")! },
   scratch_write: { superagent: of(superagentOnly, "scratch_write"), lead: (c) => scratchAndConfig(c).find((t) => t.name === "scratch_write")! },
   scratch_read: { superagent: of(superagentOnly, "scratch_read"), lead: (c) => scratchAndConfig(c).find((t) => t.name === "scratch_read")! },
@@ -314,6 +339,7 @@ export function buildLeadTools(ctx: LeadContext): AgentTool<any>[] {
 export function buildTools(ctx: ToolContext): AgentTool<any>[] {
   const tools = Object.values(TOOL_TABLE).flatMap((e) => (e.superagent ? [e.superagent(ctx)] : []));
   if (ctx.workers) tools.push(...workerTools(ctx.workers));
+  if (ctx.requests) tools.push(...dispatchTools(ctx, ctx.requests));
   return tools;
 }
 
@@ -369,10 +395,10 @@ function subagentTool(ctx: Shared, starter: SubagentStarter, allowRepo: (repo: s
 }
 
 /** The task tools on one ledger. `actor` is who the ledger records: `superagent` or `lead:<name>`; new steps are its own unless said otherwise. */
-function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "thread">, actor: string): AgentTool<any>[] {
+function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "thread"> & { gh: Pick<GithubApi, "pr"> }, actor: string): AgentTool<any>[] {
   const { ledger, memory } = ctx;
   const tools: AgentTool<any>[] = [];
-  const ownedBy = (s: any) => ({ ...s, owner_of_step: s.owner_of_step ?? actor });
+  const ownedBy = (s: any) => ({ ...s, owner: s.owner ?? s.owner_of_step ?? actor });
 
   // ---- task ledger --------------------------------------------------------------
   const setInstruction = (event: string, status: string, extra: object = {}) =>
@@ -397,22 +423,27 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
           return a.declined ? "recorded as declined" : "recorded as answered";
         }
         if (!a.title || !a.steps?.length) throw new LedgerError("title and steps are required");
-        const { plan, steps } = ledger.createPlan({ title: a.title, thread: ctx.thread, instruction: a.instruction, steps: a.steps.map((s: any) => ({ ...ownedBy(s), done_when: s.done_when as DoneWhen })) }, actor);
+        const { plan, steps } = ledger.createPlan({ title: a.title, thread: ctx.thread, instruction: a.instruction, steps: a.steps.map((s: any) => ownedBy(s)) }, actor);
         if (a.instruction) setInstruction(a.instruction, "planned", { plan: plan.id });
-        return text({ plan, steps: steps.map((s) => ({ id: s.id, title: s.title, after: s.after, state: s.state })) });
+        return text({ plan, steps: steps.map((s) => ({ id: s.id, title: s.title, kind: s.kind, after: s.after, state: ledger.derive(s).state })) });
       }),
     mk("task_add", "Add a step to an existing plan.",
       Type.Object({ plan: Type.String(), ...StepSchema.properties }),
       (a) => text(ledger.addStep(a.plan, ownedBy(a) as any, actor))),
-    mk("task_update", "Change the ledger. Step: set `step` and `to` (todo steps start with active). Plan: `plan` with clear_flag and owner_event. Other fields: link, pr (fills the PR number of the condition), clear_flag.",
+    mk("task_update", "Change the ledger. Step: `step` with `to` (active | waiting | parked | needs_owner | dropped; todo steps start with active), or with handle, artifact, link, pr, notes, lane, parent, owner, extra. `done` is never yours: the program sets it after checking the world, or (owner_confirm) after the owner said so. `kind` gives a step that has none its kind, once. Plan: `plan` with clear_flag and owner_event.",
       Type.Object({
-        step: opt(Type.String()), to: opt(Type.String({ description: "active | waiting | needs_owner | done | dropped" })),
-        reason: opt(Type.String()), waiting_on: opt(Type.String()), until: opt(Type.String({ description: "ISO 8601 time to check again" })),
-        question: opt(Type.String()), evidence: opt(Type.String({ description: "for owner_confirms: the owner's Matrix event id" })),
+        step: opt(Type.String()), to: opt(Type.String({ description: "active | waiting | parked | needs_owner | dropped" })),
+        reason: opt(Type.String({ description: "required to park or drop" })), waiting_on: opt(Type.String()), until: opt(Type.String({ description: "ISO 8601 time to check again; required to wait" })),
+        review_at: opt(Type.String({ description: "ISO 8601 date the parked step is looked at again; required to park" })),
+        question: opt(Type.String()), evidence: opt(Type.String()),
+        kind: opt(Type.String({ description: "for a step without a kind (migrated): its kind, set once" })),
         link: opt(Type.String()), pr: opt(Type.Integer()),
+        handle: opt(Type.Record(Type.String(), Type.Union([Type.String(), Type.Integer()]), { description: "set or add handle fields (checked against the kind)" })),
+        artifact: opt(Type.Record(Type.String(), Type.Unknown(), { description: "an intermediate PR or output, e.g. {pr: 'org/repo#5', role: 'pin'}; it never completes a step" })),
+        notes: opt(Type.String()), lane: opt(Type.String()), parent: opt(Type.String()), owner: opt(Type.String()), extra: opt(Type.Record(Type.String(), Type.Unknown())),
         plan: opt(Type.String()), clear_flag: opt(Type.Boolean()), owner_event: opt(Type.String()),
       }),
-      (a) => {
+      async (a) => {
         const out: string[] = [];
         if (a.plan) {
           if (a.clear_flag) { ledger.clearFlag(a.plan, a.owner_event ?? ""); out.push(`plan ${a.plan} flag cleared`); }
@@ -420,23 +451,47 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
         if (a.step) {
           if (a.link) { ledger.addLink(a.step, a.link, actor); out.push("link added"); }
           if (a.pr !== undefined) { ledger.fillCondition(a.step, { pr: a.pr }, actor); out.push("pr filled in"); }
+          if (a.kind) { ledger.setKind(a.step, a.kind, actor); out.push("kind set"); }
+          if (a.handle) {
+            const s = ledger.setHandle(a.step, a.handle, actor);
+            out.push("handle set");
+            // Reported at once: an issue step whose PR does not close the issue never completes by itself.
+            if (s.done_when.type === "issue_closed" && typeof s.handle?.pr === "number" && typeof s.handle?.repo === "string") {
+              try {
+                const p = await ctx.gh.pr(s.handle.repo, s.handle.pr);
+                const miss = closingReferenceMissing(s, { at: "", pr: { state: p.state, draft: p.draft, checks: p.checks, reviewDecision: p.reviewDecision, closes: p.closes } });
+                if (miss) out.push(`WARNING: ${miss}`);
+              } catch { /* the stall check looks again */ }
+            }
+          }
+          if (a.artifact) { ledger.addArtifact(a.step, a.artifact, actor); out.push("artifact added"); }
+          const fields = Object.fromEntries(["notes", "lane", "parent", "owner", "extra"].filter((k) => (a as any)[k] !== undefined).map((k) => [k, (a as any)[k]]));
+          if (Object.keys(fields).length) { ledger.setFields(a.step, fields, actor); out.push(`${Object.keys(fields).join(", ")} set`); }
           if (a.to) {
-            const s = ledger.setState(a.step, a.to as any, { actor, reason: a.reason, waiting_on: a.waiting_on, until: a.until, question: a.question, evidence: a.evidence });
+            const s = ledger.setState(a.step, a.to as any, { actor, reason: a.reason, waiting_on: a.waiting_on, until: a.until, review_at: a.review_at, question: a.question, evidence: a.evidence });
             out.push(`${s.id} is now ${s.state}`);
           }
         }
         if (!out.length) throw new LedgerError("nothing to do: give step+to, or plan+clear_flag");
         return out.join("; ");
       }),
-    mk("task_query", "Read the ledger. view: plans | steps | needs_owner | history | instructions.",
-      Type.Object({ view: Type.String(), plan: opt(Type.String()), state: opt(Type.String()), step: opt(Type.String()) }),
+    mk("owner_confirm", "A step that is done when the owner confirms: name the owner's message that confirms it. The program checks the message is the owner's, is in the step's thread (or names the step), is newer than the step and has not confirmed another step; then it writes `done`. The model cannot write `done` itself.",
+      Type.Object({ step: Type.String(), event_id: Type.String({ description: "the owner's Matrix event id" }) }),
+      (a) => { const s = ledger.confirmByOwner(a.step, a.event_id); return `${s.id} is done (the owner confirmed in ${a.event_id})`; }),
+    mk("task_query", "Read the ledger. view: plans | steps | ball | needs_owner | history | instructions | leads. State and ball are derived by the program from the handles; `ball` lists who must act next on every open step. `leads` (superagent) lists the open steps of each lead's ledger, read-only.",
+      Type.Object({ view: Type.String(), plan: opt(Type.String()), state: opt(Type.String()), step: opt(Type.String()), lead: opt(Type.String()) }),
       (a) => {
+        const shown = (l: LedgerView, s: Step) => { const d = l.derive(s); return { ...s, state: d.state, stored: s.state, ball: d.ball, why: d.why }; };
+        const isOpen = (s: Step) => s.state !== "done" && s.state !== "dropped";
         switch (a.view) {
-          case "plans": return text(ledger.plans().map((p) => ({ ...p, steps: ledger.steps({ plan: p.id }).map((s) => `${s.id} [${s.state}] ${s.title}`) })));
-          case "steps": return text(ledger.steps({ plan: a.plan, state: a.state as any }));
+          case "plans": return text(ledger.plans().map((p) => ({ ...p, steps: ledger.steps({ plan: p.id }).map((s) => `${s.id} [${ledger.derive(s).state}] ${s.title}`) })));
+          case "steps": return text(ledger.steps({ plan: a.plan }).map((s) => shown(ledger, s)).filter((s) => !a.state || s.state === a.state));
+          case "ball": return text(ledger.steps({ plan: a.plan }).filter(isOpen).map((s) => ({ step: s.id, title: s.title, ...ledger.derive(s) })));
           case "needs_owner": return text([...ledger.steps({ state: "needs_owner" }).map((s) => ({ step: s.id, title: s.title, question: s.question })), ...ledger.plans().filter((p) => p.needs_owner).map((p) => ({ plan: p.id, reason: p.needs_owner }))]);
           case "history": return text(ledger.events().filter((e: any) => !a.step || e.step === a.step || e.step_id === a.step || (e as any).step?.id === a.step).slice(-100));
           case "instructions": return text(memory.instructions().filter((i) => !a.state || i.status === a.state));
+          // The leads' ledgers are opened as LedgerView: this tool has no way to write them.
+          case "leads": return text(ledger.peerViews().filter((v) => !a.lead || v.scope === a.lead || v.scope === `lead:${a.lead}`).map((v) => ({ lead: v.scope, open: v.steps().filter(isOpen).map((s) => ({ step: s.id, title: s.title, owner: s.owner, ...v.derive(s) })) })));
           default: throw new Error(`unknown view: ${a.view}`);
         }
       }),
@@ -473,12 +528,52 @@ function scratchAndConfig(ctx: Pick<ToolContext, "cfg" | "scratchDir">): AgentTo
 /** The `worker_*` tools: each is a request to the dispatcher, which checks it against the rules of its caller and answers a refusal with its reason. */
 export function workerTools(w: WorkerPort): AgentTool<any>[] {
   return [
-    mk("worker_spawn", "Start a worker of a kind. The dispatcher gives it a Koushi account and room first and refuses, with the reason, what its rules do not allow. A kind that needs the owner's yes takes the token the owner gave you as `approval`.",
-      Type.Object({ kind: Type.String(), name: Type.String({ description: "lower-case letters, digits, - and _" }), cwd: opt(Type.String({ description: "absolute; must lie under the directory the rules allow (default: that directory)" })), approval: opt(Type.String({ description: "the owner's approval token, for a kind that needs it" })) }), (a) => w.spawn(a)),
+    mk("worker_spawn", "Start a worker in the slot you chose. You pick the machine and the slot; the dispatcher checks the request and carries it out, and refuses, with the reason, a slot that is busy, unknown or on a machine that does not match the kind, and a repository that is not the lead's (its upstream is for reading only). It never falls back to another slot. A kind that needs the owner's yes takes the token the owner gave you as `approval`.",
+      Type.Object({ kind: Type.String(), slot: Type.String({ description: "the slot's name, `<host>-wN` (also the worker's name and Matrix account)" }), lead: opt(Type.String({ description: "for a lead's request: the lead's name; the worker is invited to its work room" })), repos: opt(Type.Array(Type.String(), { description: "owner/name of each repository to clone: the lead's own, or its upstream (read only)" })), approval: opt(Type.String({ description: "the owner's approval token, for a kind that needs it" })) }), (a) => w.spawn(a)),
     mk("worker_list", "List workers: name, kind, state.", Type.Object({}), () => w.list()),
     mk("worker_tail", "The current screen and recent scrollback of a worker.", Type.Object({ name: Type.String(), lines: opt(Type.Integer()) }), (a) => w.tail(a)),
     mk("worker_send", "Type into a worker, for a stuck prompt. Conversation goes through Matrix.", Type.Object({ name: Type.String(), text: Type.String() }), (a) => w.send(a)),
     mk("worker_kill", "Stop a worker.", Type.Object({ name: Type.String() }), (a) => w.kill(a)),
+  ];
+}
+
+/**
+ * The dispatch lane's tools: read the open requests (priority first, then age) and answer one. The answer is posted by
+ * the program, in the room and thread of the request, mentioning the lead: the model chooses the outcome and the
+ * words of the reason, not where it is said or whom it wakes.
+ */
+export function dispatchTools(ctx: Pick<ToolContext, "cfg" | "matrix" | "threadLog" | "clock">, book: RequestBook): AgentTool<any>[] {
+  return [
+    mk("dispatch_pending", "The open worker requests, most urgent first (priority, then age). Includes the ones you told to wait.", Type.Object({}),
+      () => book.pending().map(describeRequest).join("\n") || "(none)"),
+    mk("dispatch_answer", "Answer one worker request in #sir, in its thread, mentioning its lead. outcome `started`: give `worker` (the name worker_spawn returned). `waiting`: give `reason` and `look_again_minutes` (when you will look again; the stall check reports it if you do not). `refused`: give `reason`; the request is closed.",
+      Type.Object({ id: Type.String(), outcome: Type.Union([Type.Literal("started"), Type.Literal("waiting"), Type.Literal("refused")]), worker: opt(Type.String()), reason: opt(Type.String()), look_again_minutes: opt(Type.Integer({ minimum: 1 })) }),
+      async (a) => {
+        const r = book.get(a.id);
+        if (!r) throw new Error(`no such request: ${a.id}`);
+        if (r.closed) throw new Error(`request ${a.id} was already answered (${r.closed.outcome})`);
+        const now = ctx.clock();
+        const what = `${r.kind} for ${r.repo}${r.step ? `, step ${r.step}` : ""}`;
+        let msg: string;
+        if (a.outcome === "started") {
+          if (!a.worker) throw new Error("started needs the worker's name");
+          if (!book.wasGranted(a.worker)) throw new Error(`${a.worker} is not a worker the dispatcher started for you: call worker_spawn and give the name it returned`);
+          msg = `Request ${r.id} (${what}): worker ${a.worker} started. Brief it in your work room, one thread per job.`;
+        } else if (a.outcome === "waiting") {
+          if (!a.reason || !a.look_again_minutes) throw new Error("waiting needs a reason and look_again_minutes: no request waits without a time");
+          const until = new Date(now.getTime() + a.look_again_minutes * 60_000);
+          msg = `Request ${r.id} (${what}): not started yet: ${a.reason}. I will look again at ${until.toISOString()} (in ${a.look_again_minutes} min). (A worker that ends does not wake me yet: I look at the stated time.)`;
+        } else {
+          if (!a.reason) throw new Error("refused needs a reason");
+          msg = `Request ${r.id} (${what}): refused: ${a.reason}`;
+        }
+        const room = ctx.cfg.project.matrix.ownerRoom;
+        const { eventId } = await ctx.matrix.send({ roomId: room, threadRoot: r.id, body: formatAnswer(r.id, a.outcome, msg), mentions: [r.sender] });
+        ctx.threadLog.add(r.id, { eventId, senderId: ctx.cfg.project.matrix.accountId, timestampMs: now.getTime(), body: msg, from: "agent" });
+        if (a.outcome === "waiting") book.wait(r.id, new Date(now.getTime() + a.look_again_minutes! * 60_000), now);
+        else book.close(r.id, a.outcome, msg, now);
+        return `answered ${r.id}: ${a.outcome}`;
+      }),
   ];
 }
 

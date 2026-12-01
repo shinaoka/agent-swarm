@@ -27,6 +27,18 @@ describe("ledger rules", () => {
     expect(l.steps().map((x) => x.id)).toEqual(["p1.1"]);
   });
 
+  it("worker requests live in the log: recorded once, answered once, and replayed after a reload", () => {
+    const l = mk();
+    const r = { id: "$req", kind: "claude", repo: "org/repo", priority: 5, brief: "b" };
+    l.recordWorkerRequest(r, "lead:a");
+    l.recordWorkerRequest(r, "lead:a");
+    expect(l.workerRequests()).toEqual([{ ...r, requested: T0.toISOString() }]);
+    expect(l.answerWorkerRequest("$req", "started", "w1", "superagent")).toBe(true);
+    expect(l.answerWorkerRequest("$req", "refused", undefined, "superagent")).toBe(false);
+    l.rebuild();
+    expect(l.workerRequests()).toEqual([{ ...r, requested: T0.toISOString(), outcome: "started", note: "w1" }]);
+  });
+
   it("only the program sets a checkable step done, and done needs evidence", () => {
     const l = mk();
     l.createPlan({ title: "x", steps: [{ title: "a", done_when: merged(5) }] }, "superagent");
@@ -37,13 +49,14 @@ describe("ledger rules", () => {
     expect(() => l.setState("p1.1", "active", { actor: "superagent" })).toThrow("cannot change");
   });
 
-  it("owner_confirms needs an event that is the owner's", () => {
+  it("owner_confirms: a model cannot write done at all, whatever it cites", () => {
     const l = mk();
     l.ownerEvents = (id) => id === "$owner1";
     l.createPlan({ title: "x", steps: [{ title: "a", done_when: { type: "owner_confirms" } }] }, "superagent");
     l.setState("p1.1", "active", { actor: "superagent" });
-    expect(() => l.setState("p1.1", "done", { actor: "superagent", evidence: "$forged" })).toThrow("owner's Matrix event");
-    expect(l.setState("p1.1", "done", { actor: "superagent", evidence: "$owner1" }).state).toBe("done");
+    expect(() => l.setState("p1.1", "done", { actor: "superagent", evidence: "$forged" })).toThrow("only the program writes done");
+    expect(() => l.setState("p1.1", "done", { actor: "superagent", evidence: "$owner1" })).toThrow("only the program writes done");
+    expect(l.step("p1.1")!.state).toBe("active");
   });
 
   it("waiting needs until in the future and waiting_on; needs_owner needs a question; dropping needs a reason", () => {
@@ -53,7 +66,7 @@ describe("ledger rules", () => {
     expect(() => l.setState("p1.1", "waiting", { actor: "superagent", waiting_on: "CI" })).toThrow("until");
     expect(() => l.setState("p1.1", "waiting", { actor: "superagent", waiting_on: "CI", until: "2026-02-01T00:00:00Z" })).toThrow("future");
     expect(() => l.setState("p1.1", "waiting", { actor: "superagent", until: "2026-03-02T00:00:00Z" })).toThrow("waiting_on");
-    expect(l.setState("p1.1", "waiting", { actor: "superagent", waiting_on: "CI", until: "2026-03-02T00:00:00Z" }).until).toBe("2026-03-02T00:00:00Z");
+    expect(l.setState("p1.1", "waiting", { actor: "superagent", waiting_on: "CI", until: "2026-03-02T00:00:00Z" }).waiting?.until).toBe("2026-03-02T00:00:00Z");
     expect(() => l.setState("p1.1", "needs_owner", { actor: "superagent" })).toThrow("question");
     expect(() => l.setState("p1.1", "dropped", { actor: "superagent" })).toThrow("reason");
   });
@@ -94,7 +107,7 @@ describe("ledger rules", () => {
     a.close();
     const b = new Ledger(root, () => T0); // replays events.jsonl
     expect(b.steps()).toEqual(before);
-    expect(readFileSync(b.eventsPath, "utf8").trim().split("\n")).toHaveLength(4);
+    expect(readFileSync(b.eventsPath, "utf8").trim().split("\n")).toHaveLength(5); // the schema event, then four
   });
 
   it("the superagent cannot record a verdict as its own", () => {
