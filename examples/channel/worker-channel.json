@@ -1,0 +1,9 @@
+{
+  "homeserver": "https://matrix.example.net",
+  "user_id": "@HOST-w1:example.net",
+  "access_token": "PLACEHOLDER_ACCESS_TOKEN",
+  "room_id": "!PLACEHOLDER:example.net",
+  "thread_root": "$PLACEHOLDER_THREAD_ROOT_EVENT_ID",
+  "allowed_senders": ["@lead-PLACEHOLDER:example.net", "@superagent:example.net"],
+  "wake_budget": { "max": 5, "window_seconds": 600 }
+}
