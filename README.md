@@ -129,8 +129,8 @@ every pending request, orders them by priority then age, reads `machines.toml` (
 **chooses the machine and the slot itself**, calls the dispatcher with `worker_spawn` (kind, slot, `lead`, `repos`), and answers each
 lead in `#sir` with the worker's name, or a reason and when it will look again. The dispatcher makes no choice: it refuses a slot that is
 busy, unknown, or on a machine that does not match the kind (each with its own reason), never falls back to another slot, and
-refuses any repository that is not the lead's. The stall check reports a request unanswered for ten
-minutes or past its stated wait. `Daemon.workerEnded()` wakes the lane when a worker ends. In `dispatch.toml`, `[lead.<name>]` gives
+refuses any repository that is not the lead's. The spawn gate enforces the allow-list; preparing the slot (clones, mirrors, facts) is part B (#8), so nothing is cloned yet. The stall check reports a request unanswered for ten
+minutes or past its stated wait. `Daemon.workerEnded()` is the entry point for waking the lane when a worker ends; nothing calls it yet, so after a wait the stall tick is the only wake. In `dispatch.toml`, `[lead.<name>]` gives
 `repos` (the repositories that may be cloned for the lead's workers) and optionally `upstream` (cloned for reading only), `room` and `user` (the worker is invited to
 the lead's room and the lead may wake it). There is no working-directory rule: a worker's directory is its slot's,
 `~/projects/workers/<slot>/`. The dispatcher learns which slots exist from the `slots` of the `[kind.*]` blocks (the account's local part

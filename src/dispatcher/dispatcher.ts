@@ -112,6 +112,11 @@ export class Dispatcher {
     decision = check();
     if (!decision.ok) return asVerdict(decision);
     const k = this.d.cfg.kinds[kind];
+    // The book can undercount (it never saw a worker started by hand): ask the machine about this slot before any
+    // profile is made, so that case is a refusal and not a rollback. A machine that cannot be asked is left to `create`.
+    try {
+      if ((await this.d.agentd.list(k.machine)).some((e) => e.state === "running" && e.name === slot)) return asVerdict(refuse("slot_busy", `agentd on ${k.machine} runs a worker named ${slot} that the book does not know`));
+    } catch { /* stale book: at worst one rollback, as before */ }
     const name = slot;
     const cwd = join(this.d.home ?? homedir(), WORKERS_DIR, slot);
 

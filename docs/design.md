@@ -300,7 +300,7 @@ What wakes a run, and which **lane** it runs in:
 | --- | --- | --- |
 | a message in the owner's room | the message's thread | one run per thread; threads run in parallel |
 | a worker's message (to its lead) | the job's thread | same |
-| a lead's worker request (to the superagent), a worker that ended, or a stalled request | the **dispatch lane** (`job:dispatch`) | one run at a time; it takes every pending request together (a per-lead lane would let two leads' runs choose the same machine); a wake that arrives while one is waiting for its run adds nothing |
+| a lead's worker request (to the superagent), a stalled request, or a worker that ended (`workerEnded`: **not wired yet**) | the **dispatch lane** (`job:dispatch`) | one run at a time; it takes every pending request together (a per-lead lane would let two leads' runs choose the same machine); a wake that arrives while one is waiting for its run adds nothing |
 | a scheduled job fired | that job | one run per job; if the last run is still going, this one is skipped |
 | a step became ready, or the stall check reported | the plan's thread | one run per thread, as above |
 
@@ -983,11 +983,16 @@ superagent can see where capacity is, and it moves it to where the work is.
   stops the dispatcher: there is no per-lead quota. Repositories are cloned only for a worker that has a lead.
 - **The dispatcher picks nothing.** `worker_spawn` takes `kind`, `slot`, `lead` and `repos`. The slot is the worker's
   name, its Matrix account, its agentd session and its directory `~/projects/workers/<slot>/`. A slot that is not known
-  is refused with `unknown_slot`, one that belongs to another kind or machine with `slot_machine_mismatch`, one with a
+  is refused with `unknown_slot`, one that belongs to another kind (and so another machine) with `slot_kind_mismatch`, one with a
   worker running with `slot_busy`; no other slot is tried, and Koushi's refusal of the chosen slot (`koushi_slot_held`) is
   passed on as it is. The slot's record of an ended worker is replaced by the next job's.
 - **Not yet implemented:** the slot directory's preparation (emptying, mirrors, clones, build cache). The dispatcher checks
-  the repositories and records them; it does not clone yet.
+  the repositories and records them; it does not clone yet. The spawn gate enforces the allow-list; preparing the slot
+  (clones, mirrors, facts) is part B (#8). `read_only` on a record is a label, not enforcement: when #8 clones an
+  `upstream` repository, the worker's clone must carry **no push credential** (read-only token, push URL disabled).
+- **`lead` is the caller's word.** The superagent names the lead in `worker_spawn`, so it can name any lead's repositories
+  for any request; there is no tie between a request and a spawn. That is within the trust model (the superagent is the
+  dispatcher's caller). A stale book costs at most one rollback, and an unreachable agentd leaves the book as it was.
 - **The request, in `#sir`.** `worker_request` (kind, repo, step, `priority` 1 to 9 with 1 the most urgent and 5 the
   default, brief) posts a message that starts with the line `dispatch-input: worker-request`, then `lead:`, `kind:`,
   `repo:`, `step:` and `priority:` lines, a blank line and the brief, mentioning the superagent. Its Matrix event id is
@@ -1005,7 +1010,8 @@ superagent can see where capacity is, and it moves it to where the work is.
   check reports a request never answered after ten minutes, and one waiting past the time it was given, by waking the
   dispatch lane with that report. A priority is the request's own: steps have no priority field until the ledger v2.
 - **Waking on a worker end.** `Daemon.workerEnded(worker, finished|died)` is the entry point (the superagent's side of the
-  `wakeForWorker` the leads have); nothing yet calls it from a watcher of `agentd`. It wakes the lane only when a request is
+  `wakeForWorker` the leads have); nothing calls it yet (`Dispatcher.reconcile` runs in the dispatcher's process, which has no channel to the superagent), so the
+  `waiting` answer does not promise a sooner look and the stall tick is the only wake after a wait. It wakes the lane only when a request is
   open, and only once while the lane's wake is unanswered.
 - **`machines.toml`** (project configuration, read by the superagent, no secrets: the dispatcher alone has keys) is the
   machine and slot inventory the dispatch run chooses from: per machine a note, the kinds it suits and its `slots`. It is

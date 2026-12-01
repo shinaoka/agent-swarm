@@ -63,7 +63,7 @@ export function checkSpawn(cfg: DispatchConfig, caller: string, req: SpawnReques
   const kind = cfg.kinds[req.kind];
   const owner = Object.values(cfg.kinds).find((k) => k.slots.some((s) => slotName(s) === req.slot));
   if (!owner) return refuse("unknown_slot", `no slot named ${req.slot} in dispatch.toml`);
-  if (owner.name !== kind.name) return refuse("slot_machine_mismatch", `slot ${req.slot} belongs to kind ${owner.name} on machine ${owner.machine}, not to kind ${kind.name} on machine ${kind.machine}`);
+  if (owner.name !== kind.name) return refuse("slot_kind_mismatch", `slot ${req.slot} belongs to kind ${owner.name} on machine ${owner.machine}, not to kind ${kind.name} on machine ${kind.machine}`);
   if (running.some((w) => !w.endedAt && w.name === req.slot)) return refuse("slot_busy", `slot ${req.slot} is running a worker`);
 
   // Repositories: an allow-list, not a path rule. Only the lead's own, and its upstream for reading.

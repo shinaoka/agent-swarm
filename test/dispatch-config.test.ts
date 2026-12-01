@@ -78,7 +78,7 @@ upstream = ["org/up"]
     expect(ask({ slot: "nowhere" })).toMatchObject({ reason: "unknown_slot" });
     expect(ask({ slot: "Bad Slot" })).toMatchObject({ reason: "unknown_slot" });
     const wrong: any = ask({ slot: "adv" }); // the advisor's slot is on machine here, kind claude is on evo
-    expect(wrong).toMatchObject({ reason: "slot_machine_mismatch" });
+    expect(wrong).toMatchObject({ reason: "slot_kind_mismatch" });
     expect(wrong.message).toMatch(/machine here.*machine evo/);
     expect(ask({}, [{ ...w("w1"), endedAt: "t" }])).toMatchObject({ ok: true }); // an ended worker frees its slot
   });

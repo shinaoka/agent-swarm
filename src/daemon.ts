@@ -97,6 +97,8 @@ export class Daemon {
   readonly requests: RequestBook;
   /** A dispatch wake was handed to the lane and its run has not answered it yet: another wake adds nothing. */
   private dispatchWake = false;
+  /** The ids the dispatch lane was last told about. */
+  private dispatchSeen = new Set<string>();
 
   constructor(private o: DaemonOptions) {
     this.clock = o.clock ?? systemClock;
@@ -124,7 +126,7 @@ export class Daemon {
     });
     const deps: SessionDeps = {
       getConfig: () => this.cfg, memory: this.memory, ledger: this.ledger, gh: this.gh, matrix: o.matrix, threadLog: this.threadLog,
-      cursors: this.cursors, subagents: this.subagents, workers: o.workers, requests: this.requests, stateDir: o.stateDir, clock: this.clock, spend: this.spend,
+      cursors: this.cursors, subagents: this.subagents, workers: o.workers && this.recordGrants(o.workers), requests: this.requests, stateDir: o.stateDir, clock: this.clock, spend: this.spend,
       resolveModel: resolve, streamFn: o.streamFn, log: this.log, onHandled: (items) => { this.settleWake(items); this.markHandled(items); }, onFailed: (items, error) => { this.settleWake(items); this.markFailed(items, error); }, signal: this.abort.signal,
     };
     this.lanes = makeLanes(deps);
@@ -235,6 +237,7 @@ export class Daemon {
     if (!this.requests.pending().length) return "idle";
     if (this.dispatchWake && this.lanes.isBusy(DISPATCH_LANE)) return "coalesced";
     this.dispatchWake = true;
+    this.dispatchSeen = new Set(this.requests.pending().map((r) => r.id));
     return this.lanes.dispatch(DISPATCH_LANE, { kind: "dispatch", text: `Worker requests are waiting (${reason}). Take them all at once, most urgent first, and answer every one.\n${this.requests.pending().map(describeRequest).join("\n")}` });
   }
 
@@ -243,8 +246,17 @@ export class Daemon {
     return this.wakeDispatch(`worker ${worker} ${event}`);
   }
 
+  /** A spawn the dispatcher granted is remembered: only such a worker may be reported to a lead as started. */
+  private recordGrants(w: WorkerPort): WorkerPort {
+    return { ...w, spawn: async (a) => { const r = await w.spawn(a); this.requests.grant(a.slot); return r; } };
+  }
+
   private settleWake(items: InboundItem[]): void {
-    if (items.some((i) => i.kind === "dispatch")) this.dispatchWake = false;
+    if (!items.some((i) => i.kind === "dispatch")) return;
+    this.dispatchWake = false;
+    // A request that came in while the run was going was not in its inbox: wake again for it. Only a request the last
+    // wake did not list counts, so a run that fails to answer cannot start itself again and again.
+    if (this.requests.pending().some((r) => !r.answeredAt && !this.dispatchSeen.has(r.id))) this.wakeDispatch("a worker request arrived during the last run");
   }
 
   /** Tell the owner once that a message could not be read. Best effort: the retries go on either way. */
@@ -349,7 +361,7 @@ export class Daemon {
       if (this.lastStallText.get(lane) === text && this.lanes.isBusy(lane)) continue; // already in that run's inbox
       this.lastStallText.set(lane, text);
       const stalled = lines.some((l) => l.startsWith("STALLED"));
-      if (lane === DISPATCH_LANE) this.dispatchWake = true;
+      if (lane === DISPATCH_LANE) { this.dispatchWake = true; this.dispatchSeen = new Set(this.requests.pending().map((r) => r.id)); }
       this.lanes.dispatch(lane, { kind: lane === DISPATCH_LANE ? "dispatch" : stalled ? "stall" : "step_ready", text: (lane === DISPATCH_LANE ? "The stall check reports worker requests without a proper answer. Answer each now (dispatch_answer), after taking every pending request:\n" : stalled ? "The stall check reports. For each stalled step: act, set waiting with a reason and until, or move it to needs_owner with one question.\n" : "") + text });
     }
   }

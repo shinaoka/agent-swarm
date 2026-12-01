@@ -82,6 +82,11 @@ export class RequestBook {
     this.s = new JsonState<RequestData>(join(stateDir, "worker-requests.json"), { requests: [] });
   }
 
+  /** Workers the dispatcher granted in this process: `dispatch_answer started` may name only these. */
+  private granted = new Set<string>();
+  grant(worker: string): void { this.granted.add(worker); }
+  wasGranted(worker: string): boolean { return this.granted.has(worker); }
+
   add(r: QueuedRequest): boolean {
     if (this.s.value.requests.some((x) => x.id === r.id)) return false;
     this.s.value.requests.push(r);

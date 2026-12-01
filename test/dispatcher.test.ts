@@ -158,6 +158,13 @@ describe("worker_spawn: provisioning rolls back", () => {
     expect(new WorkerBook(stateDir).list().filter((w) => w.name === "w1")).toHaveLength(1);
   });
 
+  it("a slot agentd runs but the book does not know is refused before any profile is made", async () => {
+    agentd.running.set("w1", { machine: "evo", kind: "claude" });
+    expect(await spawn({ slot: "w1" })).toMatchObject({ outcome: "refused", reason: "slot_busy" });
+    expect(owner.creates).toEqual([]);
+    expect(owner.profiles.size).toBe(0);
+  });
+
   it("when agentd cannot be asked, what is known is kept", async () => {
     await spawn({ slot: "w1" });
     agentd.listFails = true;

@@ -519,11 +519,12 @@ export function dispatchTools(ctx: Pick<ToolContext, "cfg" | "matrix" | "threadL
         let msg: string;
         if (a.outcome === "started") {
           if (!a.worker) throw new Error("started needs the worker's name");
+          if (!book.wasGranted(a.worker)) throw new Error(`${a.worker} is not a worker the dispatcher started for you: call worker_spawn and give the name it returned`);
           msg = `Request ${r.id} (${what}): worker ${a.worker} started. Brief it in your work room, one thread per job.`;
         } else if (a.outcome === "waiting") {
           if (!a.reason || !a.look_again_minutes) throw new Error("waiting needs a reason and look_again_minutes: no request waits without a time");
           const until = new Date(now.getTime() + a.look_again_minutes * 60_000);
-          msg = `Request ${r.id} (${what}): not started yet: ${a.reason}. I will look again at ${until.toISOString()} (in ${a.look_again_minutes} min), or sooner when a worker ends.`;
+          msg = `Request ${r.id} (${what}): not started yet: ${a.reason}. I will look again at ${until.toISOString()} (in ${a.look_again_minutes} min). (A worker that ends does not wake me yet: I look at the stated time.)`;
         } else {
           if (!a.reason) throw new Error("refused needs a reason");
           msg = `Request ${r.id} (${what}): refused: ${a.reason}`;

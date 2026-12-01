@@ -9,7 +9,7 @@ import { Approvals, WorkerBook } from "../src/dispatcher/state.js";
 import { Ledger } from "../src/ledger/ledger.js";
 import { Memory } from "../src/memory.js";
 import { ThreadLog } from "../src/matrix/threadlog.js";
-import { buildLeadTools } from "../src/tools/index.js";
+import { buildLeadTools, dispatchTools } from "../src/tools/index.js";
 import { RequestBook, formatAnswer, parseRequest } from "../src/worker-requests.js";
 import { systemClock } from "../src/util.js";
 import { FakeAgentd, FakeOwner } from "./dispatcher-fakes.js";
@@ -121,6 +121,7 @@ describe("the dispatch lane", () => {
       seen.push(id);
       return f.call("dispatch_answer", { id, outcome, ...extra });
     };
+    d.requests.grant("w1"); // as worker_spawn through the daemon's port does
     router(f, { parent: [
       f.call("dispatch_pending", {}),
       answer("started", { worker: "w1" }),
@@ -237,6 +238,59 @@ describe("the stall check", () => {
     expect(sent[0][1]).toBe("dispatch");
     expect(sent[0][2]).toMatch(/STALLED: worker request \$old of lead-a .* unanswered for 11 minutes/);
     f.reg.unregister();
+  });
+});
+
+describe("requests during a run, and answers", () => {
+  it("a request that arrives while the run is going gets its own run, not the stall tick", async () => {
+    const f = faux();
+    const { d, matrix } = boot(f);
+    const answered: string[] = [];
+    let late = false;
+    const step = () => {
+      if (!late) { // exactly what acceptRequest does, in the middle of the run
+        late = true;
+        d.requests.add({ id: "$B", lead: "lead-a", kind: "claude", repo: "org/repo", priority: 5, brief: "late", sender: "@lead-a:x", at: minutes(1).toISOString() });
+        d.wakeDispatch("a worker request arrived");
+      }
+      const id = d.requests.pending().find((r) => !r.answeredAt)?.id;
+      if (!id) return f.say("done");
+      answered.push(id);
+      return f.call("dispatch_answer", { id, outcome: "refused", reason: "no" });
+    };
+    router(f, { parent: [f.call("dispatch_pending", {}), step, step, step, step, step, step] });
+    await d.handleMention(arrive(matrix, "$A", 1000, 5, "job A"));
+    await d.lanes.idle();
+    expect(answered).toEqual(["$A", "$B"]);
+    expect(d.requests.pending()).toEqual([]);
+    f.reg.unregister();
+  });
+
+  it("a run that answers nothing does not start itself again", async () => {
+    const f = faux();
+    const { d, matrix } = boot(f);
+    let runs = 0;
+    const real = d.lanes.dispatch.bind(d.lanes);
+    d.lanes.dispatch = (lane, item, o) => { runs++; return real(lane, item, o); };
+    router(f, { parent: [f.say("ok"), f.say("ok")] });
+    await d.handleMention(arrive(matrix, "$A", 1000, 5, "job A"));
+    await d.lanes.idle();
+    expect(runs).toBe(1);
+    f.reg.unregister();
+  });
+
+  it("dispatch_answer started refuses a worker the dispatcher never granted", async () => {
+    const book = new RequestBook(tmp());
+    const matrix = new FakeMatrix();
+    const cfg = loadConfig(makeConfigDir());
+    book.add({ id: "$R", lead: "lead-a", kind: "claude", repo: "org/repo", priority: 5, brief: "b", sender: "@lead-a:x", at: minutes(0).toISOString() });
+    const tool = dispatchTools({ cfg, matrix: matrix as any, threadLog: new ThreadLog(tmp()), clock: () => minutes(0) }, book).find((t) => t.name === "dispatch_answer")!;
+    await expect(tool.execute("c", { id: "$R", outcome: "started", worker: "made-up" } as never)).rejects.toThrow(/not a worker the dispatcher started/);
+    expect(book.get("$R")!.closed).toBeUndefined();
+    expect(matrix.sent).toEqual([]);
+    book.grant("w1");
+    await tool.execute("c", { id: "$R", outcome: "started", worker: "w1" } as never);
+    expect(book.get("$R")!.closed).toMatchObject({ outcome: "started" });
   });
 });
 

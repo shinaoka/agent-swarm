@@ -81,6 +81,8 @@ command = ["sh", "-c", "echo hi; sleep 1"]
 let root: string, home: string, state: string, ownerDir: string, dispatchDir: string, tmuxTmp: string;
 let surface: FakeOwnerSurface, server: DispatcherServer;
 let agentdCalls: string[][];
+/** The calls that change something: the pre-flight `list` of the slot's machine is not one. */
+const changing = () => agentdCalls.filter((a) => a[0] !== "list");
 const agentdEnv = () => ({ HOME: home, PATH: process.env.PATH, AGENTD_STATE: state, AGENTD_CONFIG: join(home, "workers.toml") });
 /** tmux of this test only: `-L agentd` lives under this TMUX_TMPDIR, and a surrounding $TMUX is dropped. */
 const isolatedRun = (cmd: string, args: string[], o?: { input?: string }) => execRun("env", ["-u", "TMUX", `TMUX_TMPDIR=${tmuxTmp}`, cmd, ...args], o);
@@ -157,7 +159,7 @@ describe("worker_spawn through the whole chain", () => {
     expect(surface.violations).toEqual([]);
 
     // agentd: one session, which its own `list --json` shows, running the command of workers.toml
-    expect(agentdCalls).toEqual([["spawn", "worker", "--name", "w1", "--cwd", join(home, "projects/workers/w1")]]);
+    expect(changing()).toEqual([["spawn", "worker", "--name", "w1", "--cwd", join(home, "projects/workers/w1")]]);
     expect(await agentdList()).toEqual([{ name: "w1", kind: "worker", state: "running" }]);
     let screen = "";
     for (let i = 0; i < 30 && !screen.includes("hi"); i++) {
@@ -177,7 +179,7 @@ describe("worker_spawn through the whole chain", () => {
     expect(e.reason).toBe("kind_not_allowed");
     expect(surface.requests).toEqual([]);
     expect(surface.hellos).toBe(0);
-    expect(agentdCalls).toEqual([]);
+    expect(changing()).toEqual([]);
     expect(auditLines().map((l) => [l.request, l.outcome, l.reason])).toEqual([["worker_spawn", "refused", "kind_not_allowed"]]);
     expectNoSecret();
   });
@@ -192,7 +194,7 @@ describe("worker_spawn through the whole chain", () => {
       expect(surface.methods()).toEqual(["profile/list", "profile/create"]); // w2 was free, and was not tried
       expect(surface.profiles.size).toBe(0);
       expect(surface.violations).toEqual([]);
-      expect(agentdCalls).toEqual([]);
+      expect(changing()).toEqual([]);
       expect(auditLines().map((l) => [l.request, l.outcome, l.reason])).toEqual([["worker_spawn", "refused", "koushi_slot_held"]]);
       expectNoSecret();
     });
@@ -201,7 +203,7 @@ describe("worker_spawn through the whole chain", () => {
       const e = await spawn(new DispatcherClient({ dir: dispatchDir }), { kind: "rogue", slot: "r1" }).catch((x) => x);
       expect(e.reason).toBe("koushi_sender_outside_ceiling");
       expect(surface.profiles.size).toBe(0);
-      expect(agentdCalls).toEqual([]);
+      expect(changing()).toEqual([]);
       expect(auditLines().map((l) => l.reason)).toEqual(["koushi_sender_outside_ceiling"]);
     });
 
@@ -210,7 +212,7 @@ describe("worker_spawn through the whole chain", () => {
       expect(e.reason).toBe("koushi_joined_outside_scope");
       expect(e.message).toMatch(/must leave or add it/);
       expect(surface.profiles.size).toBe(0);
-      expect(agentdCalls).toEqual([]);
+      expect(changing()).toEqual([]);
       expect(auditLines().map((l) => l.reason)).toEqual(["koushi_joined_outside_scope"]);
     });
   });
@@ -225,7 +227,7 @@ describe("worker_spawn through the whole chain", () => {
     expect(surface.requests[2].params).toEqual({ profile_id: "prof_1" });
     expect(surface.profiles.size).toBe(0);
     expect(surface.violations).toEqual([]);
-    expect(agentdCalls.map((a) => a[0])).toEqual(["spawn"]);
+    expect(changing().map((a) => a[0])).toEqual(["spawn"]);
     expect(await agentdList()).toEqual([]);
     expect(new WorkerBook(dispatchDir).list()).toEqual([]);
     expect(auditLines().map((l) => [l.request, l.outcome, l.reason])).toEqual([["worker_spawn", "failed", "agentd_failed"]]);
@@ -241,7 +243,7 @@ describe("worker_spawn through the whole chain", () => {
     }
     expect(surface.requests).toEqual([]);
     expect(surface.hellos).toBe(0);
-    expect(agentdCalls).toEqual([]);
+    expect(changing()).toEqual([]);
     expect(auditLines().map((l) => [l.request, l.outcome, l.reason])).toEqual([["hello", "refused", "bad_credential"], ["hello", "refused", "bad_credential"]]);
     expect(readFileSync(join(dispatchDir, "dispatch.jsonl"), "utf8")).not.toContain("wrong");
     expectNoSecret();
