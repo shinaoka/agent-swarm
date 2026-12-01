@@ -38,7 +38,7 @@ replaces only the parts that keep breaking:
 | Agents responsible for repositories | **Leads**, one per group of repositories, each with its own long-term memory and task ledger. A lead drives its own work: it finds the next step, asks for workers, gets reviews, merges. It takes upstream as given. |
 | Agents that work | **Workers**: ordinary CLI agents (Claude Code, Codex, pi, ...) started on a machine by a small daemon. |
 | Isolation | None beyond today's: no containers. The trust model is the current one (see [Security](#security)). |
-| Talking | Matrix, on the project's own server. The owner uses Koushi. The superagent and the leads are an **appservice** of that server; workers use a small channel plugin of our own. Agents do not go through Koushi. |
+| Talking | Matrix, on the project's own server. The owner uses Koushi. The superagent and the leads are an **appservice** of that server; workers run **headless** under a small runner of our own, which posts every answer to Matrix itself. Agents do not go through Koushi. |
 | Starting workers | Leads ask in the shared room; the **superagent** manages all machines, decides in a lane of its own, and starts workers through the **dispatcher**, a program (not an agent) that checks the rules and holds the only keys to `agentd`. |
 | Where agents talk | One shared room, `#sir`, for the owner, the superagent and the leads: requests, worker requests, upstream requests, reports. Workers talk to their lead in the lead's work room. |
 | Data | Three places: the framework (public), the project configuration (private git), the memory (local git). |
@@ -75,7 +75,7 @@ flowchart LR
     agentd --> w1 & w2
   end
   disp -- "SSH: spawn / list / tail / kill" --> agentd
-  w1 & w2 <-- "Matrix (channel plugin, over Tailscale)" --> hs
+  w1 & w2 <-- "Matrix (worker runner, over Tailscale)" --> hs
   you -. Koushi .-> hs
 ```
 
@@ -259,8 +259,8 @@ Two things are easy to confuse:
 
 Workers are different. A worker is a real CLI process (Claude Code, Codex,
 pi) kept running by `agentd` in a terminal. A Matrix message reaches it
-through our channel plugin for that harness (for Claude Code, an MCP server
-using Channels), which puts the message into the running session.
+through the worker runner, which runs the CLI headless and hands it the
+message as its next turn (see [How agents reach Matrix](#how-agents-reach-matrix)).
 
 One request, end to end:
 
@@ -1045,7 +1045,7 @@ superagent can see where capacity is, and it moves it to where the work is.
 | --- | --- | --- |
 | who can start workers | the dispatcher (only it holds `agentd` keys; only the superagent may call it) | hard |
 | which repositories a lead's workers get | the dispatcher clones only the lead's repositories into the slot | hard for what is cloned; a worker has a shell, so "push only there" is its brief's rule |
-| who can wake an agent | the program's sender check on every pushed event (superagent, leads) and the channel plugin's (workers) | hard |
+| who can wake an agent | the program's sender check on every pushed event (superagent, leads) and the worker runner's (workers) | hard |
 | who is in which room | room invitations and power levels, set by the dispatcher | hard (Matrix itself) |
 | whom an agent should talk to | its instructions | soft; etiquette only |
 
@@ -1082,8 +1082,9 @@ A daemon that keeps CLI agents running in pseudo-terminals, and nothing else.
 ### Workers
 
 - A worker is a CLI agent started by `agentd`: Claude Code, Codex, pi, or
-  another. Its kind in `workers.toml` gives the command line; the channel
-  plugin is configured for it when its slot is prepared.
+  another, run headless by the worker runner. Its kind in `workers.toml`
+  gives the CLI and its headless options; the runner is configured for it
+  when its slot is prepared.
 - **Subscriptions.** A worker may run Claude Code on the owner's
   subscription, since that is Anthropic's own app. pi with Claude needs an API
   key (third-party harnesses may not use a Claude subscription). Unattended
@@ -1097,7 +1098,7 @@ A daemon that keeps CLI agents running in pseudo-terminals, and nothing else.
   host is in the name because Matrix names are unique on the server.
 - **The lead talks to the slot.** The lead opens a thread per job in its
   work room, mentions the slot, and the worker answers there through
-  our channel plugin. The job id is in the thread, so a reused
+  the worker runner. The job id is in the thread, so a reused
   account's history stays readable.
 
 #### The slot's directory
@@ -1153,7 +1154,7 @@ A daemon that keeps CLI agents running in pseudo-terminals, and nothing else.
   upstream, which may be cloned to read.
 - **Loop guard.** Leads and workers allow each other to wake them, so every
   send states its mentions explicitly (`m.mentions`, never inferred from a
-  reply), and the program and the plugin keep a wake budget per sender.
+  reply), and the program and the runner keep a wake budget per sender.
 
 ### The Matrix server
 
@@ -1209,14 +1210,37 @@ Koushi. They talk to the server directly.
   its namespace, so slot accounts need no passwords and no registration:
   the dispatcher only has the appservice invite and join a slot's user, and
   issue the worker an access token for that user.
-- **Workers use a small channel plugin of our own.** An MCP server started
-  with the worker, configured when its slot is prepared: it long-polls the
-  server's sync (sliding sync) with the slot's token, puts mentions of the
-  slot into the running session (for Claude Code, through Channels), and
-  gives the worker `matrix_send` and `matrix_read` for its job thread. A
-  long poll returns as soon as an event arrives, so a mention reaches the
-  worker at once; when the session is busy, it is taken in at the next
-  break, as with any channel. The same server may serve Codex and pi later.
+- **Workers run headless, under a runner that reports for them.** A worker
+  in an interactive terminal answers on its screen; it reaches Matrix only
+  if it remembers to call a send tool, and "finished, but only said so in
+  the terminal" or "asked a question on screen and stopped" leaves the lead
+  waiting with nobody holding the ball. So reporting is not left to the
+  model, as the ledger is not:
+  - `agentd` starts the **worker runner** in the slot; the runner starts
+    the CLI headless as a child process and keeps its session: Claude Code
+    with `claude -p --input-format stream-json --output-format stream-json`,
+    Codex with `codex exec --json` (and `resume`), pi in its RPC mode. The
+    runner runs the `claude` command itself, not an SDK inside our program,
+    so Claude Code stays the owner's own app under the owner's
+    subscription.
+  - **In:** the runner long-polls the server's sync with the slot's token
+    (the classic `/sync`, filtered to the job's room: every server serves
+    it, and it returns as soon as an event arrives). A message in the job
+    thread that mentions the slot and comes from an allowed sender becomes
+    the CLI's next user turn. One that arrives mid-turn is queued for the
+    next turn.
+  - **Out:** at the end of **every turn**, the runner posts the CLI's final
+    answer to the job thread, mentioning the lead. The worker may also send
+    on its own (a tool for progress or questions), but nothing depends on it
+    remembering.
+  - **Failures are reported, not lost:** if the CLI exits, crashes, hits a
+    timeout or stops on a permission it was not given, the runner posts
+    that to the thread, and the ball goes back to the lead.
+  - **No prompts:** a headless CLI has no one to answer a permission
+    question, so each kind sets its permissions up front (permission mode,
+    allowed tools); the slot is the worker's sandbox.
+  - **Everything is logged:** the full stream (turns, tool calls, results)
+    goes to the slot's log, which `agentd tail` shows.
 - **Koushi is the owner's client only.** Nothing in the framework depends on
   it. Its agent features (the IPC, wake feeds, channel adapters) are no
   longer on the swarm's path.
@@ -1238,7 +1262,7 @@ The trust model is the current one, on purpose.
 
 - **One person.** The owner is the only person with an account on the
   project's server who may instruct an agent; the program and the worker
-  plugin drop events from any sender not on their lists.
+  runner drop events from any sender not on their lists.
 - **A closed Matrix server.** The project's own homeserver, on the
   superagent's machine, reachable only through Tailscale, without
   federation; no E2EE (see [The Matrix server](#the-matrix-server)).
@@ -1278,8 +1302,8 @@ current orchestrator until their own move.
    No workers yet. For a week it runs beside the current jobs and only
    reports; when the two agree, the current Koushi jobs are paused.
 2. **Workers on the same Mac.** The dispatcher with per-lead limits,
-   `agentd` (tmux wrapper), one Claude Code worker kind with our channel
-   plugin, slot accounts through the appservice, the lead's
+   `agentd` (tmux wrapper), one Claude Code worker kind run headless by the
+   worker runner, slot accounts through the appservice, the lead's
    `worker_request`, jobs as threads in `#sir-koushi`.
    No SSH yet.
    **Pending in the lead role** (declared in its tool list, not built; each answers a typed "not available yet" and
@@ -1295,8 +1319,8 @@ What the swarm needs from the Matrix server, not from Koushi:
   owner's Koushi) and appservice support; the superagent and leads as an
   appservice. Until the server is up, the first implementation's Koushi
   long-poll (`wait_for_mentions`) keeps working.
-- Phase 2: the worker channel plugin for Claude Code.
-- Later: the same plugin for Codex and pi.
+- Phase 2: the worker runner for Claude Code (headless, stream-json).
+- Later: the runner for Codex and pi.
 
 Koushi's agent issues (#2109, #2125, #2126, #2130–#2132, #2154–#2160) are not
 needed by the swarm any more; whether to keep them for Koushi's own sake is
