@@ -1,0 +1,11 @@
+# A pull request. Its state is observed on GitHub through the handle; the step is done when the PR is merged.
+description = "A pull request."
+observe = ["pr", "worker"]
+default_done_when = "pr_merged"
+done_when = ["pr_merged", "review_passed", "ci_green"]
+
+[handle]
+repo = "string"
+pr = "integer"
+worker = "string?"       # the worker that authors it; when it no longer runs, the ball goes to the step's owner
+stacked_on = "string?"   # id of the step whose PR this one is stacked on: that PR's ball holder acts first

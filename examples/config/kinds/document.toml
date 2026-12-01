@@ -1,0 +1,8 @@
+# An example project kind: a document that is reviewed and then signed off by the owner.
+description = "A document under review."
+observe = []
+default_done_when = "owner_confirms"
+done_when = ["owner_confirms", "gate", "children_done"]
+
+[handle]
+path = "string?"

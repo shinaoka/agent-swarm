@@ -10,7 +10,9 @@ import { Dispatch, Lanes } from "./lanes.js";
 import { World } from "./ledger/checks.js";
 import { stallCheck } from "./ledger/stall.js";
 import { Scheduler } from "./scheduler.js";
+import { loadKinds } from "./ledger/kinds.js";
 import { Ledger } from "./ledger/ledger.js";
+import { parseUpstreamRequest } from "./ledger/request.js";
 import { Step } from "./ledger/types.js";
 import { MatrixPort, Mention } from "./matrix/types.js";
 import { ThreadLog } from "./matrix/threadlog.js";
@@ -27,8 +29,7 @@ import { buildLeadTools } from "./tools/index.js";
 import { parseAnswer } from "./worker-requests.js";
 import { Clock, Inbox, ensureDir, sleep, stamp, systemClock } from "./util.js";
 
-/** Where a lead's memory lives unless `--memory` says otherwise: `<project>-lead-<name>`, next to the configuration. */
-export const leadMemoryDir = (configDir: string, project: string, id: string): string => join(dirname(resolve(configDir)), `${project}-lead-${id}`);
+export { leadMemoryDir } from "./ledger/peers.js";
 
 /** Where its cursors and scratch live: never the superagent's state directory. */
 export const leadStateDir = (home: string, project: string, id: string): string => join(home, ".local", "state", "agent-swarm", `${project}-lead-${id}`);
@@ -86,11 +87,13 @@ export interface LeadOptions {
   clock?: Clock;
   /** Absent: `pr_merge` uses the lead's own-repository merger. */
   merges?: MergePort;
+  /** Whether one of the lead's workers still runs. Absent (it is, until `worker_request` lands): the dead-worker rows of the ledger are not live for a lead. */
+  workerAlive?: World["workerAlive"];
   log?: (m: string) => void;
 }
 
 /** A message may open with a line naming what it is: `lead-input: debrief`, `lead-input: patrol-diff <gate>` or `lead-input: worker-event <finished|died> <worker>`. */
-const HEADER = /^\s*lead-input:\s*(debrief|patrol-diff|worker-event)\b[ \t]*([^\n]*)\n?/i;
+const HEADER = /^\s*lead-input:\s*(debrief|patrol-diff|worker-event|upstream-request)\b[ \t]*([^\n]*)\n?/i;
 
 /**
  * Two ways a lead learns arrive as ordinary messages on the same lane, with a kind, rather than as a separate
@@ -102,7 +105,7 @@ export function classify(body: string, fromOwner: boolean): { kind: InboundItem[
   const m = HEADER.exec(body);
   if (!m) return { kind: fromOwner ? "owner" : "ask", text: body };
   const k = m[1].toLowerCase();
-  const kind = k === "debrief" ? "debrief" : k === "worker-event" ? "worker_event" : "patrol_diff";
+  const kind = k === "debrief" ? "debrief" : k === "worker-event" ? "worker_event" : k === "upstream-request" ? "upstream_request" : "patrol_diff";
   return { kind, text: `${m[2] ? `(${m[2].trim()})\n` : ""}${body.slice(m[0].length)}` };
 }
 
@@ -183,16 +186,17 @@ export class LeadDaemon {
     claimMemory(o.memoryDir, o.lead);
     this.memory = new Memory(o.memoryDir, this.clock, `lead-${o.lead}`);
     this.memory.init();
-    this.ledger = new Ledger(o.memoryDir, this.clock);
+    this.ledger = new Ledger(o.memoryDir, this.clock, { scope: `lead:${o.lead}`, kinds: loadKinds(o.configDir) });
     for (const i of this.memory.instructions()) this.ownerEventIds.add(i.event_id);
     this.ledger.ownerEvents = (id) => this.ownerEventIds.has(id);
+    this.ledger.ownerEventLookup = (id) => { const i = this.memory.instructions().find((x) => x.event_id === id); return i ? { thread: i.thread, time: i.time, body: i.body } : undefined; };
     this.cursors = cursorState(o.stateDir);
     this.spend = new Spend(spendState(o.stateDir), this.clock, o.projectStateDir ? { dir: o.projectStateDir, agent: `lead-${o.lead}` } : undefined, (m) => this.log(m), `lead-${o.lead}`);
     this.threadLog = new ThreadLog(o.stateDir);
     this.gh = o.gh ?? new GhCli(o.ghTimeoutMs);
     this.resolve = o.resolveModel ?? ((spec) => defaultResolveModel(spec, this.cfg.project.custom));
     const gateRunner = o.gateRunner ?? makeGateRunner(o.configDir, this.gh, this.cfg.project.github.members);
-    this.world = { gh: this.gh, packages: o.packages ?? new HttpRegistry(), gate: gateExitCode(gateRunner) };
+    this.world = { gh: this.gh, packages: o.packages ?? new HttpRegistry(), gate: gateExitCode(gateRunner), ...(o.workerAlive ? { workerAlive: o.workerAlive } : {}) };
     // The same Scheduler class as the superagent's, with the one internal job a lead needs: the check of its own ledger.
     this.scheduler = new Scheduler({
       memory: this.memory, state: jobState(o.stateDir), clock: this.clock, runGate: gateRunner, log: this.log,
@@ -240,7 +244,7 @@ export class LeadDaemon {
     const ready = w.ready.map((s, i) => ({ s, i })).sort((x, y) => Date.parse(x.s.updated) - Date.parse(y.s.updated) || x.i - y.i).map((x) => x.s);
     const parts: string[] = [];
     if (w.finished.length) parts.push(`The program settled these steps as done (the world met their condition): report what matters in #sir.\n${w.finished.map((s) => `- ${s.id} "${s.title}" (plan ${s.plan})`).join("\n")}`);
-    if (ready.length) parts.push(`${STEP_WAKE_TEXT.ready} Oldest first:\n${ready.map((s) => `- ${s.id} "${s.title}" [${s.state}] (plan ${s.plan})${s.detail ? `: ${s.detail}` : ""}`).join("\n")}`);
+    if (ready.length) parts.push(`${STEP_WAKE_TEXT.ready} Oldest first:\n${ready.map((s) => `- ${s.id} "${s.title}" [${s.state}] (plan ${s.plan})${s.notes ? `: ${s.notes}` : ""}`).join("\n")}`);
     if (w.own.length) parts.push(`Your own work with no step yet (no ledger step names it): plan each or close it with a reason.\n${w.own.map((o) => `- ${o.text}`).join("\n")}`);
     if (!parts.length) return "ignored";
     return this.lanes.dispatch("job:work", { kind: "step_ready", text: parts.join("\n\n") });
@@ -256,7 +260,7 @@ export class LeadDaemon {
     if (now - this.lastOwnScan < OWN_WORK_SCAN_MS) return [];
     this.lastOwnScan = now;
     const steps = this.ledger.steps();
-    const text = (s: Step) => `${s.title}\n${s.detail}\n${s.links.join("\n")}`;
+    const text = (s: Step) => `${s.title}\n${s.notes}\n${s.links.join("\n")}`;
     const found: OwnWork[] = [];
     for (const repo of this.lead.repos) {
       try {
@@ -338,9 +342,11 @@ export class LeadDaemon {
         this.ownerEventIds.add(m.eventId);
         this.memory.appendJsonl("instructions.jsonl", { event_id: m.eventId, time: new Date(m.timestampMs).toISOString(), thread: root, body: msg.body, status: "open" });
       }
+      // Another lead's request is entered in THIS ledger by this program: the step "requested by ..." that the stall check watches.
+      const note = kind === "upstream_request" ? this.recordRequest(m.eventId, m.senderId, text, root) : "";
       this.dispatched.add(m.eventId);
       this.retries.delete(m.eventId);
-      this.lanes.dispatch(`thread:${root}`, { kind, text, eventId: m.eventId, senderId: m.senderId, roomId: m.roomId, thread: root });
+      this.lanes.dispatch(`thread:${root}`, { kind, text: note ? `${note}\n\n${text}` : text, eventId: m.eventId, senderId: m.senderId, roomId: m.roomId, thread: root });
     } catch (e) {
       if (!m.eventId) return this.finish(entry);
       this.dispatched.delete(m.eventId);
@@ -348,6 +354,40 @@ export class LeadDaemon {
       const delay = Math.min(RETRY_BASE_MS * 2 ** (attempts - 1), RETRY_MAX_MS);
       this.retries.set(m.eventId, { m, entry, attempts, due: this.clock().getTime() + delay });
       this.log(`mention ${m.eventId}: ${(e as Error).message} (attempt ${attempts}, retry in ${Math.round(delay / 1000)}s)`);
+    }
+  }
+
+  /** `lead:<id>` for the sender that is a lead's own Matrix account, else the sender's Matrix id as it is. */
+  private askerName(sender: string): string {
+    const dir = join(this.o.configDir, "leads");
+    for (const f of existsSync(dir) ? readdirSync(dir).filter((n) => n.endsWith(".toml")).sort() : []) {
+      const id = f.slice(0, -5);
+      try { if (loadLead(this.o.configDir, id, this.cfg.project).accountId === sender) return `lead:${id}`; } catch { /* a lead file that does not load names nobody */ }
+    }
+    return sender;
+  }
+
+  /**
+   * Add the step a request asks for to this lead's own ledger, once per request message. Only a repository of this
+   * lead can be asked for. Returns a line for the run that says what was recorded, or why not.
+   */
+  private recordRequest(eventId: string, sender: string, text: string, thread: string): string {
+    const r = parseUpstreamRequest(text);
+    if (typeof r === "string") return `(Not recorded in your ledger: ${r}.)`;
+    // The sender says who asks, not the body; and the asker does not choose a completion the program cannot check on its own.
+    if (["owner_confirms", "gate", "children_done"].includes(r.done_when.type)) return `(Not recorded in your ledger: a request cannot be completed by ${r.done_when.type}; name something the program can look at, such as an issue or a PR.)`;
+    r.from = this.askerName(sender);
+    if (!this.lead.repos.includes(r.repo)) return `(Not recorded in your ledger: ${r.repo} is not one of your repositories.)`;
+    const have = this.ledger.steps().find((s) => s.requested_by?.event === eventId);
+    if (have) return `(Already recorded as step ${have.id}.)`;
+    try {
+      const { steps } = this.ledger.createPlan({
+        title: `Requested by ${r.from}: ${r.title}`, thread,
+        steps: [{ title: `${r.repo}: ${r.title}`, notes: `requested by ${r.from}: ${r.brief}`, owner: `lead:${this.lead.id}`, done_when: r.done_when, requested_by: { from: r.from, event: eventId }, extra: { sender } }],
+      }, "program");
+      return `(Recorded in your ledger as step ${steps[0].id}, "requested by ${r.from}". Plan it and answer; left alone, the stall check reports it.)`;
+    } catch (e) {
+      return `(Not recorded in your ledger: ${(e as Error).message}.)`;
     }
   }
 

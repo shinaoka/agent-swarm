@@ -163,7 +163,6 @@ koushi-memory/                   local git repository, no remote
   instructions.jsonl             every owner instruction, verbatim, with time
                                  and Matrix event id, and its status
   tasks/events.jsonl             the task ledger: plans and steps, as events
-  tasks/state.sqlite             current task state; not in git; rebuilt from events
   ledger/decisions/*.jsonl       consequential decisions with the rule ids used
   ledger/verdicts/*.jsonl        rejections confirmed by the owner
   proposals/<date>-<name>.md     proposed rule, gate or schedule changes, for the owner
@@ -205,7 +204,7 @@ work itself. Its tools are fixed:
 | `worker_spawn`, `worker_list`, `worker_tail`, `worker_send`, `worker_kill` | the dispatcher, which runs `agentd`; usually on a lead's request |
 | `gh` (metadata only: state, checks, reviews, labels; comments and labels) | GitHub; no diffs or file contents |
 | `subagent_start` | hand a review or other judgment to a subagent role; the result arrives later as an event |
-| `task_plan`, `task_add`, `task_update`, `task_query` | the task ledger; the program checks every change |
+| `task_plan`, `task_add`, `task_update`, `task_query`, `owner_confirm` | the task ledger; the program checks every change |
 | `memory_read`, `memory_write`, `memory_search` | its memory directory |
 | `scratch_read`, `scratch_write` | drafts in this run's scratch directory; nothing there can be run |
 | `config_read` | the project configuration |
@@ -725,7 +724,7 @@ issue of its repositories, red CI) and from another lead's
   "kind": "pr",
   "handle": { "repo": "org/colmat", "pr": 812 },
   "after": ["lu-design"],
-  "done_when": { "issue_closed": "org/colmat#790" },
+  "done_when": { "type": "issue_closed", "repo": "org/colmat", "issue": 790 },
   "artifacts": [ { "pr": "org/colmat#805", "role": "pin" } ],
   "waiting": null,
   "lane": "gpu-box",
@@ -739,18 +738,23 @@ issue of its repositories, red CI) and from another lead's
 | `owner` | stored | `superagent`, `lead:<name>`, a worker job, or `owner` |
 | `kind`, `handle` | stored | what carries the step's state: a PR, an issue, a job, a release, a gate, a decision |
 | `after` | stored | step ids it depends on; declared, never guessed |
-| `done_when` | stored | the exact target that completes this step (below) |
+| `done_when` | stored | the exact target that completes this step (below), written `{ "type": "pr_merged", "repo": ..., "pr": ... }` |
 | `artifacts` | stored | intermediate PRs and other output; never complete a step |
 | `waiting` | stored | `{on, until}`; required for a wait |
 | `parked`, `dropped` | stored | with a reason; `parked` also needs a review date |
-| `parent` | stored | the superagent's step this one serves, for a lead's step |
+| `parent` | stored | the step this one serves: an id of the same ledger, or `sa:<id>` for the superagent's, for a lead's step |
 | `lane` | stored, optional | the resource it ties up (a machine, a GPU); two steps on one lane do not run at once |
 | state, ball | derived | see below |
 
 **Kinds** are files (`kinds/<kind>.toml` in the framework; a project may add
-its own): how to observe the handle, the default `done_when`, and the stall
-rules. The first kinds are `pr`, `issue`, `release`, `job`, `gate` and
-`decision`.
+its own in `<config>/kinds/`, which wins on a name clash): the handle's fields
+(`"string"` or `"integer"`, `?` for optional), what the program observes
+through it (`observe`: the `pr`, the `issue`, the `worker`), what `done_when`
+may say, and a default `done_when` filled from the handle. The first kinds are
+`pr`, `issue`, `release`, `job`, `gate` and `decision`. A step whose kind has no
+file, or a malformed one, is refused with the reason; a step without a kind
+(every phase-1 step) is checked by its `done_when` alone. The stall thresholds
+stay in the project configuration (`[stall]`), not in the kind files.
 
 **Completion targets are exact.** A step names what completes *it*, not what
 it is about. Several steps may share an issue; each says `pr_merged` of its
@@ -765,7 +769,7 @@ PR goes into `artifacts` and cannot complete anything.
 | `ci_green {repo, ref, workflow}` | the latest run passed |
 | `review_passed {repo, pr}` | a subagent or worker (not the superagent or a lead) recorded `approve` for the PR's head commit |
 | `gate {script}` | a project gate script exits 0 |
-| `owner_confirms` | the owner said so in Matrix; the event id is recorded |
+| `owner_confirms` | the owner said so in Matrix: the model calls `owner_confirm(step, event_id)`; the program checks the message is the owner's, in the step's plan thread (or names the step), newer than the step and not used for another step, then writes `done` itself |
 | `children_done` | every step whose `parent` is this one is done (an umbrella) |
 
 ### States
@@ -790,12 +794,16 @@ next** from what it observes, instead of trusting anyone to remember:
 
 | Observed | The ball is with |
 | --- | --- |
-| CI red, changes requested, unresolved review comments, draft | the author: the step's worker |
+| CI red, changes requested, draft | the author: the step's worker (also when the step is stored as `waiting`, `parked` or `needs_owner`) |
 | waiting for review | the reviewer: a subagent, a worker or the owner |
-| approved and green | whoever merges: the lead, or the owner |
+| approved and green (or approved, in a repository without CI) | whoever merges: the lead, or the owner |
 | stacked on another PR | that PR's ball holder first |
 | a dependency in another lead's repositories | that lead |
 | a `needs_owner` question | the owner |
+
+Not derived: "unresolved review comments". The observation does not carry them
+(GitHub's review decision does: `CHANGES_REQUESTED`), so the row was removed
+rather than left without code.
 
 If the ball holder is a worker that no longer runs, the ball goes to the
 step's owner (the lead). The lead must then act: restart a worker with the
@@ -811,25 +819,42 @@ back to the lead.
 The ledger is an append-only event log in JSON Lines, one event per line:
 
 ```jsonc
-// tasks/events.jsonl
-{"t":"2026-12-01T09:02:11+09:00","actor":"superagent","ev":"plan_created","plan":"rel-0.9","title":"Koushi 0.9 release","instruction":"$evt_abc"}
-{"t":"…","actor":"superagent","ev":"step_added","step":{"id":"ci-mac","plan":"rel-0.9","owner":"lead:koushi","kind":"pr","after":[],"done_when":{"pr_merged":null}}}
-{"t":"…","actor":"lead:koushi","ev":"handle_set","step":"ci-mac","handle":{"repo":"org/koushi","pr":2201}}
-{"t":"…","actor":"lead:koushi","ev":"waiting","step":"ci-mac","on":"review","until":"2026-12-01T18:00+09:00"}
-{"t":"…","actor":"program","ev":"done","step":"ci-mac","evidence":{"merge_commit":"1a2b3c4"}}
+// tasks/events.jsonl: every event has seq, time, actor and type
+{"seq":1,"time":"2026-12-01T00:02:11.000Z","actor":"program","type":"schema","version":2}
+{"seq":2,"time":"…","actor":"superagent","type":"plan_created","plan":{"id":"p1","title":"Koushi 0.9 release"}}
+{"seq":3,"time":"…","actor":"superagent","type":"step_added","step":{"id":"p1.1","plan":"p1","owner":"lead:koushi","kind":"pr","handle":{"repo":"org/koushi"},"after":[],"done_when":{"type":"pr_merged","repo":"org/koushi"}}}
+{"seq":4,"time":"…","actor":"lead:koushi","type":"handle_set","step":"p1.1","handle":{"pr":2201}}
+{"seq":5,"time":"…","actor":"lead:koushi","type":"state_changed","step":"p1.1","to":"waiting","waiting":{"on":"review","until":"2026-12-01T09:00:00.000Z"}}
+{"seq":6,"time":"…","actor":"program","type":"state_changed","step":"p1.1","to":"done","evidence":"org/koushi#2201 merged, commit 1a2b3c4"}
 ```
+
+The event types are `schema`, `plan_created`, `step_added`, `state_changed`
+(`todo`, `active`, `waiting`, `needs_owner`, `parked`, `done`, `dropped`),
+`handle_set`, `artifact_added`, `step_edited`, `link_added`,
+`condition_updated`, `step_ready`, `review_verdict`, `plan_flagged`,
+`plan_unflagged`, `digest_posted`. Only `done` is written by the program alone;
+`ready` and `review` are never events.
 
 - Each event has a time, an actor (`program`, `superagent`, a lead, `owner`,
   a worker) and, where it applies, evidence (a merge commit, a Matrix event
   id, a gate's output). Nothing is edited or deleted.
-- The current state is derived from the log and the handles, and cached in
-  `tasks/state.sqlite`, which is not in git and is rebuilt at any time.
+- The current state is replayed from the log in memory when a process starts
+  (a few MB a year replay in milliseconds), and the world's side of it (the
+  PR, the issue, whether a worker runs) is looked at by every check and kept in
+  memory only. There is no database file: a second file would be a place that
+  can disagree with the log, and a reader of another agent's ledger must not
+  create one in that agent's directory.
 - **Where:** in the memory directory of the agent responsible: the
   superagent's memory holds its ledger, each lead's memory holds the lead's.
   Each agent writes only its own; the superagent reads every lead's ledger
-  (read-only) to answer across leads, and a lead reads the superagent steps
-  that are parents of its own. One writer per file, appends only, so two
-  agents never conflict.
+  (read-only) to answer across leads and to check umbrellas. One writer per
+  file, appends only, so two agents never conflict. In the program the
+  writable `Ledger` refuses a memory directory marked as another agent's, and
+  another agent's ledger is opened as a `LedgerView`, a class with no write
+  method that creates and repairs nothing (a cut last line is skipped, not
+  rewritten): no write path exists from the superagent to a lead's ledger.
+  (A lead does not read the superagent's steps in this version; the parent
+  reference is enough for the superagent's check.)
 - **No agent touches the files.** The model only calls task tools. The
   program (the superagent's or the lead's process) checks each call, appends
   the event and updates the cache; `task_query` returns derived state, never
@@ -848,6 +873,37 @@ The ledger is an append-only event log in JSON Lines, one event per line:
   (`tasks/events/<yyyy-mm>.jsonl`).
 - Kind definitions are not ledger data: they live in the framework and the
   project configuration.
+- **`upstream_request`** is two writes, each by the program that owns the
+  ledger. The requester's program adds a linked `waiting` step to its own
+  ledger and posts `lead-input: upstream-request` plus one JSON line (from,
+  repo, title, brief, `done_when`) in `#sir`. The upstream lead's program reads
+  that message, if it comes from one of the lead's `askers` and names one of
+  the lead's own repositories, and adds the step ("requested by ...") to its
+  own ledger, once per message, as actor `program`. A request left alone is a
+  ready step nobody took, which that ledger's stall check reports.
+
+### Migrating a phase-1 ledger
+
+Phase 1 wrote the same file with older shapes: `step_added` carried
+`owner_of_step` and `detail`, no `kind`, `handle`, `artifacts`, `parent` or
+`lane`; `state_changed` to `waiting` carried `waiting_on` and `until`; there was
+no `parked`; plans had `plan_approved` events (read, ignored); the first
+event was a `plan_created`.
+
+The migration is **a reader that accepts both, not a rewrite**. The v2 reducer
+reads `owner_of_step` as `owner`, `detail` as `notes`, `waiting_on`/`until` as
+`waiting: {on, until}`, and a step without a kind as a kind-less step checked by
+its `done_when`. Nothing in the old log is touched. The first write by v2 code
+appends a `schema` event (`version: 2`) and from then on events are written in
+the new shapes; a new log begins with that event. The boundary is therefore one
+line.
+
+Rollback: the memory directory is in git, so the owner can revert the commit
+range; or truncate `tasks/events.jsonl` at the `schema` event (everything
+before it is a whole phase-1 log; phase-1 code ignores event types it does not
+know, but cannot read the new shapes after the boundary). What was recorded
+after the boundary is lost on rollback, and the state is replayed from the log,
+so no other file needs rolling back.
 
 ### What the program enforces
 
@@ -855,17 +911,29 @@ Agents change the ledger only through task tools, and the program refuses
 what would break it:
 
 - **`done` is never set by an agent.** The program sets it after checking the
-  condition. `owner_confirms` needs the owner's Matrix event.
+  condition. For `owner_confirms` the agent only names the owner's message
+  (`owner_confirm`); the program checks it belongs to the step and writes `done`
+  as `program`. A tool, not a derive-time check, because the owner's word is an
+  event the model has to point at: only it knows which message answers which step.
 - **A wait needs `until`; parking needs a review date; dropping needs a
-  reason.** A dropped step that others depend on goes to `needs_owner`.
+  reason.** A dropped step that others depend on goes to `needs_owner`: the
+  plan is flagged for a dependent (`after`), and an umbrella with a dropped child
+  goes to `needs_owner` once, with the child named. A `parent` must exist.
 - **Dependents start by themselves.** When a step is done, the program wakes
   the owner of each step that became `ready`.
 - **A step that names an issue needs a PR that closes it.** A PR attached to
   an `issue_closed` step without a closing reference (`Closes org/repo#n`) is
   reported at once.
-- **A lead's step and its parent stay linked.** When a lead's step is done,
-  the superagent's parent step is checked again; the superagent does not take
-  the lead's word for it.
+- **A lead's step and its parent stay linked.** When a step is done, its
+  parent is checked again at once if it is in the same ledger; an umbrella
+  (`children_done`) counts its children in the leads' ledgers too, which the
+  superagent reads, so it settles at the superagent's next check (at most ten
+  minutes). The superagent does not take the lead's word for it.
+- **A lead's ready step needs a worker or a worker request** (`handle.worker`,
+  `handle.request`). A ready step with neither is reported as unattended.
+- **A step's completion must be allowed by its kind**, and its handle must
+  match the kind's fields.
+- **Two steps on one lane are not active at once.**
 
 ### When the program looks
 
@@ -1358,3 +1426,19 @@ Koushi's decision.
 - Letta agent memory: <https://docs.letta.com/guides/agents/architectures/memgpt>
 - Beads: <https://github.com/steveyegge/beads>
 - Koushi agent accounts, umbrella issue: <https://github.com/shinaoka/koushi-matrix/issues/2140>
+
+**Decided in implementation** (review of the ledger v2).
+
+- `owner_confirm(step, event_id)` is the only way an `owner_confirms` step is done. The thread of an owner message is
+  the one in `instructions.jsonl`; a message in another thread counts only if its text names the step id.
+- A step without a kind (a migrated phase-1 step) is given one with `task_update kind=...`, once; it is validated like a
+  new step (the kind exists, allows the step's `done_when`, fits the handle it already has). Then it can have a handle
+  and is observed like any other.
+- A stored `waiting`, `parked` or `needs_owner` is overridden by the PR when its CI is red or changes are requested: the
+  author holds the ball, and the stall check reports `ci_red` or `changes_requested`.
+- `workerAlive` is live for the superagent: it reads `worker_list` (the dispatcher's table; a worker that is not listed or
+  is not `running` is gone), at most once per ten seconds. **It is not live for a lead**: a lead has no worker table until
+  `worker_request` lands (item 2), so the dead-worker row and the `worker_gone` stall do not fire in a lead's ledger yet.
+  `LeadOptions.workerAlive` is the hook for it.
+- An upstream request's asker is the sender: a lead's own `account_id` gives `lead:<id>`, anyone else is recorded by
+  Matrix id. `owner_confirms`, `gate` and `children_done` are refused as a request's completion.

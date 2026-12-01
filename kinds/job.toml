@@ -1,0 +1,11 @@
+# Work a worker does. Stopping the worker does not finish it: the step is done by what the worker produces.
+description = "A job for a worker."
+observe = ["pr", "worker"]
+done_when = ["pr_merged", "issue_closed", "ci_green", "gate", "review_passed", "owner_confirms", "children_done"]
+
+[handle]
+worker = "string?"
+request = "string?"      # id of a worker request in flight; a ready step with a request or a worker is not unattended
+repo = "string?"
+pr = "integer?"
+stacked_on = "string?"
