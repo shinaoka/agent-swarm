@@ -203,7 +203,7 @@ export class Daemon {
       }
       this.dispatched.add(m.eventId);
       this.retries.delete(m.eventId);
-      this.lanes.dispatch(`thread:${root}`, { kind: fromOwner ? "owner" : "other", text: msg.body, eventId: m.eventId, senderId: m.senderId, thread: root });
+      this.lanes.dispatch(`thread:${root}`, { kind: fromOwner ? "owner" : "other", text: msg.body, eventId: m.eventId, senderId: m.senderId, thread: root, receivedMs: m.receivedMs });
     } catch (e) {
       // Still pending: the cursor does not move past it, and it is tried again with a growing delay.
       // (After a restart the persisted cursor is before it, so the feed returns it again.)

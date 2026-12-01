@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- launchd keeps the homeserver running, and starts it again after a crash or a reboot.
+     Copy to ~/Library/LaunchAgents/tuwunel.plist after editing the paths, then:
+       launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/tuwunel.plist
+     A LaunchAgent runs while the user is logged in: turn on automatic login for the account, or use a LaunchDaemon.
+     The machine must not sleep: `sudo pmset -a sleep 0` (and "start up automatically after a power failure" in the
+     Energy settings). -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>org.example.tuwunel</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/PATH/TO/tuwunel/target/release/tuwunel</string>
+    <string>--config</string><string>/PATH/TO/matrix/tuwunel.toml</string>
+  </array>
+  <key>WorkingDirectory</key><string>/PATH/TO/matrix</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>StandardOutPath</key><string>/PATH/TO/matrix/tuwunel.log</string>
+  <key>StandardErrorPath</key><string>/PATH/TO/matrix/tuwunel.log</string>
+</dict>
+</plist>

@@ -8,6 +8,8 @@ export interface Mention {
   /** Null for a top-level message: it starts its own thread. */
   threadRoot: string | null;
   kind: "mention" | "dm" | "invite";
+  /** When the program received the push (ms since the epoch), if the transport pushes: the start of the mention-to-run time. */
+  receivedMs?: number;
 }
 
 export interface MatrixMessage {
@@ -26,6 +28,8 @@ export interface SendRequest {
   body: string;
   /** Matrix user ids this message is meant to wake. Always stated, possibly empty. */
   mentions: string[];
+  /** Appservice only: send as this user of the appservice's namespace instead of the program's own account. */
+  sender?: string;
 }
 
 export interface MatrixPort {
@@ -35,4 +39,7 @@ export interface MatrixPort {
   /** Recent messages of a thread, oldest first, if the transport can tell. */
   readThread(roomId: string, threadRoot: string, limit: number): Promise<MatrixMessage[]>;
   send(req: SendRequest): Promise<{ eventId: string }>;
+  /** Bring the transport up before the first `waitForMentions` (the appservice starts listening); absent for the others. */
+  start?(): Promise<void>;
+  stop?(): Promise<void>;
 }

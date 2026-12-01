@@ -7,6 +7,7 @@ After=network-online.target
 
 [Service]
 ExecStart=/usr/bin/node --disable-warning=ExperimentalWarning /PATH/TO/agent-swarm/dist/cli.js --config /PATH/TO/example-project-config --memory /PATH/TO/example-project-memory
+# The env file holds the API key and, with matrix.backend = "appservice", AS_TOKEN and HS_TOKEN (deploy/matrix/README.md).
 EnvironmentFile=-%h/.config/superagent.env
 Restart=always
 RestartSec=10

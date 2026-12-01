@@ -11,7 +11,7 @@ import { Memory } from "./memory.js";
 import { Refusal, Spend } from "./spend.js";
 import { RequestBook, describeRequest } from "./worker-requests.js";
 import { systemPrompt } from "./prompt.js";
-import { InboundItem, RunOutcome, executeRun } from "./run.js";
+import { InboundItem, RunOutcome, executeRun, mentionToRun } from "./run.js";
 import { CursorData, JsonState } from "./state.js";
 import { SubagentStarter, WorkerPort } from "./tools/context.js";
 import { buildTools } from "./tools/index.js";
@@ -150,7 +150,7 @@ export function makeRunFn(d: SessionDeps): (lane: string, first: InboundItem[], 
     const logPath = d.memory.runLogPath(id);
     const body = [
       `# ${id}`, "",
-      `lane: ${lane}`, `started: ${started.toISOString()}`, `ended: ${d.clock().toISOString()}`,
+      `lane: ${lane}`, `started: ${started.toISOString()}`, ...mentionToRun(first, started), `ended: ${d.clock().toISOString()}`,
       `model: ${cfg.project.model}`, `rules: ${cfg.rulesHash}`, `status: ${outcome.status}${outcome.error ?? outcome.limit ? ` (${outcome.error ?? outcome.limit})` : ""}`,
       `cost: ${outcome.cost.toFixed(4)}`, "",
       "## Woken by", ...first.map((i) => `- ${i.kind}${i.eventId ? ` ${i.eventId}` : ""}: ${i.text.slice(0, 300).replace(/\n/g, " ")}`), "",
