@@ -9,7 +9,9 @@ import { GhCli, GithubApi, GithubReader, HttpRegistry, PackageRegistry } from ".
 import { Lanes } from "./lanes.js";
 import { World } from "./ledger/checks.js";
 import { buildDigest } from "./ledger/digest.js";
+import { loadKinds } from "./ledger/kinds.js";
 import { Ledger } from "./ledger/ledger.js";
+import { leadLedgers } from "./ledger/peers.js";
 import { stallCheck } from "./ledger/stall.js";
 import { MatrixPort, Mention } from "./matrix/types.js";
 import { ThreadLog } from "./matrix/threadlog.js";
@@ -26,6 +28,8 @@ import { Clock, sleep, systemClock } from "./util.js";
 export interface DaemonOptions {
   configDir: string;
   memoryDir: string;
+  /** Where a lead's memory is when it is not the convention `<project>-lead-<name>` next to the configuration. */
+  leadMemory?: Record<string, string>;
   stateDir: string;
   matrix: MatrixPort;
   gh?: GithubApi & GithubReader;
@@ -100,7 +104,7 @@ export class Daemon {
     this.cfg = loadConfig(o.configDir);
     this.memory = new Memory(o.memoryDir, this.clock);
     this.memory.init();
-    this.ledger = new Ledger(o.memoryDir, this.clock);
+    this.ledger = new Ledger(o.memoryDir, this.clock, { scope: "sa", kinds: loadKinds(o.configDir), peers: leadLedgers(o.configDir, this.cfg.project.name, o.leadMemory) });
     this.cursors = cursorState(o.stateDir);
     this.spend = new Spend(spendState(o.stateDir), this.clock);
     this.threadLog = new ThreadLog(o.stateDir);
@@ -151,6 +155,7 @@ export class Daemon {
     const next = loadConfig(this.o.configDir);
     if (next.fingerprint === this.cfg.fingerprint) return false;
     this.cfg = next;
+    this.ledger.kinds = loadKinds(this.o.configDir);
     this.applyJobs();
     this.log(`configuration changed (rules ${next.rulesHash.slice(0, 12)}): schedules reloaded`);
     return true;
@@ -295,7 +300,7 @@ export class Daemon {
     };
     const threadOf = (plan: string) => this.ledger.plan(plan)?.thread;
     for (const s of rep.finished) add(threadOf(s.plan), `Step ${s.id} "${s.title}" is done (the program checked it).`);
-    for (const s of rep.ready) add(threadOf(s.plan), `Start step ${s.id} of plan ${s.plan}: "${s.title}". ${s.detail}`);
+    for (const s of rep.ready) add(threadOf(s.plan), `Start step ${s.id} of plan ${s.plan}: "${s.title}". ${s.notes}`);
     for (const s of rep.stalled) add(s.thread, `STALLED: ${s.detail}`);
     for (const [lane, lines] of byLane) {
       const text = lines.join("\n");

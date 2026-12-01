@@ -1,11 +1,14 @@
 import { ProjectConfig } from "../config.js";
 import { Memory } from "../memory.js";
-import { settleSteps, World } from "./checks.js";
+import { observeSteps, settleSteps, World } from "./checks.js";
 import { Ledger } from "./ledger.js";
+import { Observation } from "./derive.js";
 import { Step } from "./types.js";
 
 export interface StallItem {
-  kind: "until_passed" | "silent" | "pr_ready_not_merged" | "ci_red" | "ready_not_started" | "instruction_without_task";
+  kind:
+    | "until_passed" | "silent" | "pr_ready_not_merged" | "ci_red" | "ready_not_started" | "instruction_without_task"
+    | "park_review_due" | "no_closing_reference" | "ready_unattended" | "worker_gone";
   /** step id, or the instruction's event id */
   id: string;
   /** the thread to wake, when known */
@@ -29,6 +32,7 @@ export async function stallCheck(
 ): Promise<StallReport> {
   // `readOnly` (the digest) looks without changing anything: settling and marking belong to the ten-minute check alone.
   const finished = opts.readOnly ? [] : await settleSteps(ledger, world);
+  await observeSteps(ledger, world, ledger.kinds, now);
   const ready = ledger.readySteps();
   if (!opts.readOnly) for (const s of ready) ledger.markReady(s.id);
 
@@ -37,8 +41,18 @@ export async function stallCheck(
   const threadOf = (s: Step) => ledger.plan(s.plan)?.thread;
 
   for (const s of ledger.steps()) {
-    if (s.state === "waiting" && s.until && Date.parse(s.until) <= t) {
-      stalled.push({ kind: "until_passed", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: waiting on ${s.waiting_on}, check time ${s.until} has passed` });
+    const open = s.state !== "done" && s.state !== "dropped";
+    // An issue_closed step whose PR does not close the issue never finishes by itself: reported as soon as it is seen.
+    const miss = open ? closingReferenceMissing(s, ledger.observed.get(s.id)) : undefined;
+    if (miss) stalled.push({ kind: "no_closing_reference", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: ${miss}` });
+    // The worker is gone: the ball is with the owner of the step, and the next check says so again.
+    if (open && s.state !== "parked" && ledger.observed.get(s.id)?.workerAlive === false && typeof s.handle?.worker === "string") {
+      stalled.push({ kind: "worker_gone", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: worker ${s.handle.worker} no longer runs; the ball is with ${s.owner} (${ledger.derive(s).why})` });
+    }
+    if (s.state === "parked" && s.parked && Date.parse(s.parked.review_at) <= t) {
+      stalled.push({ kind: "park_review_due", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: parked (${s.parked.reason}), review date ${s.parked.review_at} has passed` });
+    } else if (s.state === "waiting" && s.waiting && Date.parse(s.waiting.until) <= t) {
+      stalled.push({ kind: "until_passed", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: waiting on ${s.waiting.on}, check time ${s.waiting.until} has passed` });
     } else if (s.state === "active") {
       const age = t - Date.parse(s.updated);
       const c = s.done_when;
@@ -59,6 +73,12 @@ export async function stallCheck(
       }
       if (item) stalled.push(item);
     } else if (s.state === "todo" && s.ready_notified && !ready.some((r) => r.id === s.id) && t - Date.parse(s.updated) >= th.instructionMinutes * MIN && ledger.isStartable(s)) {
+      // A lead's ready step needs a worker or a request for one; a step with either is attended.
+      if (ledger.scope.startsWith("lead:")) {
+        const attended = (typeof s.handle?.worker === "string" && s.handle.worker !== "") || (typeof s.handle?.request === "string" && s.handle.request !== "");
+        if (!attended) stalled.push({ kind: "ready_unattended", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: ready since ${s.updated}, with neither a worker request nor a worker` });
+        continue;
+      }
       stalled.push({ kind: "ready_not_started", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: ready since ${s.updated}, never started` });
     }
   }
@@ -69,4 +89,20 @@ export async function stallCheck(
     }
   }
   return { finished, ready, stalled };
+}
+
+/** `Closes org/repo#n` (or fixes/resolves, with or without the repository) in a PR text. */
+export function closesIssue(text: string, repo: string, issue: number): boolean {
+  const re = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+(?:([\w.-]+\/[\w.-]+))?#(\d+)\b/gi;
+  for (const m of text.matchAll(re)) if (Number(m[2]) === issue && (m[1] ?? repo).toLowerCase() === repo.toLowerCase()) return true;
+  return false;
+}
+
+/** Why a step's PR does not close its issue, or `undefined`. Uses what GitHub says it will close. */
+export function closingReferenceMissing(s: Step, o?: Observation): string | undefined {
+  const d = s.done_when;
+  if (d.type !== "issue_closed" || !o?.pr || o.pr.state !== "open" || o.pr.closes === undefined) return undefined;
+  const ref = `${d.repo}#${d.issue}`;
+  if (o.pr.closes.some((c) => c.toLowerCase() === ref.toLowerCase())) return undefined;
+  return `its PR ${s.handle?.repo}#${s.handle?.pr} has no closing reference to ${ref} (add "Closes ${ref}" to the PR), so merging it will not close the issue`;
 }

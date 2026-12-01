@@ -53,7 +53,7 @@ describe("ledger rules", () => {
     expect(() => l.setState("p1.1", "waiting", { actor: "superagent", waiting_on: "CI" })).toThrow("until");
     expect(() => l.setState("p1.1", "waiting", { actor: "superagent", waiting_on: "CI", until: "2026-02-01T00:00:00Z" })).toThrow("future");
     expect(() => l.setState("p1.1", "waiting", { actor: "superagent", until: "2026-03-02T00:00:00Z" })).toThrow("waiting_on");
-    expect(l.setState("p1.1", "waiting", { actor: "superagent", waiting_on: "CI", until: "2026-03-02T00:00:00Z" }).until).toBe("2026-03-02T00:00:00Z");
+    expect(l.setState("p1.1", "waiting", { actor: "superagent", waiting_on: "CI", until: "2026-03-02T00:00:00Z" }).waiting?.until).toBe("2026-03-02T00:00:00Z");
     expect(() => l.setState("p1.1", "needs_owner", { actor: "superagent" })).toThrow("question");
     expect(() => l.setState("p1.1", "dropped", { actor: "superagent" })).toThrow("reason");
   });
@@ -94,7 +94,7 @@ describe("ledger rules", () => {
     a.close();
     const b = new Ledger(root, () => T0); // replays events.jsonl
     expect(b.steps()).toEqual(before);
-    expect(readFileSync(b.eventsPath, "utf8").trim().split("\n")).toHaveLength(4);
+    expect(readFileSync(b.eventsPath, "utf8").trim().split("\n")).toHaveLength(5); // the schema event, then four
   });
 
   it("the superagent cannot record a verdict as its own", () => {

@@ -1,5 +1,6 @@
-export type StepState = "todo" | "active" | "waiting" | "needs_owner" | "done" | "dropped";
-export const STEP_STATES: StepState[] = ["todo", "active", "waiting", "needs_owner", "done", "dropped"];
+/** What a decision or the program stored. `ready` and `review` are never stored: they are derived (derive.ts). */
+export type StepState = "todo" | "active" | "waiting" | "needs_owner" | "parked" | "done" | "dropped";
+export const STEP_STATES: StepState[] = ["todo", "active", "waiting", "needs_owner", "parked", "done", "dropped"];
 
 export type DoneWhen =
   | { type: "pr_merged"; repo: string; pr?: number }
@@ -10,22 +11,44 @@ export type DoneWhen =
   | { type: "ci_green"; repo: string; ref: string; workflow: string }
   | { type: "review_passed"; repo: string; pr?: number }
   | { type: "gate"; script: string }
-  | { type: "owner_confirms" };
+  | { type: "owner_confirms" }
+  /** An umbrella: every step whose `parent` is this one is done (in this ledger or a lead's). */
+  | { type: "children_done" };
 
 export type Actor = "program" | "superagent" | "owner" | string; // string: a worker job or subagent
+
+/** What a step points at: a PR (`repo`, `pr`), an issue, a worker, a request. Its fields are the kind's. */
+export type Handle = Record<string, string | number>;
+export interface Artifact { pr?: string; role?: string; [k: string]: unknown }
 
 export interface Step {
   id: string;
   plan: string;
   title: string;
-  detail: string;
+  /** Free text for the model. */
+  notes: string;
+  /** `superagent`, `lead:<name>`, a worker job, `owner`. */
+  owner: string;
+  kind?: string;
+  handle?: Handle;
   after: string[];
   done_when: DoneWhen;
+  /** Intermediate PRs and other output; they never complete a step. */
+  artifacts: Artifact[];
+  /** The stored decision. `done` is only ever written by the program, with evidence. */
   state: StepState;
-  owner_of_step: string;
-  waiting_on?: string;
-  until?: string;
+  waiting?: { on: string; until: string };
+  parked?: { reason: string; review_at: string };
+  dropped?: { reason: string };
   question?: string;
+  /** The step this one serves: an id of this ledger, or `<scope>:<id>` for another agent's ledger (`sa:p1.2`). */
+  parent?: string;
+  /** The resource it ties up; two steps on one lane are not active at once. */
+  lane?: string;
+  /** Set by the program when a step was added because another lead asked (`upstream_request`). */
+  requested_by?: { from: string; event: string };
+  /** Any other field the model wants to keep. */
+  extra?: Record<string, unknown>;
   links: string[];
   instruction?: string;
   planned_start?: string;
@@ -62,8 +85,15 @@ export type LedgerEvent = Base &
     | { type: "plan_approved"; plan: string }
     | { type: "plan_flagged"; plan: string; reason: string }
     | { type: "plan_unflagged"; plan: string }
-    | { type: "step_added"; step: Omit<Step, "updated" | "state" | "links"> & { state?: StepState; links?: string[] } }
-    | { type: "state_changed"; step: string; to: StepState; reason?: string; waiting_on?: string; until?: string; question?: string }
+    /** Phase-1 events carry `owner_of_step` and `detail` instead of `owner` and `notes`; the reducer reads both. */
+    | { type: "step_added"; step: Partial<Step> & Pick<Step, "id" | "plan" | "title" | "after" | "done_when"> & { owner_of_step?: string; detail?: string } }
+    /** Phase-1 `waiting` events carry `waiting_on` and `until`; the reducer reads both. */
+    | { type: "state_changed"; step: string; to: StepState; reason?: string; waiting?: { on: string; until: string }; waiting_on?: string; until?: string; review_at?: string; question?: string }
+    | { type: "handle_set"; step: string; handle: Handle }
+    | { type: "artifact_added"; step: string; artifact: Artifact }
+    | { type: "step_edited"; step: string; fields: Partial<Pick<Step, "title" | "notes" | "owner" | "lane" | "parent">> & { extra?: Record<string, unknown> } }
+    /** The first event of a log written by ledger v2. Everything before it is phase 1. */
+    | { type: "schema"; version: 2 }
     | { type: "link_added"; step: string; link: string }
     | { type: "condition_updated"; step: string; done_when: DoneWhen }
     | { type: "step_ready"; step: string }

@@ -1,0 +1,8 @@
+# A release: a tag, a published release or a published package. An umbrella of release steps says children_done.
+description = "A release."
+observe = []
+done_when = ["tag_exists", "release_published", "package_published", "children_done"]
+
+[handle]
+repo = "string?"
+tag = "string?"

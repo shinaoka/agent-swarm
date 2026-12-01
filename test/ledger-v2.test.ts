@@ -1,0 +1,439 @@
+import { appendFileSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { World, checkCondition, observeSteps, settleSteps } from "../src/ledger/checks.js";
+import { Derived, Observation } from "../src/ledger/derive.js";
+import { Kinds, loadKinds } from "../src/ledger/kinds.js";
+import { Ledger, LedgerError, LedgerView, openLedgerView } from "../src/ledger/ledger.js";
+import { leadLedgers } from "../src/ledger/peers.js";
+import { closesIssue, stallCheck } from "../src/ledger/stall.js";
+import { StepInput } from "../src/ledger/ledger.js";
+import { STEP_STATES } from "../src/ledger/types.js";
+import { Memory } from "../src/memory.js";
+import { buildLeadTools } from "../src/tools/index.js";
+import { LeadContext } from "../src/tools/context.js";
+import { ThreadLog } from "../src/matrix/threadlog.js";
+import { systemClock } from "../src/util.js";
+import { loadConfig } from "../src/config.js";
+import { FakeGh, FakeMatrix, makeConfigDir, pr, tmp } from "./helpers.js";
+
+const T0 = new Date("2026-03-01T00:00:00Z");
+const TH = { activeSilentHours: 6, prReadyHours: 6, ciRedHours: 1, instructionMinutes: 10 };
+const prStep = (o: Partial<StepInput> = {}): StepInput => ({ title: "a PR", kind: "pr", handle: { repo: "org/repo", pr: 1 }, ...o });
+
+function world(gh = new FakeGh(), extra: Partial<World> = {}): World {
+  return { gh, packages: { published: async () => false }, gate: async () => 1, ...extra };
+}
+function stall(l: Ledger, w: World, now = T0) {
+  const memory = new Memory(tmp(), () => now);
+  memory.init();
+  return stallCheck(l, w, memory, TH, now);
+}
+/** The tools of a lead on a given ledger: the task tools are the same for the superagent. */
+function tools(ledger: Ledger, gh = new FakeGh(), actor = "lead:demo") {
+  const memRoot = tmp();
+  const memory = new Memory(memRoot);
+  memory.init();
+  const ctx = {
+    cfg: loadConfig(makeConfigDir()), memory, ledger, matrix: new FakeMatrix(), threadLog: new ThreadLog(tmp()), clock: () => T0, runId: "r", thread: "$t", replyRoom: "!owner:x",
+    actor, gh, reader: gh, repos: ["org/repo"], upstream: ["org/up"], scratchDir: tmp(), subagents: { start: async () => "s" }, onOwnerReply: () => {},
+  } as unknown as LeadContext;
+  return (name: string, args: any) => buildLeadTools(ctx).find((t) => t.name === name)!.execute("id", args) as Promise<any>;
+}
+
+describe("what the program enforces (each test fails when its enforcement is removed)", () => {
+  it("only the program sets done: a model's call is refused, in the ledger and through the tool", async () => {
+    const l = new Ledger(tmp(), () => T0);
+    l.createPlan({ title: "x", steps: [prStep()] }, "lead:demo");
+    l.setState("p1.1", "active", { actor: "lead:demo" });
+    expect(() => l.setState("p1.1", "done", { actor: "lead:demo", evidence: "I merged it" })).toThrow("only the program");
+    const call = tools(l);
+    await expect(call("task_update", { step: "p1.1", to: "done", evidence: "trust me" })).rejects.toThrow("only the program");
+    expect(l.step("p1.1")!.state).toBe("active");
+    expect(l.setState("p1.1", "done", { actor: "program", evidence: "merged abc" }).state).toBe("done");
+  });
+
+  it("a wait needs until (and it must lie ahead)", async () => {
+    const l = new Ledger(tmp(), () => T0);
+    l.createPlan({ title: "x", steps: [prStep()] }, "lead:demo");
+    const call = tools(l);
+    await expect(call("task_update", { step: "p1.1", to: "waiting", waiting_on: "CI" })).rejects.toThrow("until");
+    await expect(call("task_update", { step: "p1.1", to: "waiting", waiting_on: "CI", until: "2026-02-01T00:00:00Z" })).rejects.toThrow("future");
+    await call("task_update", { step: "p1.1", to: "waiting", waiting_on: "CI", until: "2026-03-02T00:00:00Z" });
+    expect(l.step("p1.1")!.waiting).toEqual({ on: "CI", until: "2026-03-02T00:00:00Z" });
+  });
+
+  it("a park needs review_at (and a reason), and the stall check brings it back when the date passes", async () => {
+    const l = new Ledger(tmp(), () => T0);
+    l.createPlan({ title: "x", steps: [prStep()] }, "lead:demo");
+    const call = tools(l);
+    await expect(call("task_update", { step: "p1.1", to: "parked", reason: "later" })).rejects.toThrow("review_at");
+    await expect(call("task_update", { step: "p1.1", to: "parked", review_at: "2026-03-09T00:00:00Z" })).rejects.toThrow("reason");
+    await expect(call("task_update", { step: "p1.1", to: "parked", reason: "later", review_at: "2026-02-01T00:00:00Z" })).rejects.toThrow("future");
+    await call("task_update", { step: "p1.1", to: "parked", reason: "later", review_at: "2026-03-09T00:00:00Z" });
+    expect(l.step("p1.1")!.parked).toEqual({ reason: "later", review_at: "2026-03-09T00:00:00Z" });
+    expect((await stall(l, world(), new Date("2026-03-08T00:00:00Z"))).stalled.filter((s) => s.kind === "park_review_due")).toEqual([]);
+    expect((await stall(l, world(), new Date("2026-03-10T00:00:00Z"))).stalled.map((s) => s.kind)).toContain("park_review_due");
+  });
+
+  it("a drop needs a reason", async () => {
+    const l = new Ledger(tmp(), () => T0);
+    l.createPlan({ title: "x", steps: [prStep()] }, "lead:demo");
+    const call = tools(l);
+    await expect(call("task_update", { step: "p1.1", to: "dropped" })).rejects.toThrow("reason");
+    await call("task_update", { step: "p1.1", to: "dropped", reason: "obsolete" });
+    expect(l.step("p1.1")!.dropped).toEqual({ reason: "obsolete" });
+  });
+
+  it("an issue_closed step whose PR has no closing reference is reported, and told at once when the PR is attached", async () => {
+    const l = new Ledger(tmp(), () => T0);
+    const gh = new FakeGh();
+    gh.prs.set(5, pr({ number: 5, closes: [] }));
+    l.createPlan({ title: "x", steps: [{ title: "fix #7", kind: "issue", handle: { repo: "org/repo", issue: 7 } }] }, "lead:demo");
+    const out = (await tools(l, gh)("task_update", { step: "p1.1", handle: { pr: 5 } })).content[0].text;
+    expect(out).toMatch(/WARNING: .*no closing reference to org\/repo#7/);
+    const rep = await stall(l, world(gh));
+    expect(rep.stalled.find((s) => s.kind === "no_closing_reference")?.detail).toContain("Closes org/repo#7");
+    gh.prs.set(5, pr({ number: 5, closes: ["org/repo#7"] }));
+    expect((await stall(l, world(gh))).stalled.map((s) => s.kind)).not.toContain("no_closing_reference");
+    expect(closesIssue("Closes org/repo#7", "org/repo", 7)).toBe(true);
+    expect(closesIssue("fixes #7", "org/repo", 7)).toBe(true);
+    expect(closesIssue("see #7", "org/repo", 7)).toBe(false);
+    expect(closesIssue("Closes other/repo#7", "org/repo", 7)).toBe(false);
+  });
+
+  it("when a step is done its parent is checked again at once, in the same pass", async () => {
+    const l = new Ledger(tmp(), () => T0, { scope: "lead:demo" });
+    const gh = new FakeGh();
+    gh.prs.set(1, pr({ number: 1, state: "merged", mergeCommit: "abc" }));
+    // p1.1 is a PR step nobody started (todo): its turn would not come by itself, only its child's completion re-checks it
+    l.createPlan({ title: "x", steps: [prStep({ owner: "lead:demo" }), { title: "child", kind: "gate", handle: { script: "ok" }, parent: "p1.1" }] }, "lead:demo");
+    l.setState("p1.2", "active", { actor: "lead:demo" });
+    const finished = await settleSteps(l, world(gh, { gate: async () => 0 }));
+    expect(finished.map((s) => s.id)).toEqual(["p1.2", "p1.1"]);
+    expect(l.step("p1.1")).toMatchObject({ state: "done" });
+  });
+
+  it("a lead with ready steps and neither a request nor a worker for them is reported", async () => {
+    const l = new Ledger(tmp(), () => T0, { scope: "lead:demo" });
+    l.createPlan({ title: "x", steps: [
+      { title: "alone", kind: "job", done_when: { type: "owner_confirms" } },
+      { title: "asked", kind: "job", handle: { request: "req-1" }, done_when: { type: "owner_confirms" } },
+      { title: "worked", kind: "job", handle: { worker: "w1" }, done_when: { type: "owner_confirms" } },
+    ] }, "lead:demo");
+    const w = world();
+    await stall(l, w); // announces them ready
+    const later = new Date(T0.getTime() + 20 * 60_000);
+    const items = (await stall(l, w, later)).stalled.filter((s) => s.kind === "ready_unattended");
+    expect(items.map((s) => s.id)).toEqual(["p1.1"]);
+    // the superagent's own ledger has no such rule: its ready steps are its own to do
+    const sa = new Ledger(tmp(), () => T0);
+    sa.createPlan({ title: "x", steps: [{ title: "alone", done_when: { type: "owner_confirms" } }] }, "superagent");
+    await stall(sa, w);
+    expect((await stall(sa, w, later)).stalled.map((s) => s.kind)).toEqual(["ready_not_started"]);
+  });
+
+  it("two steps on one lane do not run at once", () => {
+    const l = new Ledger(tmp(), () => T0);
+    l.createPlan({ title: "x", steps: [{ title: "a", lane: "gpu-box", done_when: { type: "owner_confirms" } }, { title: "b", lane: "gpu-box", done_when: { type: "owner_confirms" } }] }, "superagent");
+    l.setState("p1.1", "active", { actor: "superagent" });
+    expect(() => l.setState("p1.2", "active", { actor: "superagent" })).toThrow("lane gpu-box is in use by p1.1");
+  });
+});
+
+describe("the derivation table: state and ball come from the handles, never from a stored flag", () => {
+  const obs = (o: Partial<Observation>): Observation => ({ at: "t", ...o });
+  const open = (o: Partial<NonNullable<Observation["pr"]>> = {}): Observation["pr"] => ({ state: "open", draft: false, checks: "success", reviewDecision: "", ...o });
+  const cases: Array<{ name: string; steps?: StepInput[]; setup?: (l: Ledger) => void; seen?: Record<string, Observation>; id?: string; state: Derived; ball: string | null }> = [
+    { name: "nothing before it: ready, the owner holds the ball", steps: [{ title: "s", done_when: { type: "owner_confirms" } }], state: "ready", ball: "lead:demo" },
+    { name: "after a step of another lead: todo, that lead holds the ball", steps: [{ title: "up", owner: "lead:other", done_when: { type: "owner_confirms" } }, { title: "me", after: ["1"], done_when: { type: "owner_confirms" } }], id: "p1.2", state: "todo", ball: "lead:other" },
+    { name: "started, no worker: active, the owner", setup: (l) => l.setState("p1.1", "active", { actor: "lead:demo" }), steps: [{ title: "s", done_when: { type: "owner_confirms" } }], state: "active", ball: "lead:demo" },
+    { name: "a worker holds it and runs (or nobody can tell): active, the worker", steps: [prStep({ kind: "job", handle: { worker: "w1" }, done_when: { type: "owner_confirms" } })], state: "active", ball: "worker:w1" },
+    { name: "the worker no longer runs: the ball passes to the owner of the step", steps: [prStep({ kind: "job", handle: { worker: "w1" }, done_when: { type: "owner_confirms" } })], seen: { "p1.1": obs({ workerAlive: false }) }, state: "ready", ball: "lead:demo" },
+    { name: "PR is a draft: the author, the worker", steps: [prStep({ handle: { repo: "org/repo", pr: 1, worker: "w1" } })], seen: { "p1.1": obs({ pr: open({ draft: true }) }) }, state: "review", ball: "worker:w1" },
+    { name: "CI red: the author", steps: [prStep({ handle: { repo: "org/repo", pr: 1, worker: "w1" } })], seen: { "p1.1": obs({ pr: open({ checks: "failure" }) }) }, state: "review", ball: "worker:w1" },
+    { name: "changes requested and the worker is gone: the owner", steps: [prStep({ handle: { repo: "org/repo", pr: 1, worker: "w1" } })], seen: { "p1.1": obs({ workerAlive: false, pr: open({ reviewDecision: "CHANGES_REQUESTED" }) }) }, state: "review", ball: "lead:demo" },
+    { name: "waiting for review: the reviewer", steps: [prStep()], seen: { "p1.1": obs({ pr: open({ checks: "pending" }) }) }, state: "review", ball: "reviewer" },
+    { name: "approved and green: whoever merges, the owner", steps: [prStep()], seen: { "p1.1": obs({ pr: open({ reviewDecision: "APPROVED" }) }) }, state: "review", ball: "lead:demo" },
+    { name: "stacked on a PR whose CI is red: that PR's ball holder first", steps: [prStep({ handle: { repo: "org/repo", pr: 1, worker: "w1" } }), prStep({ handle: { repo: "org/repo", pr: 2, stacked_on: "p1.1" } })], id: "p1.2", seen: { "p1.1": obs({ pr: open({ checks: "failure" }) }), "p1.2": obs({ pr: open({ reviewDecision: "APPROVED" }) }) }, state: "review", ball: "worker:w1" },
+    { name: "merged but not yet settled: the program", steps: [prStep()], seen: { "p1.1": obs({ pr: open({ state: "merged" }) }) }, state: "active", ball: "program" },
+    { name: "needs the owner: the owner", setup: (l) => l.setState("p1.1", "needs_owner", { actor: "lead:demo", question: "which?" }), steps: [{ title: "s", done_when: { type: "owner_confirms" } }], state: "needs_owner", ball: "owner" },
+    { name: "waiting: whoever it waits on", setup: (l) => l.setState("p1.1", "waiting", { actor: "lead:demo", waiting_on: "upstream", until: "2026-03-02T00:00:00Z" }), steps: [{ title: "s", done_when: { type: "owner_confirms" } }], state: "waiting", ball: "upstream" },
+    { name: "parked: the owner, until the review date", setup: (l) => l.setState("p1.1", "parked", { actor: "lead:demo", reason: "later", review_at: "2026-03-09T00:00:00Z" }), steps: [{ title: "s", done_when: { type: "owner_confirms" } }], state: "parked", ball: "lead:demo" },
+    { name: "done by the program: nobody", setup: (l) => l.setState("p1.1", "done", { actor: "program", evidence: "e" }), steps: [{ title: "s", done_when: { type: "owner_confirms" } }], state: "done", ball: null },
+    { name: "dropped: nobody", setup: (l) => l.setState("p1.1", "dropped", { actor: "lead:demo", reason: "r" }), steps: [{ title: "s", done_when: { type: "owner_confirms" } }], state: "dropped", ball: null },
+  ];
+  for (const c of cases) {
+    it(c.name, () => {
+      const l = new Ledger(tmp(), () => T0, { scope: "lead:demo" });
+      l.createPlan({ title: "x", steps: (c.steps ?? []).map((s) => ({ owner: "lead:demo", ...s })) }, "lead:demo");
+      c.setup?.(l);
+      for (const [id, o] of Object.entries(c.seen ?? {})) l.observed.set(id, o);
+      const d = l.derive(l.step(c.id ?? "p1.1")!);
+      expect([d.state, d.ball]).toEqual([c.state, c.ball]);
+    });
+  }
+
+  it("ready and review are never stored: no event writes them, and a stored state of `todo` derives to `ready`", () => {
+    const l = new Ledger(tmp(), () => T0);
+    l.createPlan({ title: "x", steps: [{ title: "s", done_when: { type: "owner_confirms" } }] }, "superagent");
+    expect(l.step("p1.1")!.state).toBe("todo");
+    expect(l.derive(l.step("p1.1")!).state).toBe("ready");
+    expect(STEP_STATES).not.toContain("ready");
+    expect(STEP_STATES).not.toContain("review");
+  });
+
+  it("observeSteps looks at GitHub and at the worker, keeps the look in memory only, and a failed look keeps the last one", async () => {
+    const root = tmp();
+    const l = new Ledger(root, () => T0);
+    l.createPlan({ title: "x", steps: [prStep({ handle: { repo: "org/repo", pr: 1, worker: "w1" } })] }, "superagent");
+    const gh = new FakeGh();
+    gh.prs.set(1, pr({ checks: "failure" }));
+    let alive = true;
+    const w = world(gh, { workerAlive: (n) => n === "w1" && alive });
+    const before = readFileSync(l.eventsPath, "utf8");
+    await observeSteps(l, w, l.kinds, T0);
+    expect(l.derive(l.step("p1.1")!)).toMatchObject({ state: "review", ball: "worker:w1" });
+    alive = false;
+    gh.prs.delete(1); // the look fails
+    await observeSteps(l, w, l.kinds, T0);
+    expect(l.derive(l.step("p1.1")!)).toMatchObject({ state: "review", ball: "superagent" });
+    expect(readFileSync(l.eventsPath, "utf8")).toBe(before);
+  });
+});
+
+describe("kinds are files", () => {
+  const withKinds = (files: Record<string, string>) => {
+    const dir = tmp();
+    mkdirSync(join(dir, "kinds"));
+    for (const [n, c] of Object.entries(files)) writeFileSync(join(dir, "kinds", n), c);
+    return new Ledger(tmp(), () => T0, { kinds: loadKinds(dir) });
+  };
+
+  it("the framework ships pr, issue, release, job, gate and decision", () => {
+    expect(loadKinds().names()).toEqual(["decision", "gate", "issue", "job", "pr", "release"]);
+  });
+
+  it("a step of a kind with no file is refused with the reason, and nothing is written", () => {
+    const l = new Ledger(tmp(), () => T0);
+    expect(() => l.createPlan({ title: "x", steps: [{ title: "s", kind: "paper", done_when: { type: "owner_confirms" } }] }, "superagent")).toThrow(/unknown kind "paper": there is no kinds\/paper\.toml/);
+    expect(l.plans()).toEqual([]);
+    expect(readdirSync(join(l.eventsPath, ".."))).not.toContain("events.jsonl");
+  });
+
+  it("a malformed kind file refuses its steps with the reason, and the others still work", () => {
+    const l = withKinds({ "bad.toml": "description = [", "short.toml": 'description = "x"\n' });
+    expect(() => l.createPlan({ title: "x", steps: [{ title: "s", kind: "bad", done_when: { type: "owner_confirms" } }] }, "superagent")).toThrow(/kinds\/bad\.toml is malformed/);
+    expect(() => l.createPlan({ title: "x", steps: [{ title: "s", kind: "short", done_when: { type: "owner_confirms" } }] }, "superagent")).toThrow(/kinds\/short\.toml is malformed: `done_when`/);
+    expect(l.createPlan({ title: "ok", steps: [{ title: "s", kind: "decision" }] }, "superagent").steps[0].done_when).toEqual({ type: "owner_confirms" });
+  });
+
+  it("a project's own kind is loaded from its kinds directory, and overrides the framework's of the same name", () => {
+    const l = withKinds({ "paper.toml": 'description = "A paper."\ndone_when = ["owner_confirms"]\n[handle]\ndoi = "string?"\n' });
+    const { steps } = l.createPlan({ title: "x", steps: [{ title: "s", kind: "paper", handle: { doi: "10.0/x" }, done_when: { type: "owner_confirms" } }] }, "superagent");
+    expect(steps[0].handle).toEqual({ doi: "10.0/x" });
+  });
+
+  it("done_when and the handle are checked against the kind", () => {
+    const l = new Ledger(tmp(), () => T0);
+    expect(() => l.createPlan({ title: "x", steps: [{ title: "s", kind: "pr", done_when: { type: "tag_exists", repo: "o/r", tag: "v1" } }] }, "superagent")).toThrow(/kind pr cannot be completed by tag_exists/);
+    expect(() => l.createPlan({ title: "x", steps: [{ title: "s", kind: "pr", handle: { repo: "o/r", pr: "five" as any } }] }, "superagent")).toThrow(/handle\.pr must be an integer/);
+    l.createPlan({ title: "x", steps: [{ title: "s", kind: "pr", handle: { repo: "o/r" } }] }, "superagent");
+    expect(() => l.setHandle("p1.1", { repo: "o/r" }, "superagent")).toThrow(/the handle needs pr/);
+    const s = l.setHandle("p1.1", { repo: "o/r", pr: 4 }, "superagent");
+    expect(s.done_when).toEqual({ type: "pr_merged", repo: "o/r", pr: 4 });
+    expect(() => l.createPlan({ title: "y", steps: [{ title: "n" }] }, "superagent")).toThrow("needs done_when");
+  });
+});
+
+describe("children_done: an umbrella is done when its children are", () => {
+  it("re-derives when a child completes, and not before every child is done", async () => {
+    const l = new Ledger(tmp(), () => T0);
+    l.createPlan({ title: "rel", steps: [{ title: "umbrella", kind: "release", done_when: { type: "children_done" } }] }, "superagent");
+    l.addStep("p1", { title: "c1", kind: "gate", handle: { script: "ok" }, parent: "p1.1", done_when: { type: "gate", script: "ok" } }, "superagent");
+    l.addStep("p1", { title: "c2", kind: "gate", handle: { script: "ok" }, parent: "p1.1", done_when: { type: "gate", script: "bad" } }, "superagent");
+    const w = world(new FakeGh(), { gate: async (s) => (s === "ok" ? 0 : 1) });
+    expect((await checkCondition({ type: "children_done" }, w, l)).met).toBe(false); // without the step it cannot say
+    l.setState("p1.2", "active", { actor: "superagent" });
+    l.setState("p1.3", "active", { actor: "superagent" });
+    expect((await settleSteps(l, w)).map((s) => s.id)).toEqual(["p1.2"]);
+    expect(l.step("p1.1")!.state).toBe("todo");
+    const r = await checkCondition({ type: "children_done" }, w, l, l.step("p1.1")!);
+    expect(r).toMatchObject({ met: false, note: expect.stringContaining("1 of 2 children not done: p1.3") });
+    w.gate = async () => 0;
+    expect((await settleSteps(l, w)).map((s) => s.id)).toEqual(["p1.3", "p1.1"]);
+    expect(l.events().filter((e: any) => e.to === "done" && e.step === "p1.1")).toMatchObject([{ actor: "program", evidence: expect.stringContaining("all 2 children done") }]);
+  });
+
+  it("a step without children is not done, and a model cannot set an umbrella done", async () => {
+    const l = new Ledger(tmp(), () => T0);
+    l.createPlan({ title: "rel", steps: [{ title: "umbrella", kind: "release", done_when: { type: "children_done" } }] }, "superagent");
+    expect(await settleSteps(l, world())).toEqual([]);
+    expect(() => l.setState("p1.1", "done", { actor: "superagent", evidence: "all done" })).toThrow("only the program");
+  });
+
+  it("children in a lead's ledger count: the superagent reads them read-only, and finishes the umbrella at its next check", async () => {
+    const cfgDir = makeConfigDir();
+    mkdirSync(join(cfgDir, "leads"));
+    writeFileSync(join(cfgDir, "leads", "demo.toml"), 'name = "lead-demo"\nrepos = ["org/repo"]\nmodel = "faux/m"\n');
+    const leadRoot = tmp();
+    const lead = new Ledger(leadRoot, () => T0, { scope: "lead:demo" });
+    lead.createPlan({ title: "mine", steps: [{ title: "child", kind: "gate", handle: { script: "ok" }, parent: "sa:p1.1", done_when: { type: "gate", script: "ok" } }] }, "lead:demo");
+    lead.setState("p1.1", "active", { actor: "lead:demo" });
+    const sa = new Ledger(tmp(), () => T0, { scope: "sa", peers: leadLedgers(cfgDir, "demo", { demo: leadRoot }) });
+    sa.createPlan({ title: "rel", steps: [{ title: "umbrella", kind: "release", done_when: { type: "children_done" } }] }, "superagent");
+    const w = world(new FakeGh(), { gate: async () => 0 });
+    expect(await settleSteps(sa, w)).toEqual([]);
+    expect(sa.children("p1.1").map((c) => [c.ledger, c.step.id])).toEqual([["lead:demo", "p1.1"]]);
+    await settleSteps(lead, w); // the lead's own check finishes its child
+    expect((await settleSteps(sa, w)).map((s) => s.id)).toEqual(["p1.1"]);
+    expect(sa.step("p1.1")!.state).toBe("done");
+    expect(lead.steps().map((s) => s.state)).toEqual(["done"]); // the lead's ledger is as the lead left it
+  });
+});
+
+describe("storage: one ledger per agent, read-only for everyone else", () => {
+  const dirBytes = (root: string): Record<string, string> => {
+    const out: Record<string, string> = {};
+    const walk = (rel: string) => {
+      for (const e of readdirSync(join(root, rel), { withFileTypes: true })) {
+        const r = rel ? `${rel}/${e.name}` : e.name;
+        if (e.isDirectory()) walk(r); else out[r] = `${statSync(join(root, r)).size}:${readFileSync(join(root, r), "utf8")}`;
+      }
+    };
+    walk("");
+    return out;
+  };
+
+  it("a LedgerView has no write method at all", () => {
+    const l = new Ledger(tmp(), () => T0);
+    const v: any = openLedgerView(tmp(), "lead:x");
+    const writers = Object.getOwnPropertyNames(Ledger.prototype).filter((n) => !["constructor", "close"].includes(n) && !Object.getOwnPropertyNames(LedgerView.prototype).includes(n));
+    expect(writers.length).toBeGreaterThan(8);
+    for (const w of writers.filter((n) => !["children", "rawEvents", "refreshPeers", "peerViews", "rebuild"].includes(n))) expect(v[w], w).toBeUndefined();
+    expect(l).toBeInstanceOf(LedgerView);
+  });
+
+  it("opening and reading a lead's ledger creates and changes nothing, not even a cut last line", () => {
+    const root = tmp();
+    const lead = new Ledger(root, () => T0, { scope: "lead:demo" });
+    lead.createPlan({ title: "p", steps: [{ title: "s", done_when: { type: "owner_confirms" } }] }, "lead:demo");
+    appendFileSync(lead.eventsPath, '{"type":"step_s'); // the lead is in the middle of an append
+    const before = dirBytes(root);
+    const v = openLedgerView(root, "lead:demo");
+    v.refresh();
+    expect(v.steps().map((s) => s.id)).toEqual(["p1.1"]);
+    expect(v.derive(v.step("p1.1")!).state).toBe("ready");
+    expect(dirBytes(root)).toEqual(before);
+    expect(readdirSync(join(root, "tasks"))).toEqual(["events.jsonl"]); // no sqlite, no copy of the cut line
+  });
+
+  it("the superagent's code path cannot open a lead's memory for writing, nor a lead another's", () => {
+    const root = tmp();
+    writeFileSync(join(root, ".lead"), "demo\n");
+    expect(() => new Ledger(root, () => T0)).toThrow(/ledger of lead demo for writing as sa/);
+    expect(() => new Ledger(root, () => T0, { scope: "lead:other" })).toThrow(/for writing as lead:other/);
+    expect(new Ledger(root, () => T0, { scope: "lead:demo" }).plans()).toEqual([]);
+  });
+
+  it("task_query leads shows the leads' open steps with their ball, and the tools cannot change them", async () => {
+    const cfgDir = makeConfigDir();
+    mkdirSync(join(cfgDir, "leads"));
+    writeFileSync(join(cfgDir, "leads", "demo.toml"), 'name = "lead-demo"\nrepos = ["org/repo"]\nmodel = "faux/m"\n');
+    const leadRoot = tmp();
+    const lead = new Ledger(leadRoot, () => T0, { scope: "lead:demo" });
+    lead.createPlan({ title: "p", steps: [{ title: "theirs", owner: "lead:demo", done_when: { type: "owner_confirms" } }] }, "lead:demo");
+    const before = dirBytes(leadRoot);
+    const sa = new Ledger(tmp(), () => T0, { peers: leadLedgers(cfgDir, "demo", { demo: leadRoot }) });
+    const out = JSON.parse((await tools(sa, new FakeGh(), "superagent")("task_query", { view: "leads" })).content[0].text);
+    expect(out).toMatchObject([{ lead: "lead:demo", open: [{ step: "p1.1", state: "ready", ball: "lead:demo" }] }]);
+    await expect(tools(sa, new FakeGh(), "superagent")("task_update", { step: "p1.1", to: "dropped", reason: "x" })).rejects.toThrow("no such step"); // its own ledger has no such step
+    expect(dirBytes(leadRoot)).toEqual(before);
+  });
+});
+
+describe("migration of the phase-1 ledger", () => {
+  // A phase-1 log: owner_of_step, detail, done_when only, waiting_on/until in state_changed, plan_approved, no schema event.
+  const phase1 = [
+    { seq: 1, time: "2026-01-01T00:00:00.000Z", actor: "superagent", type: "plan_created", plan: { id: "p1", title: "Old plan", thread: "$t", created: "2026-01-01T00:00:00.000Z" } },
+    { seq: 2, time: "2026-01-01T00:00:00.000Z", actor: "superagent", type: "plan_approved", plan: "p1" },
+    { seq: 3, time: "2026-01-01T00:00:01.000Z", actor: "superagent", type: "step_added", step: { id: "p1.1", plan: "p1", title: "A", detail: "see CI", after: [], done_when: { type: "pr_merged", repo: "org/repo", pr: 5 }, owner_of_step: "lead:demo" } },
+    { seq: 4, time: "2026-01-01T00:00:02.000Z", actor: "superagent", type: "step_added", step: { id: "p1.2", plan: "p1", title: "B", detail: "", after: ["p1.1"], done_when: { type: "owner_confirms" }, owner_of_step: "superagent" } },
+    { seq: 5, time: "2026-01-01T00:00:03.000Z", actor: "lead:demo", type: "state_changed", step: "p1.1", to: "active" },
+    { seq: 6, time: "2026-01-01T00:00:04.000Z", actor: "lead:demo", type: "state_changed", step: "p1.1", to: "waiting", waiting_on: "review", until: "2026-12-01T00:00:00.000Z" },
+    { seq: 7, time: "2026-01-01T00:00:05.000Z", actor: "lead:demo", type: "link_added", step: "p1.1", link: "https://example.org/pr/5" },
+  ];
+  const write = (events: unknown[]) => {
+    const root = tmp();
+    mkdirSync(join(root, "tasks"));
+    writeFileSync(join(root, "tasks", "events.jsonl"), events.map((e) => JSON.stringify(e) + "\n").join(""));
+    return root;
+  };
+
+  it("the same reader accepts the old events: owner_of_step becomes owner, detail becomes notes, waiting_on/until becomes waiting", () => {
+    const l = new Ledger(write(phase1), () => T0);
+    expect(l.step("p1.1")).toMatchObject({ owner: "lead:demo", notes: "see CI", state: "waiting", waiting: { on: "review", until: "2026-12-01T00:00:00.000Z" }, artifacts: [], links: ["https://example.org/pr/5"] });
+    expect(l.step("p1.1")!.kind).toBeUndefined(); // a phase-1 step has no kind: it is checked by its done_when alone
+    expect(l.step("p1.2")).toMatchObject({ owner: "superagent", state: "todo" });
+    expect(l.derive(l.step("p1.1")!)).toMatchObject({ state: "waiting", ball: "review" });
+    expect(l.derive(l.step("p1.2")!)).toMatchObject({ state: "todo", ball: "lead:demo" });
+  });
+
+  it("the old log is not rewritten: the first write appends one schema event after it, byte for byte", () => {
+    const root = write(phase1);
+    const file = join(root, "tasks", "events.jsonl");
+    const old = readFileSync(file, "utf8");
+    const l = new Ledger(root, () => T0);
+    expect(readFileSync(file, "utf8")).toBe(old); // opening it changes nothing
+    l.setState("p1.1", "needs_owner", { actor: "superagent", question: "which?" });
+    const now = readFileSync(file, "utf8");
+    expect(now.startsWith(old)).toBe(true);
+    const added = now.slice(old.length).trim().split("\n").map((x) => JSON.parse(x));
+    expect(added.map((e) => [e.seq, e.type])).toEqual([[8, "schema"], [9, "state_changed"]]);
+    l.setState("p1.2", "dropped", { actor: "superagent", reason: "r" });
+    expect(readFileSync(file, "utf8").split("\n").filter((x) => x.includes('"schema"'))).toHaveLength(1);
+    expect(new Ledger(root, () => T0).step("p1.1")!.state).toBe("needs_owner"); // and the mixed log replays
+  });
+
+  it("a rollback is a truncation at the schema event: the log before it is a whole phase-1 log", () => {
+    const root = write(phase1);
+    const file = join(root, "tasks", "events.jsonl");
+    const l = new Ledger(root, () => T0);
+    l.setState("p1.1", "needs_owner", { actor: "superagent", question: "q" });
+    l.addStep("p1", { title: "C", kind: "pr", done_when: { type: "pr_merged", repo: "org/repo" } }, "superagent");
+    const lines = readFileSync(file, "utf8").split("\n").filter(Boolean);
+    const at = lines.findIndex((x) => JSON.parse(x).type === "schema");
+    expect(at).toBe(phase1.length);
+    writeFileSync(file, lines.slice(0, at).join("\n") + "\n");
+    const back = new Ledger(root, () => T0);
+    expect(back.step("p1.1")!.state).toBe("waiting");
+    expect(back.steps().map((s) => s.id)).toEqual(["p1.1", "p1.2"]);
+    // phase-1 code reads the part before the marker with its own shapes: every event there is in the phase-1 form
+    for (const x of lines.slice(0, at)) expect(JSON.parse(x).step?.kind).toBeUndefined();
+  });
+
+  it("a new log begins with its schema event, and kindless steps keep working beside steps of a kind", () => {
+    const l = new Ledger(tmp(), () => T0);
+    l.createPlan({ title: "x", steps: [{ title: "old style", done_when: { type: "owner_confirms" } }, { title: "new", kind: "pr", handle: { repo: "org/repo" } }] }, "superagent");
+    expect(l.events()[0]).toMatchObject({ seq: 1, type: "schema", version: 2 });
+    expect(l.steps().map((s) => s.kind)).toEqual([undefined, "pr"]);
+  });
+});
+
+describe("upstream_request: a step in the upstream lead's own ledger, and a linked waiting step in the requester's", () => {
+  it("the requester's tool sends a message the upstream program can read, and waits on its own step", async () => {
+    const l = new Ledger(tmp(), () => T0, { scope: "lead:a" });
+    const ctxMatrix = new FakeMatrix();
+    const memory = new Memory(tmp());
+    memory.init();
+    const ctx = {
+      cfg: loadConfig(makeConfigDir()), memory, ledger: l, matrix: ctxMatrix, threadLog: new ThreadLog(tmp()), clock: () => T0, runId: "r", thread: "$t", replyRoom: "!owner:x",
+      actor: "lead:a", gh: new FakeGh(), reader: new FakeGh(), repos: ["org/repo"], upstream: ["org/up"], scratchDir: tmp(), subagents: { start: async () => "s" }, onOwnerReply: () => {},
+    } as unknown as LeadContext;
+    const out = JSON.parse((await buildLeadTools(ctx).find((t) => t.name === "upstream_request")!.execute("i", { repo: "org/up", to: "@up:x", title: "expose X", brief: "I need X", done_when: { type: "issue_closed", repo: "org/up", issue: 7 } }) as any).content[0].text);
+    const body = ctxMatrix.sent[0].body;
+    expect(body.split("\n")[0]).toBe("lead-input: upstream-request");
+    expect(JSON.parse(body.split("\n")[1])).toMatchObject({ from: "lead:a", repo: "org/up", title: "expose X", step: out.my_waiting_step });
+    expect(l.step(out.my_waiting_step)).toMatchObject({ state: "waiting", owner: "lead:a" });
+  });
+});

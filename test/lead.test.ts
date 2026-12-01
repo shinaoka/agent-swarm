@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { LeadDaemon, assertOwnMemory, classify } from "../src/lead.js";
 import { Daemon } from "../src/daemon.js";
 import { Memory } from "../src/memory.js";
+import { stallCheck } from "../src/ledger/stall.js";
 import { FRAMEWORK_PROMPT, LEAD_PROMPT } from "../src/prompt.js";
 import { loadConfig, parseLead } from "../src/config.js";
 import { FakeGh, FakeMatrix, faux, issue, makeConfigDir, router, tmp } from "./helpers.js";
@@ -188,11 +189,30 @@ describe("what reaches a lead", () => {
     ] });
     await d.handleMention(matrix.incoming("$q1", "fix macOS CI", { sender: "@owner:x", room: "!owner:x" }));
     await d.lanes.idle();
-    expect(d.ledger.steps().map((s) => [s.title, s.owner_of_step])).toEqual([["fix the macOS job", "lead:demo"]]);
+    expect(d.ledger.steps().map((s) => [s.title, s.owner])).toEqual([["fix the macOS job", "lead:demo"]]);
     expect(readFileSync(join(memoryDir, "instructions.jsonl"), "utf8")).toContain("$q1");
     expect(snapshot(sa)).toEqual(saBefore);
     expect(saDaemon.ledger.plans()).toEqual([]);
     expect(execFileSync("git", ["-C", memoryDir, "log", "-1", "--format=%an"]).toString().trim()).toBe("lead-demo");
+    f.reg.unregister();
+  });
+
+  it("another lead's upstream request is entered in this lead's own ledger by its program; one for a repository it does not own is not; left alone it is reported", async () => {
+    const f = faux();
+    const { d, matrix } = boot(f);
+    router(f, { parent: [f.say("ok"), f.say("ok")] });
+    const req = (repo: string) => `lead-input: upstream-request\n${JSON.stringify({ from: "lead:a", repo, title: "expose X", brief: "I need X", done_when: { type: "issue_closed", repo, issue: 7 }, step: "p1.1" })}\n\nlead:a asks`;
+    await d.handleMention(matrix.incoming("$r1", req("org/repo"), { sender: "@worker1:x", room: "!work:x" }));
+    await d.handleMention(matrix.incoming("$r2", req("org/elsewhere"), { sender: "@worker1:x", room: "!work:x" }));
+    await d.lanes.idle();
+    expect(d.ledger.steps().map((s) => [s.title, s.owner, s.requested_by, s.notes])).toEqual([["org/repo: expose X", "lead:demo", { from: "lead:a", event: "$r1" }, "requested by lead:a: I need X"]]);
+    expect(d.ledger.events().find((e: any) => e.type === "step_added")).toMatchObject({ actor: "program" });
+    const w = { gh: new FakeGh(), packages: { published: async () => false }, gate: async () => 1 };
+    const th = { activeSilentHours: 6, prReadyHours: 6, ciRedHours: 1, instructionMinutes: 10 };
+    const t0 = Date.now();
+    await stallCheck(d.ledger, w, new Memory(tmp()), th, new Date(t0)); // announced ready
+    const rep = await stallCheck(d.ledger, w, new Memory(tmp()), th, new Date(t0 + 30 * 60_000));
+    expect(rep.stalled.map((s) => s.kind)).toEqual(["ready_unattended"]);
     f.reg.unregister();
   });
 

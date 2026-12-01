@@ -1,0 +1,77 @@
+import { Step } from "./types.js";
+
+/** What the program last saw in the world for one step: written by the check, never by a model. */
+export interface Observation {
+  at: string;
+  pr?: { state: "open" | "closed" | "merged"; draft: boolean; checks: "success" | "failure" | "pending" | "none"; reviewDecision: string; closes?: string[] };
+  issue?: { state: "open" | "closed"; completed: boolean };
+  /** Whether the step's worker still runs. Absent: nobody can tell, and the worker is taken to run. */
+  workerAlive?: boolean;
+}
+
+export type Derived = "todo" | "ready" | "active" | "review" | "waiting" | "needs_owner" | "parked" | "done" | "dropped";
+
+export interface Derivation {
+  state: Derived;
+  /** Who must act next: `owner`, `reviewer`, `program`, `worker:<name>`, a step's owner, ... `null` when nobody has to. */
+  ball: string | null;
+  why: string;
+}
+
+export interface DeriveWorld {
+  step(id: string): Step | undefined;
+  observation(id: string): Observation | undefined;
+}
+
+const final = (s: Step) => s.state === "done" || s.state === "dropped";
+
+/** The author's side: the worker while it runs, the step's owner once it does not. */
+function authorBall(s: Step, o?: Observation): { ball: string; why: string } {
+  const w = s.handle?.worker;
+  if (typeof w === "string" && w) {
+    if (o?.workerAlive === false) return { ball: s.owner, why: `worker ${w} no longer runs, so the ball is with the owner of the step` };
+    return { ball: `worker:${w}`, why: `the author is worker ${w}` };
+  }
+  return { ball: s.owner, why: "no worker: the owner of the step is the author" };
+}
+
+/**
+ * The table of "Tasks: the ledger the program keeps": state and ball from what was stored and what was observed.
+ * Nothing here is stored; the same inputs give the same answer.
+ */
+export function derive(s: Step, w: DeriveWorld, depth = 0): Derivation {
+  if (s.state === "done") return { state: "done", ball: null, why: "the program checked the condition" };
+  if (s.state === "dropped") return { state: "dropped", ball: null, why: s.dropped?.reason ?? "dropped" };
+  if (s.state === "parked") return { state: "parked", ball: s.owner, why: `parked until ${s.parked?.review_at}: ${s.parked?.reason}` };
+  if (s.state === "needs_owner") return { state: "needs_owner", ball: "owner", why: s.question ?? "waits for the owner" };
+  if (s.state === "waiting") return { state: "waiting", ball: s.waiting?.on ?? s.owner, why: `waiting until ${s.waiting?.until}` };
+
+  const o = w.observation(s.id);
+  if (o?.pr) {
+    if (o.pr.state === "merged") return { state: "active", ball: "program", why: "the PR is merged; the program settles the step at its next check" };
+    if (o.pr.state === "closed") return { state: "active", ball: s.owner, why: "the PR was closed without merging" };
+    // Stacked on another PR: that PR's ball holder acts first.
+    const base = typeof s.handle?.stacked_on === "string" ? w.step(s.handle.stacked_on) : undefined;
+    if (base && !final(base) && depth < 8) {
+      const b = derive(base, w, depth + 1);
+      if (b.ball) return { state: "review", ball: b.ball, why: `stacked on ${base.id}: ${b.why}` };
+    }
+    if (o.pr.draft || o.pr.checks === "failure" || o.pr.reviewDecision === "CHANGES_REQUESTED") {
+      return { state: "review", ...authorBall(s, o), why: `${o.pr.draft ? "draft" : o.pr.checks === "failure" ? "CI red" : "changes requested"}: ${authorBall(s, o).why}` };
+    }
+    if (o.pr.reviewDecision === "APPROVED" && o.pr.checks === "success") return { state: "review", ball: s.owner, why: "approved and green: whoever merges" };
+    return { state: "review", ball: "reviewer", why: "the PR waits for review" };
+  }
+
+  const open = s.after.filter((id) => w.step(id)?.state !== "done");
+  if (open.length) {
+    const dep = w.step(open[0]);
+    return { state: "todo", ball: dep && dep.owner !== s.owner ? dep.owner : s.owner, why: `waits for ${open.join(", ")}` };
+  }
+  const hasWorker = typeof s.handle?.worker === "string" && s.handle.worker !== "" && o?.workerAlive !== false;
+  if (s.state === "active" || hasWorker) {
+    const a = authorBall(s, o);
+    return { state: "active", ...a };
+  }
+  return { state: "ready", ball: s.owner, why: "every step it follows is done" };
+}

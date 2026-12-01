@@ -1,0 +1,7 @@
+# A decision the owner makes. The step is done when the owner says so in Matrix; the event id is the evidence.
+description = "A decision of the owner."
+observe = []
+default_done_when = "owner_confirms"
+done_when = ["owner_confirms", "children_done"]
+
+[handle]

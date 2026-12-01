@@ -1,79 +1,95 @@
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { Clock, appendJsonl, ensureDir, iso, readJsonl, systemClock } from "../util.js";
-import { Actor, CHECKABLE, DoneWhen, LedgerEvent, NewEvent, Plan, Step, StepState, Verdict } from "./types.js";
+import { Derivation, Observation, derive } from "./derive.js";
+import { Kind, KindError, Kinds, frameworkKinds } from "./kinds.js";
+import { Actor, Artifact, CHECKABLE, DoneWhen, Handle, LedgerEvent, NewEvent, Plan, Step, StepState, Verdict } from "./types.js";
 
 export class LedgerError extends Error {}
 
 export interface StepInput {
   key?: string; // refers to this step in `after` of the same plan
   title: string;
+  /** `notes` is the stored name; `detail` is accepted as the phase-1 spelling. */
+  notes?: string;
   detail?: string;
   after?: string[]; // keys of the same plan, or existing step ids
-  done_when: DoneWhen;
+  /** Absent: the kind's default, filled from the handle. */
+  done_when?: DoneWhen;
+  /** `owner_of_step` is accepted as the phase-1 spelling. */
+  owner?: string;
   owner_of_step?: string;
+  kind?: string;
+  handle?: Handle;
+  artifacts?: Artifact[];
+  parent?: string;
+  lane?: string;
+  extra?: Record<string, unknown>;
+  requested_by?: { from: string; event: string };
   planned_start?: string;
   planned_end?: string;
 }
 
-/**
- * The task ledger. `events.jsonl` is the truth; `state.sqlite` is rebuilt from it.
- * Every rule the model must not break is enforced here, not in the prompt.
- */
-export class Ledger {
-  readonly eventsPath: string;
-  private db: DatabaseSync;
-  private seq = 0;
+const COND_FIELDS: Record<string, string[]> = {
+  pr_merged: ["repo"], issue_closed: ["repo", "issue"], tag_exists: ["repo", "tag"], release_published: ["repo", "tag"],
+  package_published: ["registry", "name", "version"], ci_green: ["repo", "ref", "workflow"], review_passed: ["repo"],
+  gate: ["script"], owner_confirms: [], children_done: [],
+};
 
-  constructor(private root: string, private clock: Clock = systemClock) {
+/** Memory file that says whose memory a directory is (see lead.ts). The superagent's memory has none. */
+const MARKER = ".lead";
+
+/**
+ * A ledger, read-only: the events of one agent's `tasks/events.jsonl`, replayed in memory. It has no method that
+ * writes, opens no database and creates nothing, so another agent's ledger can be read by code that has no way to
+ * change it: the superagent reads every lead's through this class. A truncated last line is skipped, not repaired.
+ */
+export class LedgerView {
+  readonly eventsPath: string;
+  protected plansM = new Map<string, Plan>();
+  protected stepsM = new Map<string, Step>();
+  protected verdictsL: Verdict[] = [];
+  protected digestSeq = 0;
+  protected seq = 0;
+  protected schemaSeen = false;
+  /** What the last check saw in the world, per step: in memory only, replaced by every check. */
+  readonly observed = new Map<string, Observation>();
+
+  constructor(protected root: string, readonly scope: string) {
     this.eventsPath = join(root, "tasks", "events.jsonl");
-    ensureDir(dirname(this.eventsPath));
-    this.db = new DatabaseSync(join(root, "tasks", "state.sqlite"));
-    this.rebuild();
+    this.reload();
   }
 
-  /** Drop the cache and replay the log. */
-  rebuild(): void {
-    this.db.exec(`
-      drop table if exists plans; drop table if exists steps; drop table if exists verdicts; drop table if exists meta;
-      create table plans (id text primary key, json text not null);
-      create table steps (id text primary key, plan text not null, state text not null, json text not null);
-      create table verdicts (seq integer primary key, json text not null);
-      create table meta (k text primary key, v text);`);
-    this.seq = 0;
-    for (const e of readJsonl<LedgerEvent>(this.eventsPath)) this.apply(e);
+  /** Read the other agent's file again. Cheap enough to call before every check. */
+  refresh(): void {
+    this.reload();
+  }
+
+  protected rawEvents(): LedgerEvent[] {
+    return readJsonl<LedgerEvent>(this.eventsPath, { repair: false });
+  }
+
+  protected reload(): void {
+    this.plansM.clear(); this.stepsM.clear(); this.verdictsL = []; this.digestSeq = 0; this.seq = 0; this.schemaSeen = false;
+    for (const e of this.rawEvents()) this.apply(e);
   }
 
   // ---- reading -------------------------------------------------------------
 
-  plans(): Plan[] {
-    return this.db.prepare("select json from plans order by rowid").all().map((r: any) => JSON.parse(r.json));
-  }
-  plan(id: string): Plan | undefined {
-    const r: any = this.db.prepare("select json from plans where id = ?").get(id);
-    return r && JSON.parse(r.json);
-  }
-  step(id: string): Step | undefined {
-    const r: any = this.db.prepare("select json from steps where id = ?").get(id);
-    return r && JSON.parse(r.json);
-  }
+  plans(): Plan[] { return [...this.plansM.values()]; }
+  plan(id: string): Plan | undefined { return this.plansM.get(id); }
+  step(id: string): Step | undefined { return this.stepsM.get(id); }
   steps(filter: { plan?: string; state?: StepState } = {}): Step[] {
-    return this.db
-      .prepare("select json from steps where (?1 is null or plan = ?1) and (?2 is null or state = ?2) order by rowid")
-      .all(filter.plan ?? null, filter.state ?? null)
-      .map((r: any) => JSON.parse(r.json));
+    return [...this.stepsM.values()].filter((s) => (!filter.plan || s.plan === filter.plan) && (!filter.state || s.state === filter.state));
   }
   events(sinceSeq = 0): LedgerEvent[] {
-    return readJsonl<LedgerEvent>(this.eventsPath).filter((e) => e.seq > sinceSeq);
+    return this.rawEvents().filter((e) => e.seq > sinceSeq);
   }
   verdicts(repo: string, pr: number): Verdict[] {
-    return this.db
-      .prepare("select json from verdicts order by seq")
-      .all()
-      .map((r: any) => JSON.parse(r.json) as Verdict)
-      .filter((v) => v.repo === repo && v.pr === pr);
+    return this.verdictsL.filter((v) => v.repo === repo && v.pr === pr);
   }
+  lastDigestSeq(): number { return this.digestSeq; }
+
   /** Steps whose dependencies are all done, still `todo`, not yet announced. A plan needs nobody's approval. */
   readySteps(): Step[] {
     return this.steps({ state: "todo" }).filter((s) => !s.ready_notified && this.isStartable(s));
@@ -83,13 +99,186 @@ export class Ledger {
     return !!p && !p.needs_owner && s.after.every((a) => this.step(a)?.state === "done");
   }
 
+  /** State and ball, derived from what is stored and what the last check observed. */
+  derive(s: Step): Derivation {
+    return derive(s, { step: (id) => this.step(id), observation: (id) => this.observed.get(id) });
+  }
+
+  /** The steps whose `parent` is this one, here and (for the writable ledger) in the read-only ledgers of the leads. */
+  children(id: string): Array<{ step: Step; ledger: string }> {
+    return this.ownChildren(id).map((step) => ({ step, ledger: this.scope }));
+  }
+  protected ownChildren(id: string): Step[] {
+    return this.steps().filter((s) => s.parent === id || s.parent === `${this.scope}:${id}`);
+  }
+  /** The id of a parent in this ledger, or `undefined` when it names another agent's ledger. */
+  localParent(parent?: string): string | undefined {
+    if (!parent) return undefined;
+    if (parent.startsWith(`${this.scope}:`)) return parent.slice(this.scope.length + 1);
+    return /^(sa|lead:[^:]+):/.test(parent) ? undefined : parent;
+  }
+
+  // ---- reducer ---------------------------------------------------------------
+
+  protected apply(e: LedgerEvent): void {
+    this.seq = Math.max(this.seq, e.seq);
+    const touch = (id: string, f: (s: Step) => void) => {
+      const s = this.stepsM.get(id);
+      if (!s) return;
+      f(s);
+      s.updated = e.time;
+    };
+    switch (e.type) {
+      case "schema": this.schemaSeen = true; break;
+      case "plan_created": this.plansM.set(e.plan.id, e.plan); break;
+      case "plan_approved": break; // legacy event of the phase-1 approval rule: kept so an old log replays, changes nothing
+      case "plan_flagged": { const p = this.plansM.get(e.plan); if (p) this.plansM.set(p.id, { ...p, needs_owner: e.reason }); break; }
+      case "plan_unflagged": { const p = this.plansM.get(e.plan); if (p) { const q = { ...p }; delete q.needs_owner; this.plansM.set(p.id, q); } break; }
+      case "step_added": {
+        // Phase-1 events: `owner_of_step` is the owner, `detail` the notes, and there is no kind, handle or artifact.
+        const { owner_of_step, detail, ...raw } = e.step;
+        this.stepsM.set(raw.id, {
+          state: "todo", links: [], artifacts: [], ...raw,
+          owner: raw.owner ?? owner_of_step ?? "superagent", notes: raw.notes ?? detail ?? "", updated: e.time,
+        } as Step);
+        break;
+      }
+      case "state_changed":
+        touch(e.step, (s) => {
+          s.state = e.to;
+          // Phase-1 `waiting_on`/`until` and v2 `waiting: {on, until}` mean the same.
+          const w = e.waiting ?? (e.waiting_on && e.until ? { on: e.waiting_on, until: e.until } : undefined);
+          s.waiting = e.to === "waiting" ? w : undefined;
+          s.parked = e.to === "parked" && e.review_at ? { reason: e.reason ?? "", review_at: e.review_at } : undefined;
+          if (e.to === "dropped") s.dropped = { reason: e.reason ?? "" };
+          s.question = e.to === "needs_owner" ? e.question : undefined;
+        });
+        break;
+      case "handle_set": touch(e.step, (s) => { s.handle = { ...s.handle, ...e.handle }; }); break;
+      case "artifact_added": touch(e.step, (s) => { s.artifacts = [...s.artifacts, e.artifact]; }); break;
+      case "step_edited": touch(e.step, (s) => { const { extra, ...f } = e.fields; Object.assign(s, f); if (extra) s.extra = { ...s.extra, ...extra }; }); break;
+      case "link_added": touch(e.step, (s) => { if (!s.links.includes(e.link)) s.links.push(e.link); }); break;
+      case "condition_updated": touch(e.step, (s) => { s.done_when = e.done_when; }); break;
+      case "step_ready": touch(e.step, (s) => { s.ready_notified = true; }); break;
+      case "review_verdict": this.verdictsL.push(e.verdict); break;
+      case "digest_posted": this.digestSeq = e.seq; break;
+    }
+  }
+}
+
+/** Another agent's ledger, opened for reading only (the superagent's view of each lead). */
+export function openLedgerView(root: string, scope: string): LedgerView {
+  return new LedgerView(root, scope);
+}
+
+/** What the writable ledger is built with. */
+export interface LedgerOptions {
+  /** `sa` for the superagent, `lead:<id>` for a lead: names this ledger in `parent` references. */
+  scope?: string;
+  kinds?: Kinds;
+  /** The other agents' ledgers this one may read, never write. */
+  peers?: () => LedgerView[];
+}
+
+/**
+ * The task ledger of one agent. `tasks/events.jsonl` is the truth and is only ever appended to; the state is
+ * replayed from it in memory. Every rule the model must not break is enforced here, not in the prompt.
+ */
+export class Ledger extends LedgerView {
+  kinds: Kinds;
+  peers: () => LedgerView[];
+  private clock: Clock;
+
+  constructor(root: string, clock: Clock = systemClock, opts: LedgerOptions = {}) {
+    const scope = opts.scope ?? "sa";
+    // One writer per ledger: a memory that is marked as a lead's is never the superagent's, nor another lead's.
+    const marker = join(root, MARKER);
+    const marked = existsSync(marker) ? readFileSync(marker, "utf8").trim() : undefined;
+    if (marked !== undefined && scope !== `lead:${marked}`) throw new LedgerError(`refusing to open the ledger of lead ${marked} for writing as ${scope}: an agent writes only its own ledger`);
+    ensureDir(dirname(join(root, "tasks", "events.jsonl")));
+    super(root, scope);
+    this.clock = clock;
+    this.kinds = opts.kinds ?? frameworkKinds();
+    this.peers = opts.peers ?? (() => []);
+  }
+
+  /** Replay the log (an alias of `refresh`, kept for the tests and tools that rebuild). */
+  rebuild(): void {
+    this.reload();
+  }
+
+  protected rawEvents(): LedgerEvent[] {
+    return readJsonl<LedgerEvent>(this.eventsPath); // the owner repairs a cut last line
+  }
+
+  /** Re-read the other agents' ledgers before a check that looks at their steps. */
+  refreshPeers(): void {
+    this.peerViews();
+  }
+
+  /** The other leads' ledgers, re-read, read-only. */
+  peerViews(): LedgerView[] {
+    const v = this.peers();
+    for (const p of v) p.refresh();
+    return v;
+  }
+
+  children(id: string): Array<{ step: Step; ledger: string }> {
+    const own = super.children(id);
+    const ref = `${this.scope}:${id}`;
+    const theirs = this.peerViews().flatMap((p) => p.steps().filter((s) => s.parent === ref).map((step) => ({ step, ledger: p.scope })));
+    return [...own, ...theirs];
+  }
+
   // ---- writing ---------------------------------------------------------------
 
   private emit(e: NewEvent): LedgerEvent {
+    // The first event of a log is its schema: everything before a `schema` event is phase 1 (see docs/design.md).
+    if (!this.schemaSeen) this.write({ type: "schema", version: 2, actor: "program" });
+    return this.write(e);
+  }
+  private write(e: NewEvent): LedgerEvent {
     const ev = { ...e, seq: this.seq + 1, time: iso(this.clock()) } as LedgerEvent;
     appendJsonl(this.eventsPath, ev);
     this.apply(ev);
     return ev;
+  }
+
+  /** What a step may be given, checked: its kind exists and is well formed, its completion is allowed for the kind. */
+  private prepare(s: StepInput): { done_when: DoneWhen; kind?: Kind } {
+    let kind: Kind | undefined;
+    try {
+      if (s.kind !== undefined) {
+        kind = this.kinds.get(s.kind);
+        if (s.handle) this.kinds.checkHandle(kind, s.handle, false);
+      } else if (s.handle) throw new KindError("a handle needs a kind: the kind says how the handle is checked");
+      let when = s.done_when;
+      if (!when && kind?.defaultDoneWhen) {
+        const fields = COND_FIELDS[kind.defaultDoneWhen] ?? [];
+        // The condition takes the handle's fields of its own names (`repo`, `pr`, `issue`, `tag`, `script`, ...).
+        const own = ["repo", "pr", "issue", "tag", "ref", "workflow", "script", "registry", "name", "version"].filter((f) => s.handle?.[f] !== undefined);
+        when = { type: kind.defaultDoneWhen, ...Object.fromEntries(own.map((f) => [f, s.handle![f]])) } as DoneWhen;
+        // a PR number not known yet stays empty: `pr_merged` allows it
+        const missing = fields.filter((f) => s.handle?.[f] === undefined);
+        if (missing.length) throw new LedgerError(`step "${s.title}" needs done_when, or a handle with ${missing.join(", ")} for the default of kind ${kind.name} (${kind.defaultDoneWhen})`);
+      }
+      if (!when) throw new LedgerError(`step "${s.title}" needs done_when (its kind ${s.kind ?? "(none)"} has no default)`);
+      this.validateCondition(when);
+      if (kind && !kind.doneWhen.includes(when.type)) throw new KindError(`kind ${kind.name} cannot be completed by ${when.type} (it allows: ${kind.doneWhen.join(", ")})`);
+      return { done_when: when, kind };
+    } catch (e) {
+      if (e instanceof KindError) throw new LedgerError(`step "${s.title}" refused: ${e.message}`);
+      throw e;
+    }
+  }
+
+  private newStep(s: StepInput, id: string, plan: string, after: string[], done_when: DoneWhen, instruction?: string): NewEvent {
+    const step: Partial<Step> & Pick<Step, "id" | "plan" | "title" | "after" | "done_when"> = {
+      id, plan, title: s.title, notes: s.notes ?? s.detail ?? "", after, done_when, owner: s.owner ?? s.owner_of_step ?? "", artifacts: s.artifacts ?? [],
+    };
+    for (const k of ["kind", "handle", "parent", "lane", "extra", "requested_by", "planned_start", "planned_end"] as const) if (s[k] !== undefined) (step as any)[k] = s[k];
+    if (instruction) step.instruction = instruction;
+    return { type: "step_added", step, actor: "" } as NewEvent;
   }
 
   /** Create a plan with steps. Its steps may start at once: the owner is asked only what the rules reserve. */
@@ -98,27 +287,18 @@ export class Ledger {
     const planId = `p${this.plans().length + 1}`;
     const keyToId = new Map<string, string>();
     input.steps.forEach((s, i) => keyToId.set(s.key ?? String(i + 1), `${planId}.${i + 1}`));
-    for (const s of input.steps) this.validateCondition(s.done_when);
-    const plan: Plan = {
-      id: planId, title: input.title, thread: input.thread, instruction: input.instruction,
-      created: iso(this.clock()),
-    };
+    const prepared = input.steps.map((s) => this.prepare(s)); // everything is checked before anything is written
+    const afters = input.steps.map((s) => (s.after ?? []).map((k) => {
+      const r = keyToId.get(k) ?? (this.step(k) ? k : undefined);
+      if (!r) throw new LedgerError(`unknown dependency "${k}" in step "${s.title}"`);
+      return r;
+    }));
+    const plan: Plan = { id: planId, title: input.title, thread: input.thread, instruction: input.instruction, created: iso(this.clock()) };
     this.emit({ type: "plan_created", plan, actor });
     const steps = input.steps.map((s, i) => {
       const id = `${planId}.${i + 1}`;
-      const after = (s.after ?? []).map((k) => {
-        const r = keyToId.get(k) ?? (this.step(k) ? k : undefined);
-        if (!r) throw new LedgerError(`unknown dependency "${k}" in step "${s.title}"`);
-        return r;
-      });
-      this.emit({
-        type: "step_added", actor,
-        step: {
-          id, plan: planId, title: s.title, detail: s.detail ?? "", after, done_when: s.done_when,
-          owner_of_step: s.owner_of_step ?? "superagent", instruction: input.instruction,
-          planned_start: s.planned_start, planned_end: s.planned_end,
-        },
-      });
+      const ev = this.newStep({ ...s, owner: s.owner ?? s.owner_of_step ?? "superagent" }, id, planId, afters[i], prepared[i].done_when, input.instruction);
+      this.emit({ ...ev, actor } as NewEvent);
       return this.step(id)!;
     });
     return { plan: this.plan(planId)!, steps };
@@ -126,16 +306,13 @@ export class Ledger {
 
   addStep(planId: string, s: StepInput, actor: Actor): Step {
     if (!this.plan(planId)) throw new LedgerError(`no such plan: ${planId}`);
-    this.validateCondition(s.done_when);
+    const { done_when } = this.prepare(s);
     const id = `${planId}.${this.steps({ plan: planId }).length + 1}`;
     const after = (s.after ?? []).map((k) => {
       if (!this.step(k)) throw new LedgerError(`unknown dependency "${k}"`);
       return k;
     });
-    this.emit({
-      type: "step_added", actor,
-      step: { id, plan: planId, title: s.title, detail: s.detail ?? "", after, done_when: s.done_when, owner_of_step: s.owner_of_step ?? "superagent", planned_start: s.planned_start, planned_end: s.planned_end },
-    });
+    this.emit({ ...this.newStep({ ...s, owner: s.owner ?? s.owner_of_step ?? "superagent" }, id, planId, after, done_when), actor } as NewEvent);
     return this.step(id)!;
   }
 
@@ -145,24 +322,34 @@ export class Ledger {
    */
   setState(
     stepId: string, to: StepState,
-    a: { actor: Actor; reason?: string; waiting_on?: string; until?: string; question?: string; evidence?: string },
+    a: { actor: Actor; reason?: string; waiting_on?: string; until?: string; review_at?: string; question?: string; evidence?: string },
   ): Step {
     const s = this.step(stepId);
     if (!s) throw new LedgerError(`no such step: ${stepId}`);
     if (s.state === "done" || s.state === "dropped") throw new LedgerError(`${stepId} is ${s.state} and cannot change`);
-    if (to === s.state && to !== "waiting") throw new LedgerError(`${stepId} is already ${to}`);
+    if (to === s.state && to !== "waiting" && to !== "parked") throw new LedgerError(`${stepId} is already ${to}`);
+    const future = (what: string, v?: string) => {
+      if (!v || Number.isNaN(Date.parse(v))) throw new LedgerError(`${what}: the time to check again (ISO 8601)`);
+      if (Date.parse(v) <= this.clock().getTime()) throw new LedgerError(`\`${what.split(" ")[0]}\` must be in the future`);
+    };
     switch (to) {
       case "todo":
         throw new LedgerError("a step does not go back to todo");
       case "active": {
         const open = s.after.filter((x) => this.step(x)?.state !== "done");
         if (open.length) throw new LedgerError(`${stepId} waits for ${open.join(", ")}`);
+        const busy = s.lane ? this.steps().find((o) => o.id !== s.id && o.lane === s.lane && o.state === "active") : undefined;
+        if (busy) throw new LedgerError(`lane ${s.lane} is in use by ${busy.id}: two steps on one lane do not run at once`);
         break;
       }
       case "waiting": {
-        if (!a.until || Number.isNaN(Date.parse(a.until))) throw new LedgerError("waiting needs `until`: the time to check again (ISO 8601)");
-        if (Date.parse(a.until) <= this.clock().getTime()) throw new LedgerError("`until` must be in the future");
+        future("waiting needs `until`", a.until);
         if (!a.waiting_on) throw new LedgerError("waiting needs `waiting_on`: what the step waits for");
+        break;
+      }
+      case "parked": {
+        if (!a.reason) throw new LedgerError("parking needs a `reason`");
+        future("parking needs `review_at`", a.review_at);
         break;
       }
       case "needs_owner":
@@ -182,13 +369,52 @@ export class Ledger {
         break;
       }
     }
-    this.emit({ type: "state_changed", step: stepId, to, actor: a.actor, reason: a.reason, waiting_on: a.waiting_on, until: a.until, question: a.question, evidence: a.evidence });
+    this.emit({
+      type: "state_changed", step: stepId, to, actor: a.actor, reason: a.reason, evidence: a.evidence, question: a.question,
+      ...(to === "waiting" ? { waiting: { on: a.waiting_on!, until: a.until! } } : {}), ...(to === "parked" ? { review_at: a.review_at } : {}),
+    });
     if (to === "dropped") {
       const dependents = this.steps({ plan: s.plan }).filter((d) => d.after.includes(stepId) && d.state !== "done" && d.state !== "dropped");
       if (dependents.length) {
         this.emit({ type: "plan_flagged", plan: s.plan, actor: "program", reason: `${stepId} was dropped (${a.reason}) but ${dependents.map((d) => d.id).join(", ")} depend on it` });
       }
     }
+    return this.step(stepId)!;
+  }
+
+  /** Point a step at what carries its state. Checked against the step's kind; a PR number also fills a `pr_merged` that lacked one. */
+  setHandle(stepId: string, handle: Handle, actor: Actor): Step {
+    const s = this.step(stepId);
+    if (!s) throw new LedgerError(`no such step: ${stepId}`);
+    if (s.state === "done" || s.state === "dropped") throw new LedgerError(`${stepId} is ${s.state} and cannot change`);
+    if (!s.kind) throw new LedgerError(`${stepId} has no kind, so it has no handle to set`);
+    try {
+      this.kinds.checkHandle(this.kinds.get(s.kind), { ...s.handle, ...handle }, true);
+    } catch (e) {
+      if (e instanceof KindError) throw new LedgerError(`handle refused: ${e.message}`);
+      throw e;
+    }
+    this.emit({ type: "handle_set", step: stepId, handle, actor });
+    const d = s.done_when;
+    const now = this.step(stepId)!;
+    if ((d.type === "pr_merged" || d.type === "review_passed") && d.pr === undefined && typeof now.handle?.pr === "number") {
+      this.emit({ type: "condition_updated", step: stepId, done_when: { ...d, pr: now.handle.pr }, actor });
+    }
+    return this.step(stepId)!;
+  }
+
+  /** An intermediate PR or other output. It never completes a step. */
+  addArtifact(stepId: string, artifact: Artifact, actor: Actor): void {
+    if (!this.step(stepId)) throw new LedgerError(`no such step: ${stepId}`);
+    this.emit({ type: "artifact_added", step: stepId, artifact, actor });
+  }
+
+  /** The free fields: title, notes, owner, lane, parent, and any extra. Not the kind, the dependencies or the completion target. */
+  setFields(stepId: string, fields: Partial<Pick<Step, "title" | "notes" | "owner" | "lane" | "parent">> & { extra?: Record<string, unknown> }, actor: Actor): Step {
+    const s = this.step(stepId);
+    if (!s) throw new LedgerError(`no such step: ${stepId}`);
+    if (s.state === "done" || s.state === "dropped") throw new LedgerError(`${stepId} is ${s.state} and cannot change`);
+    this.emit({ type: "step_edited", step: stepId, fields, actor });
     return this.step(stepId)!;
   }
 
@@ -233,64 +459,10 @@ export class Ledger {
   }
 
   private validateCondition(d: DoneWhen): void {
-    const need: Record<string, string[]> = {
-      pr_merged: ["repo"], issue_closed: ["repo", "issue"], tag_exists: ["repo", "tag"], release_published: ["repo", "tag"],
-      package_published: ["registry", "name", "version"], ci_green: ["repo", "ref", "workflow"], review_passed: ["repo"],
-      gate: ["script"], owner_confirms: [],
-    };
-    const fields = need[d.type];
+    const fields = COND_FIELDS[d.type];
     if (!fields) throw new LedgerError(`unknown done_when type: ${(d as any).type}`);
     for (const f of fields) if ((d as any)[f] === undefined) throw new LedgerError(`done_when ${d.type} needs ${f}`);
   }
 
-  // ---- reducer ---------------------------------------------------------------
-
-  private apply(e: LedgerEvent): void {
-    this.seq = Math.max(this.seq, e.seq);
-    const putStep = (s: Step) => this.db.prepare("insert or replace into steps(id, plan, state, json) values (?,?,?,?)").run(s.id, s.plan, s.state, JSON.stringify(s));
-    const putPlan = (p: Plan) => this.db.prepare("insert or replace into plans(id, json) values (?,?)").run(p.id, JSON.stringify(p));
-    const touch = (id: string, f: (s: Step) => void) => {
-      const s = this.step(id);
-      if (!s) return;
-      f(s);
-      s.updated = e.time;
-      putStep(s);
-    };
-    switch (e.type) {
-      case "plan_created": putPlan(e.plan); break;
-      case "plan_approved": break; // legacy event of the phase-1 approval rule: kept so an old log replays, changes nothing
-      case "plan_flagged": { const p = this.plan(e.plan); if (p) putPlan({ ...p, needs_owner: e.reason }); break; }
-      case "plan_unflagged": { const p = this.plan(e.plan); if (p) { delete p.needs_owner; putPlan(p); } break; }
-      case "step_added": putStep({ state: "todo", links: [], ...e.step, updated: e.time } as Step); break;
-      case "state_changed":
-        touch(e.step, (s) => {
-          s.state = e.to;
-          s.waiting_on = e.to === "waiting" ? e.waiting_on : undefined;
-          s.until = e.to === "waiting" ? e.until : undefined;
-          s.question = e.to === "needs_owner" ? e.question : undefined;
-        });
-        break;
-      case "link_added": touch(e.step, (s) => { if (!s.links.includes(e.link)) s.links.push(e.link); }); break;
-      case "condition_updated": touch(e.step, (s) => { s.done_when = e.done_when; }); break;
-      case "step_ready": touch(e.step, (s) => { s.ready_notified = true; }); break;
-      case "review_verdict": this.db.prepare("insert into verdicts(seq, json) values (?,?)").run(e.seq, JSON.stringify(e.verdict)); break;
-      case "digest_posted": this.db.prepare("insert or replace into meta(k, v) values ('digest_seq', ?)").run(String(e.seq)); break;
-    }
-  }
-
-  lastDigestSeq(): number {
-    const r: any = this.db.prepare("select v from meta where k = 'digest_seq'").get();
-    return r ? Number(r.v) : 0;
-  }
-
-  close(): void {
-    this.db.close();
-  }
-}
-
-export function removeLedgerState(root: string): void {
-  for (const f of ["state.sqlite", "state.sqlite-wal", "state.sqlite-shm"]) {
-    const p = join(root, "tasks", f);
-    if (existsSync(p)) rmSync(p);
-  }
+  close(): void { /* nothing is open: the state is in memory */ }
 }

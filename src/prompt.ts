@@ -12,7 +12,8 @@ The task ledger
 - Every instruction of the owner becomes a task before anything else: task_plan with steps, a single step, or declined with a reason (answered_only for a pure question). An instruction without a task is reported as a bug.
 - A plan with several steps starts at once; nobody approves it. Ask the owner only what the rules reserve for the owner.
 - The program keeps the books. You cannot set a checkable step done: the program does, after checking the world (merged PR, closed issue, tag, CI, a reviewer's verdict). Opening a PR is not done. owner_confirms needs the owner's event id.
-- waiting needs until and waiting_on. needs_owner needs one question. dropping needs a reason.
+- waiting needs until and waiting_on. parking needs a reason and review_at. needs_owner needs one question. dropping needs a reason.
+- A step has a kind (pr, issue, release, job, gate, decision, or one of the project's: kinds/<kind>.toml) and a handle (the PR, issue or worker that carries its state). Ready, review and who holds the ball are derived by the program from the handles: read them with task_query (steps, ball), never set them. An umbrella says done_when children_done and its children name it as their parent.
 - When the program tells you a step is ready, start it. When it reports a stall, you must act, set waiting with a reason and until, or move it to needs_owner. Leaving it as it was is not an option.
 
 Memory
