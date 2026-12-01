@@ -45,6 +45,25 @@ function agents(f: ReturnType<typeof faux>, budget: string, clock?: () => Date) 
 
 const ask = (m: FakeMatrix, id: string) => m.incoming(id, "hello", { sender: "@owner:x", room: "!owner:x" });
 
+describe("a lead that reaches its own ceiling in the middle of a run", () => {
+  it("tells the owner once, and the next run is refused without a second notice", async () => {
+    const f = faux();
+    const { lead } = agents(f, "[budget]\ndaily_cost = 5\n");
+    const l = lead("demo");
+    // the model's answer arrives together with the cost that takes the day over the limit
+    router(f, { parent: [(ctx: any) => { l.d.spend.add(6); return f.call("matrix_send", { body: "Working on it.", mentions: [], needs: "none" }); }, f.say("done")] });
+    await l.d.handleMention(ask(l.matrix, "$l1"));
+    await l.d.lanes.idle();
+    const notices = l.matrix.sent.filter((s) => /I start no more model runs/.test(s.body) && s.mentions.includes("@owner:x"));
+    expect(notices).toHaveLength(1);
+    expect(notices[0].body).toContain("Lead-demo reached its daily cost limit (5)");
+    await l.d.handleMention(ask(l.matrix, "$l2"));
+    await l.d.lanes.idle();
+    expect(l.matrix.sent.filter((s) => /I start no more model runs/.test(s.body) && s.mentions.includes("@owner:x"))).toHaveLength(1);
+    f.reg.unregister();
+  });
+});
+
 describe("budgets are per agent", () => {
   it("one agent reaching its own daily_cost is refused while the other still runs, and the refusal names the budget", async () => {
     const f = faux();

@@ -70,12 +70,14 @@ else `tuwunel` on the PATH); without them it skips. It is not part of `npm test`
 also when it fails. The e2e's worker CLI is a fake Claude Code (`e2e/fake-claude.mjs`); `npm run real-run` (see below) drives the real `claude` and the real `pi`.
 `.github/workflows/e2e.yml` runs it on Linux.
 
-**The real run** (`npm run real-run [-- claude|pi|both] [--logs <dir>] [--minutes N]`, not part of `npm test` or `npm run e2e`) uses the
+**The real run** (`npm run real-run [-- claude|pi|both] [--scenario hello|dm|fail|cost|dual] [--logs <dir>] [--minutes N]`, not part of `npm test` or `npm run e2e`) uses the
 same harness with real models: the superagent and the lead on Ollama Cloud through `[models.custom]` (the key from `OLLAMA_API_KEY`
 in the environment: `set -a; . secrets.env; set +a`), the worker the real `claude` (logged in) or the real `pi`, a local bare
 repository as the scratch repository. The owner asks for a `HELLO.md` commit and its hash; the script prints a pass/fail per step
 of the chain, the ledgers, wall time and model calls, and writes the transcripts to `.real-run-logs/`. It spends money and depends
-on the models: see `docs/reports/` for what it found.
+on the models: see `docs/reports/` for what it found. Scenarios: `hello` (default); `dm` (the owner writes to the lead in a DM, no
+mention); `fail` (the worker's CLI is killed mid-turn: the failure is posted and the lead reacts); `cost` (a tiny `daily_cost`: the
+agent stops and tells the owner once); `dual` (two tasks to one lead, a claude and a pi worker on two slots).
 
 ### A model pi-ai does not know
 
@@ -352,7 +354,9 @@ headless and the runner reports for it:
   `prompt` command and ends at `agent_settled`; the answer is the text of the last assistant message, a provider error or an
   aborted run is a failed turn. The model comes from the kind (`--provider --model --base-url --api --api-key-env`): the runner
   writes a `models.json` for it in `.agent/pi` and runs pi with `PI_CODING_AGENT_DIR` there, so the user's own pi setup is not
-  used; the key is read by pi from the environment variable named, and is not written anywhere. pi has no permission prompts
+  used. pi never holds the key: the runner reads it from the environment variable named and starts a localhost proxy for the
+  worker (`src/runner/keyproxy.ts`) that adds the `Authorization` header and forwards to `--base-url` only; pi gets the proxy's URL, a
+  random placeholder key and an environment without the variable, and nothing of the key is written to the slot. pi has no permission prompts
   and, here, no MCP: it has no Matrix tools, only the runner posts. See `examples/agentd/workers.toml`.
 
 Its configuration is one JSON file in the slot, `.agent/runner.json` (the default for `--config`), with the slot's token: see

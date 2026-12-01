@@ -732,6 +732,13 @@ belong to a lead are delegated as steps owned by that lead; the lead plans
 them further in its own ledger and starts at once. An instruction that is in
 none of these states is reported by the stall check.
 
+A hand-off from the superagent to a lead is not an instruction of the owner and
+is not refused as one. The lead's program records the message as a
+**delegation** (`delegations.jsonl` of the lead's memory, apart from
+`instructions.jsonl`); `task_plan` accepts its event id as `instruction`, and the
+steps then carry `delegated_by: {from: "superagent", event}` and no owner
+`instruction`. Only the owner's own messages are instructions.
+
 Work also enters a lead's ledger from a lead's own initiative (every open
 issue of its repositories, red CI) and from another lead's
 `upstream_request`.
@@ -1293,6 +1300,17 @@ A daemon that keeps CLI agents running in pseudo-terminals, and nothing else.
   another, run headless by the worker runner. Its kind in `workers.toml`
   gives the CLI and its headless options; the runner is configured for it
   when its slot is prepared.
+- **A pi worker never holds the provider's key.** The runner of a `pi` worker
+  holds the key (the variable named by `--api-key-env`) and starts a localhost
+  proxy of its own for that worker: it listens on `127.0.0.1` on a free port,
+  forwards only to the one upstream (`--base-url`, same origin and path prefix)
+  with the `Authorization: Bearer` header added, and answers only a request that
+  carries a random per-start placeholder. pi is started with the proxy's URL, the
+  placeholder as its key (in `.agent/pi/models.json`) and an environment without
+  the variable: the key is in no file of the slot and not in pi's environment.
+  Limit: the runner's own process (the same user) has it, so this keeps the
+  key out of what pi's tools see and write, not from a hostile process of the
+  same user; separate users or a sandbox are the stronger step.
 - **Subscriptions.** A worker may run Claude Code on the owner's
   subscription, since that is Anthropic's own app. pi with Claude needs an API
   key (third-party harnesses may not use a Claude subscription). Unattended
@@ -1443,6 +1461,28 @@ Koushi. They talk to the server directly.
   superagent. A message may open with the mentioned ids (the appservice writes
   them into the body); the program reads its `dispatch-input:` and
   `lead-input:` header behind them.
+- **The superagent's work room.** `matrix_send` of the superagent has room
+  `work`: the project's `[matrix] work_room`, else the room of the lead named
+  (`lead`), else the work room of the only lead that has one. With several
+  leads and no project room, `lead` must be named. It posts into a job's thread
+  with `thread`, to instruct or ask the job's worker; the superagent also hears
+  mentions in the leads' work rooms.
+- **Less chatter, by program rules.** Models do not stay quiet when asked to;
+  these rules do not depend on them. (1) A message that mentions a colleague (the
+  superagent, a lead, a worker) states what the colleague must do, `needs`:
+  `action`, `answer` or `none`; `none` posts the message with the colleague's
+  mention taken off, so it wakes nobody, and a mention without `needs` is
+  refused. The owner's mention is always kept. (2) An acknowledgement, a thanks
+  or a "noted" (a short message with no question, number, link or request) is
+  not sent to a colleague, and one that arrives from a colleague makes no run.
+  (3) A message identical to one the agent sent into the same room and thread
+  in the last 30 minutes is not sent. (4) The superagent makes no run for a
+  lead's message that mentions the owner (it already reached them): no second
+  confirmation. (5) A lead makes no run for the superagent's answer "started" to
+  a worker request: the program records it in the ledger. (6) The program's own
+  sentence for an unanswered question (and the "I cannot answer today" one)
+  mentions the owner only, never a colleague. Messages that make no run are
+  kept in the thread's log and their events are marked handled.
 - **DMs** are found by membership, not by the `is_direct` flag: a room whose
   joined members are exactly the owner and this agent. The transport asks the
   server for the members (cached per room, forgotten at a member event of the

@@ -407,7 +407,7 @@ export class LeadDaemon {
       // What the owner says is an instruction, recorded verbatim like the superagent's; what others say is data.
       if (fromOwner && !this.ownerEventIds.has(m.eventId)) {
         this.ownerEventIds.add(m.eventId);
-        this.memory.appendJsonl("instructions.jsonl", { event_id: m.eventId, time: new Date(m.timestampMs).toISOString(), thread: root, body: msg.body, status: "open" });
+        this.memory.appendJsonl("instructions.jsonl", { event_id: m.eventId, time: new Date(m.timestampMs).toISOString(), thread: root, room: m.roomId, body: msg.body, status: "open" });
       }
       // The superagent's hand-off of work is not the owner's instruction and is not refused as one: the program records it as a
       // delegation, which task_plan accepts as `instruction` and the steps carry as `delegated_by` (the superagent).
@@ -554,6 +554,20 @@ export class LeadDaemon {
     }
   }
 
+  /** The owner hears once a day that this lead has reached its own ceiling (the superagent's notice is in session.ts). */
+  private async noticeAgentCeiling(message: string): Promise<void> {
+    let taken = false;
+    try {
+      if (!this.spend.firstNotice()) return;
+      taken = true;
+      const m = this.cfg.project.matrix;
+      await this.o.matrix.send({ roomId: m.ownerRoom, body: `${message[0].toUpperCase()}${message.slice(1)} (spent ${this.spend.cost.toFixed(2)}). I start no more model runs today; messages sent until tomorrow are not answered.`, mentions: [m.ownerId] });
+    } catch (e) {
+      this.log(`could not tell the owner about the cost ceiling: ${e}`);
+      if (taken) { try { this.spend.releaseNotice(); } catch (e2) { this.log(`could not release the notice: ${e2}`); } }
+    }
+  }
+
   private async run(lane: string, first: InboundItem[], inbox: Inbox<InboundItem>): Promise<void> {
     const cfg = this.cfg;
     const { dailyCost, projectDailyCost } = cfg.project.budget;
@@ -603,6 +617,8 @@ export class LeadDaemon {
       answers: { sends: () => replies, fallback: (item, text) => this.reply(item, text) },
       onHandled: (items) => this.markHandled(items), signal: this.abort.signal,
     });
+    const over = this.spend.refusal(dailyCost, projectDailyCost);
+    if (outcome.status === "limit" && outcome.limit && over) await (over.scope === "project" ? this.noticeProjectCeiling(over.message) : this.noticeAgentCeiling(over.message));
     if ((outcome.status === "error" || outcome.status === "limit") && outcome.unhandled.length) this.markFailed(outcome.unhandled, outcome.error ?? outcome.limit ?? "run failed");
     const counts = new Map<string, number>();
     for (const t of outcome.tools) counts.set(t.name, (counts.get(t.name) ?? 0) + 1);

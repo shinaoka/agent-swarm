@@ -23,8 +23,9 @@ cwd     = "~/work/koushi/{name}"
 
 # A pi worker (https://pi.dev) runs headless under the same runner: `pi --mode rpc`, one session across turns. The model comes
 # from the kind: the runner writes a models.json for this endpoint into <cwd>/.agent/pi and starts pi with PI_CODING_AGENT_DIR
-# there, so nothing of the user's own pi setup is used. The key is read by pi from the environment variable --api-key-env names
-# (here OLLAMA_API_KEY, which must be in the environment of the tmux server agentd starts); it is never written to a file.
+# there, so nothing of the user's own pi setup is used. The runner reads the key from the environment variable --api-key-env names
+# (here OLLAMA_API_KEY, which must be in the environment of the tmux server agentd starts) and gives pi a localhost proxy that adds
+# it to the requests: pi has a placeholder key and no such variable, and the key is never written to a file.
 # pi has no permission prompts: its tools (read, bash, edit, write) run in the slot's directory.
 [kind.pi]
 command = ["worker-runner", "--cli", "pi", "--command", "/PATH/TO/pi",

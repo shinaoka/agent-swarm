@@ -195,12 +195,14 @@ const cap = (s: string, n = 60_000) => (s.length > n ? s.slice(0, n) + "\n[trunc
  * repositories itself, not through the superagent.
  */
 const leadReply = (ctx: LeadContext) =>
-  mk("matrix_send", "Reply in the thread you were woken in, or with `report: true` post a new message in #sir (the shared room): results of your repositories, a worker request, a question to the owner. A run without a thread can only report. You cannot write anywhere else. `mentions` is required: the Matrix ids to wake (whoever must act on it), [] for nobody.",
-    Type.Object({ body: Type.String(), mentions: Type.Array(Type.String(), { description: "Matrix user ids this message wakes; [] for nobody" }), needs: NEEDS, report: opt(Type.Boolean({ description: "a new top-level message in #sir instead of a thread reply" })) }),
+  mk("matrix_send", "Reply in the thread you were woken in, or with `report: true` post a new message in #sir (the shared room): results of your repositories, a worker request, a question to the owner. With `instruction` (the event id of an owner message in your memory) answer the owner where they asked, in that message's own thread (their DM, or #sir), whatever woke you. A run without a thread can only report. You cannot write anywhere else. `mentions` is required: the Matrix ids to wake (whoever must act on it), [] for nobody.",
+    Type.Object({ body: Type.String(), mentions: Type.Array(Type.String(), { description: "Matrix user ids this message wakes; [] for nobody" }), needs: NEEDS, report: opt(Type.Boolean({ description: "a new top-level message in #sir instead of a thread reply" })), instruction: opt(Type.String({ description: "the owner's message (event id) this answers: the message goes into that message's own thread, in the room it was written in (their DM or #sir), whatever woke you" })) }),
     async (a) => {
-      const reply = !a.report && ctx.thread && ctx.replyRoom;
-      const roomId = reply ? ctx.replyRoom! : ctx.cfg.project.matrix.ownerRoom;
-      const threadRoot = reply ? ctx.thread : undefined;
+      const asked = a.instruction ? ctx.memory.instructions().find((i) => i.event_id === a.instruction) : undefined;
+      if (a.instruction && (!asked?.room || !asked.thread)) throw new Error(`no owner instruction ${a.instruction} with a known room and thread in your memory`);
+      const reply = asked ? true : !a.report && ctx.thread && ctx.replyRoom;
+      const roomId = asked ? asked.room! : reply ? ctx.replyRoom! : ctx.cfg.project.matrix.ownerRoom;
+      const threadRoot = asked ? asked.thread : reply ? ctx.thread : undefined;
       const text = await postChecked(ctx, { roomId, threadRoot, body: a.body, mentions: a.mentions, needs: a.needs }, true);
       if (text.startsWith("sent ")) ctx.onOwnerReply();
       return text;

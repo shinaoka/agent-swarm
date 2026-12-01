@@ -144,7 +144,7 @@ export class Memory {
     return [...latest.values()];
   }
 
-  instructions(): Array<{ event_id: string; time: string; thread?: string; body: string; status: string; note?: string }> {
+  instructions(): Array<{ event_id: string; time: string; thread?: string; room?: string; body: string; status: string; note?: string }> {
     const latest = new Map<string, any>();
     for (const r of readJsonl(this.path("instructions.jsonl"))) latest.set(r.event_id, { ...latest.get(r.event_id), ...r });
     return [...latest.values()];
