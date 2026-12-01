@@ -35,8 +35,6 @@ if (!HAS_TMUX) console.warn("[dispatcher-chain] tmux is not on PATH: the cases t
 const withTmux = it.skipIf(!HAS_TMUX);
 
 const DISPATCH = (home: string, ownerDir: string) => `
-[project]
-cwd_root = "${home}/work"
 [koushi]
 owner_dir = "${ownerDir}"
 [machine.here]
@@ -73,7 +71,6 @@ senders = ["@sa:x"]
 rooms = ["!r:x"]
 [caller.superagent]
 may_start = ["worker", "ghost", "rogue", "stray"]
-cwd_under = "${home}/work/"
 `;
 
 const WORKERS = `
@@ -106,7 +103,7 @@ beforeEach(async () => {
   declareProcess("dispatcher");
   root = mkdtempSync(join(tmpdir(), "chain-"));
   home = join(root, "h"); state = join(root, "s"); ownerDir = join(root, "o"); dispatchDir = join(root, "d"); tmuxTmp = join(root, "t");
-  for (const d of [join(home, "work"), tmuxTmp]) mkdirSync(d, { recursive: true });
+  for (const d of [join(home, "projects/workers/w1"), join(home, "projects/workers/g1"), tmuxTmp]) mkdirSync(d, { recursive: true });
   writeFileSync(join(home, "workers.toml"), WORKERS);
   agentdCalls = [];
 
@@ -149,8 +146,8 @@ const expectNoSecret = () => {
 
 describe("worker_spawn through the whole chain", () => {
   withTmux("1. granted: one profile/create, one agentd session, one clean audit line", async () => {
-    const out = await spawn(new DispatcherClient({ dir: dispatchDir }), { kind: "worker", name: "w1" });
-    expect((out.content[0] as any).text).toMatch(/started worker w1 .*slot @w1:x/);
+    const out = await spawn(new DispatcherClient({ dir: dispatchDir }), { kind: "worker", slot: "w1" });
+    expect((out.content[0] as any).text).toMatch(/started worker w1 .*account is @w1:x/);
 
     // the surface: exactly one profile/create, with what dispatch.toml says
     // (profile/list first: the dispatcher sweeps profiles no worker owns before it spawns)
@@ -160,7 +157,7 @@ describe("worker_spawn through the whole chain", () => {
     expect(surface.violations).toEqual([]);
 
     // agentd: one session, which its own `list --json` shows, running the command of workers.toml
-    expect(agentdCalls).toEqual([["spawn", "worker", "--name", "w1", "--cwd", join(home, "work")]]);
+    expect(agentdCalls).toEqual([["spawn", "worker", "--name", "w1", "--cwd", join(home, "projects/workers/w1")]]);
     expect(await agentdList()).toEqual([{ name: "w1", kind: "worker", state: "running" }]);
     let screen = "";
     for (let i = 0; i < 30 && !screen.includes("hi"); i++) {
@@ -170,12 +167,12 @@ describe("worker_spawn through the whole chain", () => {
     expect(screen).toContain("hi");
 
     // the audit: one granted line, no secret
-    expect(auditLines().map((l) => [l.caller, l.request, l.outcome, l.reason, l.args])).toEqual([["superagent", "worker_spawn", "granted", "ok", { kind: "worker", name: "w1" }]]);
+    expect(auditLines().map((l) => [l.caller, l.request, l.outcome, l.reason, l.args])).toEqual([["superagent", "worker_spawn", "granted", "ok", { kind: "worker", slot: "w1" }]]);
     expectNoSecret();
   });
 
   it("2. refused by rule: a kind the caller may not start never reaches Koushi or agentd", async () => {
-    const e = await spawn(new DispatcherClient({ dir: dispatchDir }), { kind: "advisor", name: "a1" }).catch((x) => x);
+    const e = await spawn(new DispatcherClient({ dir: dispatchDir }), { kind: "advisor", slot: "adv" }).catch((x) => x);
     expect(e).toBeInstanceOf(DispatcherRefused);
     expect(e.reason).toBe("kind_not_allowed");
     expect(surface.requests).toEqual([]);
@@ -186,13 +183,13 @@ describe("worker_spawn through the whole chain", () => {
   });
 
   describe("3. refused by Koushi: no session is started, the audit has the refusal", () => {
-    it("slot_held on every slot of the kind", async () => {
-      surface.held = new Set(["@w1:x", "@w2:x"]);
-      const e = await spawn(new DispatcherClient({ dir: dispatchDir }), { kind: "worker", name: "w1" }).catch((x) => x);
+    it("slot_held on the slot the superagent chose: refused, no other slot is tried", async () => {
+      surface.held = new Set(["@w1:x"]);
+      const e = await spawn(new DispatcherClient({ dir: dispatchDir }), { kind: "worker", slot: "w1" }).catch((x) => x);
       expect(e).toBeInstanceOf(DispatcherRefused);
       expect(e.reason).toBe("koushi_slot_held");
       expect(e.message).toMatch(/slot_held.*no agent was started/);
-      expect(surface.methods()).toEqual(["profile/list", "profile/create", "profile/create"]); // it tried the pool's next slot, as designed
+      expect(surface.methods()).toEqual(["profile/list", "profile/create"]); // w2 was free, and was not tried
       expect(surface.profiles.size).toBe(0);
       expect(surface.violations).toEqual([]);
       expect(agentdCalls).toEqual([]);
@@ -200,16 +197,8 @@ describe("worker_spawn through the whole chain", () => {
       expectNoSecret();
     });
 
-    withTmux("slot_held on the first slot only: the second is used", async () => {
-      surface.held = new Set(["@w1:x"]);
-      const out = await spawn(new DispatcherClient({ dir: dispatchDir }), { kind: "worker", name: "w1" });
-      expect((out.content[0] as any).text).toMatch(/slot @w2:x/);
-      expect(surface.requests.filter((r) => r.method === "profile/create").map((r) => r.params.slot_account)).toEqual(["@w1:x", "@w2:x"]);
-      expect((await agentdList()).map((x) => x.name)).toEqual(["w1"]);
-    });
-
     it("sender_outside_ceiling", async () => {
-      const e = await spawn(new DispatcherClient({ dir: dispatchDir }), { kind: "rogue", name: "r1" }).catch((x) => x);
+      const e = await spawn(new DispatcherClient({ dir: dispatchDir }), { kind: "rogue", slot: "r1" }).catch((x) => x);
       expect(e.reason).toBe("koushi_sender_outside_ceiling");
       expect(surface.profiles.size).toBe(0);
       expect(agentdCalls).toEqual([]);
@@ -217,7 +206,7 @@ describe("worker_spawn through the whole chain", () => {
     });
 
     it("joined_outside_scope", async () => {
-      const e = await spawn(new DispatcherClient({ dir: dispatchDir }), { kind: "stray", name: "s1" }).catch((x) => x);
+      const e = await spawn(new DispatcherClient({ dir: dispatchDir }), { kind: "stray", slot: "s1" }).catch((x) => x);
       expect(e.reason).toBe("koushi_joined_outside_scope");
       expect(e.message).toMatch(/must leave or add it/);
       expect(surface.profiles.size).toBe(0);
@@ -228,7 +217,7 @@ describe("worker_spawn through the whole chain", () => {
 
   it("4. rollback: agentd refuses after profile/create succeeded, so the profile is revoked and nothing runs", async () => {
     // kind "ghost" has no entry in workers.toml: agentd answers `unknown kind` (exit 2) after Koushi has made the profile.
-    const e = await spawn(new DispatcherClient({ dir: dispatchDir }), { kind: "ghost", name: "g1" }).catch((x) => x);
+    const e = await spawn(new DispatcherClient({ dir: dispatchDir }), { kind: "ghost", slot: "g1" }).catch((x) => x);
     expect(e).toBeInstanceOf(DispatcherRefused);
     expect(e.reason).toBe("agentd_failed");
     expect(e.message).toMatch(/unknown kind "ghost".*the profile was revoked, nothing is left running/);
@@ -246,7 +235,7 @@ describe("worker_spawn through the whole chain", () => {
   it("5. the superagent's process cannot be a caller whose secret it does not hold", async () => {
     const own = readFileSync(callerSecretPath(dispatchDir, "superagent"), "utf8").trim();
     for (const c of [new DispatcherClient({ dir: dispatchDir, secret: "wrong" }), new DispatcherClient({ dir: dispatchDir, caller: "root", secret: own })]) {
-      const e = await spawn(c, { kind: "worker", name: "w1" }).catch((x) => x);
+      const e = await spawn(c, { kind: "worker", slot: "w1" }).catch((x) => x);
       expect(e).toBeInstanceOf(DispatcherRefused);
       expect(e.reason).toBe("bad_credential");
     }

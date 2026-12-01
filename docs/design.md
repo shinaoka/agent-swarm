@@ -217,8 +217,9 @@ script, even a short one, is a worker's job.
   drafts are. A run writes only in its own directory. Scratch directories are
   deleted 30 days after their run ends; a run copies whatever must stay into
   the memory before it ends.
-- **A worker's working directory** comes from its kind in `workers.toml` (for
-  example `~/work/koushi/<job>/`), or from `--cwd` when it is started.
+- **A worker's working directory** is its slot's directory,
+  `~/projects/workers/<host>-wN/` (see [Workers](#workers)), emptied and
+  filled with fresh clones before each job.
 - **A useful script becomes a gate by proposal.** A worker that wrote a
   script worth repeating says so in its report. Its lead writes a
   proposal into `proposals/`, and the owner copies it into `gates/` and
@@ -263,9 +264,9 @@ sequenceDiagram
   S-->>O: "Received; lead-koushi has it"
   Ld->>Ld: read the CI logs; plan; ledger step pr_merged
   Ld->>S: "#sir: worker request" (claude, step ci-mac, priority, brief)
-  S->>S: dispatch lane: pick a free machine
+  S->>S: dispatch lane: pick machine and slot mac1-w1
   S->>D: spawn claude for lead-koushi
-  D->>D: check dispatch.toml; pick slot w1; invite to #sir-koushi
+  D->>D: check dispatch.toml; prepare mac1-w1's directory; invite to #sir-koushi
   D->>W: agentd spawn (over SSH)
   S-->>Ld: "job-17 started as w1"
   Ld->>W: brief in #sir-koushi, thread job-17
@@ -935,25 +936,23 @@ program's. Leads must not wait on it, so it is built to be quick.
 - **The dispatcher checks and carries it out.** A small separate process,
   the only holder of the SSH keys to `agentd`, called by the superagent over
   a local socket. It checks every request against `dispatch.toml` (kinds,
-  limits per kind and per machine, working directories under the lead's own
-  repositories), gives the worker a Koushi slot account, invites it to the
-  lead's work room, sets who may wake it (the lead and the superagent), and
-  appends every request, granted or refused, to `dispatch.jsonl`. It makes no
+  limits per kind and per machine, repositories that belong to the lead),
+  prepares the slot the superagent chose (below), invites the
+  slot's account to the lead's work room, sets who may wake it (the lead and
+  the superagent), and appends every request, granted or refused, to
+  `dispatch.jsonl`. It makes no
   judgment, and it is separate so that a misled superagent cannot change the
   rules it is checked against.
 
 ```toml
 # dispatch.toml
-[project]
-cwd_root       = "~/work/"             # nothing a worker runs may lie outside this
-
 [caller.superagent]
 may_start      = ["claude", "codex"]
-cwd_under      = "~/work/agent/"       # the superagent's own limit, independent of the leads
 max_concurrent = { claude = 2, codex = 1 }
 
 [lead.koushi]
-cwd_under      = "~/work/koushi/"      # workers for this lead work only here
+repos          = ["org/koushi"]        # the only repositories cloned for this lead's workers
+upstream       = ["org/koushi-core"]   # may be cloned too, for reading only
 ```
 
 There are no worker quotas per lead: with several machines, only the
@@ -961,26 +960,34 @@ superagent can see where capacity is, and it moves it to where the work is.
 
 **Implementation decisions** (what the first implementation had to choose).
 
-- `dispatch.toml` also holds `[koushi] owner_dir`, `[machine.*]` (local, or `ssh` and `key`), `[kind.*]` (machine,
-  Koushi template, slot accounts, senders, rooms) and `[project] cwd_root`, the project's root: the boundary no worker may
-  cross. Every `cwd_under` in the file, callers' and leads', must lie inside it, or the file is refused at load (a
-  configuration error, not a per-request refusal); a lead's root need not lie inside the superagent's, whose own limit
-  applies only to workers it starts without a lead. A kind is known only if a `[kind.*]`
-  defines it; `max_concurrent` may not exceed a kind's slots; `cwd_under` is required and absolute. A broken file
-  stops the dispatcher.
+- `dispatch.toml` also holds `[koushi] owner_dir`, `[machine.*]` (local, or `ssh` and `key`) and `[kind.*]` (machine,
+  Koushi template, slot accounts, senders, rooms). There is no working-directory rule and no `[project]`. A kind is known
+  only if a `[kind.*]` defines it; `max_concurrent` may not exceed a kind's slots. A broken file stops the dispatcher.
+- **Where the dispatcher learns which slots exist.** From the `slots` of each `[kind.*]`: the local part of the slot
+  account is the slot's name (`@mac1-w1:<server>` is `mac1-w1`), and the kind's `machine` is where it runs. The
+  superagent reads the same names in `machines.toml`, which lists each machine's kinds and slots; the two files are kept
+  in step by the owner (they are read by different processes on purpose).
 - A caller is identified by a per-caller secret file (`callers/<caller>.secret`).
 - `needs_owner` is an approval token the owner creates (`--dispatcher --approve kind:name`), for one kind and name, one
   use, 24 hours.
-- A worker's slot is chosen by the dispatcher from the kind's pool. The rooms are the kind's standing rooms: Koushi
+- A worker's slot is chosen by the superagent (the first implementation let the dispatcher pick from the kind's
+  pool; that moves to the superagent). The rooms are the kind's standing rooms: Koushi
   requires the owner to have joined the slot to them (owner-surface D15).
 - The agent is stopped before its profile is revoked, and its record is written before it is started, so a crash
   leaves a record the dispatcher can reconcile. It relies on `agentd list --json`.
-- `[lead.<name>]` is `cwd_under` (required, absolute, inside `[project] cwd_root`), and optionally `room` (the lead's work room,
-  `#sir-<lead>`) and `user` (the lead's Matrix account). A spawn that names a `lead` is checked against that lead's
-  `cwd_under` (not the caller's), defaults its working directory to it, and is refused with `cwd_outside` or
-  `unknown_lead`. The worker's profile gets the kind's rooms plus `room`, and the kind's senders
-  plus `user` (so the lead and the superagent can wake it). A key such as `max_concurrent` in `[lead.*]` stops the
-  dispatcher: there is no per-lead quota. A spawn without a `lead` is checked against the caller's rule alone.
+- `[lead.<name>]` is `repos` (required: the repositories that may be cloned for that lead's workers), optionally
+  `upstream` (cloned for reading only), `room` (the lead's work room, `#sir-<lead>`) and `user` (the lead's Matrix
+  account). A spawn that names a `lead` is checked against that lead's lists: any other repository is refused with
+  `repo_not_allowed`, an unknown lead with `unknown_lead`. The worker's profile gets the kind's rooms plus `room`, and the
+  kind's senders plus `user` (so the lead and the superagent can wake it). A key such as `max_concurrent` in `[lead.*]`
+  stops the dispatcher: there is no per-lead quota. Repositories are cloned only for a worker that has a lead.
+- **The dispatcher picks nothing.** `worker_spawn` takes `kind`, `slot`, `lead` and `repos`. The slot is the worker's
+  name, its Matrix account, its agentd session and its directory `~/projects/workers/<slot>/`. A slot that is not known
+  is refused with `unknown_slot`, one that belongs to another kind or machine with `slot_machine_mismatch`, one with a
+  worker running with `slot_busy`; no other slot is tried, and Koushi's refusal of the chosen slot (`koushi_slot_held`) is
+  passed on as it is. The slot's record of an ended worker is replaced by the next job's.
+- **Not yet implemented:** the slot directory's preparation (emptying, mirrors, clones, build cache). The dispatcher checks
+  the repositories and records them; it does not clone yet.
 - **The request, in `#sir`.** `worker_request` (kind, repo, step, `priority` 1 to 9 with 1 the most urgent and 5 the
   default, brief) posts a message that starts with the line `dispatch-input: worker-request`, then `lead:`, `kind:`,
   `repo:`, `step:` and `priority:` lines, a blank line and the brief, mentioning the superagent. Its Matrix event id is
@@ -1000,15 +1007,16 @@ superagent can see where capacity is, and it moves it to where the work is.
 - **Waking on a worker end.** `Daemon.workerEnded(worker, finished|died)` is the entry point (the superagent's side of the
   `wakeForWorker` the leads have); nothing yet calls it from a watcher of `agentd`. It wakes the lane only when a request is
   open, and only once while the lane's wake is unanswered.
-- **`machines.toml`** (project configuration, read by the superagent, no secrets: the dispatcher alone has keys) is free
-  TOML the dispatch run reads to choose a machine: a note and the kinds each machine suits. It is optional.
+- **`machines.toml`** (project configuration, read by the superagent, no secrets: the dispatcher alone has keys) is the
+  machine and slot inventory the dispatch run chooses from: per machine a note, the kinds it suits and its `slots`. It is
+  optional.
 
 ### Where permissions are enforced
 
 | What | Where | Strength |
 | --- | --- | --- |
 | who can start workers | the dispatcher (only it holds `agentd` keys; only the superagent may call it) | hard |
-| where a lead's workers may work | the dispatcher (`cwd_under` per lead) | hard |
+| which repositories a lead's workers get | the dispatcher clones only the lead's repositories into the slot | hard for what is cloned; a worker has a shell, so "push only there" is its brief's rule |
 | who can wake an agent | Koushi's wake filter, per profile: senders not on the list never reach the model | hard |
 | who is in which room | room invitations and power levels, set by the dispatcher | hard (Matrix itself) |
 | whom an agent should talk to | its instructions | soft; etiquette only |
@@ -1053,13 +1061,88 @@ A daemon that keeps CLI agents running in pseudo-terminals, and nothing else.
   key (third-party harnesses may not use a Claude subscription). Unattended
   parallel use may go beyond ordinary individual use, so keep the number of
   concurrent Claude Code workers small.
-- **Matrix.** Each machine has a few worker slot accounts (for example
-  `<host>-w1`, `<host>-w2`); a worker uses one slot for its life. The lead
-  opens a thread per job in its work room, mentions the slot, and the worker
-  answers there through Koushi's plugin for its harness.
+- **One name for everything.** Each machine has a few **slots**, named
+  `<host>-wN` (`mac1-w1`, `mac1-w2`, `ws2-w1`). The name is at once the
+  Matrix account (`@mac1-w1:<server>`), the `agentd` session, and the
+  directory `~/projects/workers/mac1-w1/`. Slots are reused: a worker holds
+  one slot for one job, and the next job on that slot starts clean. The
+  host is in the name because Matrix names are unique on the server.
+- **The lead talks to the slot.** The lead opens a thread per job in its
+  work room, mentions the slot, and the worker answers there through
+  Koushi's plugin for its harness. The job id is in the thread, so a reused
+  account's history stays readable.
+
+#### The slot's directory
+
+```text
+~/projects/workers/                  the only tree the dispatcher may empty
+  mac1-w1/                           the slot: emptied, then fresh clones per job
+    koushi/
+  .mirrors/<owner>/<repo>.git        one bare mirror per repository per machine
+  .cache/mac1-w1/target/             build cache per slot, kept across jobs
+  .archive/<slot>-<job>-<date>/      what a slot held when it could not be emptied
+```
+
+- **A tree of its own.** `~/projects/workers/` is separate from the owner's
+  own checkouts in `~/projects/`. The dispatcher deletes nothing outside it.
+- **Who does what.** Which machine and which slot a job gets is the
+  superagent's decision, like every other part of dispatching. Preparing the
+  slot is mechanical, so the dispatcher program does it on the superagent's
+  order, never the worker.
+- **Before a job, the dispatcher prepares the slot the superagent chose:**
+  1. checks that the previous job left nothing: no uncommitted change, no
+     stash, no commit that is not pushed. If something is left, it moves the
+     directory to `.archive/` and reports it to the superagent and the
+     previous job's lead (the ball goes back to that lead); it never
+     deletes unpushed work;
+  2. empties the slot;
+  3. fetches the mirror of each repository the job needs, and clones from it
+     (`git clone --reference`), so a clone takes seconds;
+  4. points the build cache at `.cache/<slot>/` (for Rust, `CARGO_TARGET_DIR`,
+     or a shared compiler cache), so emptying the slot does not cost a full
+     build.
+- **Only the lead's repositories are cloned.** A request names repositories;
+  the dispatcher refuses one that is not the lead's, except the lead's
+  upstream, which may be cloned to read.
 - **Loop guard.** Leads and workers allow each other to wake them, so
   replies must state mentions explicitly (koushi-matrix#2154), and Koushi
   needs a wake budget (koushi-matrix#2155).
+
+### The Matrix server
+
+The project runs its own homeserver, **on the superagent's machine**.
+
+- **Why its own.** The dispatcher creates, reuses and disables slot accounts
+  through the server's admin API, with no sign-up flow and no rate limits
+  meant for people. Rooms, members, retention and backup are the owner's.
+  The agents' conversations stay on the owner's disk.
+- **Why on the superagent's machine.** If that machine is down, nothing
+  works anyway; a server elsewhere adds no availability, only a second
+  thing to watch. On the same machine the superagent, the leads and the
+  dispatcher reach it without the network, and the admin API is reachable
+  from that machine only.
+- **Closed.** Federation is off. It listens only inside the Tailscale
+  network (`tailscale serve` gives it an HTTPS name); the owner's phone and
+  the workers on other machines reach it through Tailscale.
+- **No end-to-end encryption.** The path is encrypted by Tailscale, the disk
+  by the operating system, and the server is the owner's, so there is no
+  one to encrypt against. Without E2EE there are no devices to verify and
+  no keys to back up; who may wake an agent is checked by Matrix user id.
+- **Backed up** with the memories: the server's database is the full record
+  of every conversation.
+- **The machine must stay up**: no sleep, automatic restart after power or
+  network loss. A desk workstation is better than a laptop for this.
+- **Server software.** It must serve **simplified sliding sync
+  (MSC4186)**: Koushi, the owner's client, syncs only that way. First
+  choice: **Tuwunel**, a light Rust homeserver of the conduwuit line, one
+  binary with an embedded database, no Docker, no database server. It
+  serves MSC4186 (sync v5; its compliance table, checked 2026-12-01,
+  scores it 85/88, without `expanded_timeline`), and its sliding-sync bugs
+  are being fixed actively. It publishes no macOS binaries yet (its issue
+  #622), so on a Mac it is built from source. Setting it up starts with that
+  build and a day of Koushi against it: the room list, threads, mentions,
+  the agent IPC wakes. Synapse, which serves MSC4186 natively, is the
+  fallback.
 
 ### Rooms
 
@@ -1076,6 +1159,9 @@ The trust model is the current one, on purpose.
 
 - **One person.** Koushi's allow-list holds only the owner. Nobody else can
   wake the superagent or a worker.
+- **A closed Matrix server.** The project's own homeserver, on the
+  superagent's machine, reachable only through Tailscale, without
+  federation; no E2EE (see [The Matrix server](#the-matrix-server)).
 - **Agents act with the owner's rights** on the owner's machines, as today.
   There are no containers. The remaining risk is unchanged: text from GitHub
   (issues, PRs) can try to steer an agent.
@@ -1132,7 +1218,10 @@ Koushi needs, by phase:
   the wake budget (#2155), allowed rooms per profile (#2157), and a wake
   filter by sender per profile (not filed yet).
 - Later: Codex and pi adapters (#2128, #2127); the Linux headless daemon
-  (#2109) for workers on Linux.
+  for workers on Linux.
+- To check: Koushi in rooms without E2EE on the project's own server. Its
+  E2EE work for agents (headless devices in #2109, sender device trust in
+  #2159) is not needed by v2.
 
 The v1 requests #2156 (socket in a container) and #2160 (room state over IPC)
 are not needed by v2. #2157 (allowed rooms per profile) is needed again for

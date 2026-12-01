@@ -11,7 +11,7 @@ import { DISPATCH_BASE as BASE, tmp } from "./helpers.js";
 const HOME = "/home/o";
 let owner: FakeOwner, agentd: FakeAgentd, d: Dispatcher, stateDir: string, approvals: Approvals;
 const cfg = () => parseDispatch(BASE, { home: HOME });
-const spawn = (a: object) => d.handle("superagent", "worker_spawn", { kind: "claude", name: "w1", ...a });
+const spawn = (a: object) => d.handle("superagent", "worker_spawn", { kind: "claude", slot: "w1", ...a });
 
 beforeEach(() => {
   resetProcessRole();
@@ -26,51 +26,51 @@ beforeEach(() => {
 describe("worker_spawn: the rules", () => {
   it("starts a worker: a profile first, then the agent, with the kind's senders and rooms", async () => {
     const v = await spawn({});
-    expect(v).toMatchObject({ outcome: "granted", result: { name: "w1", machine: "evo", slot: "@w1:x", cwd: "/home/o/work/koushi" } });
+    expect(v).toMatchObject({ outcome: "granted", result: { name: "w1", machine: "evo", slot: "w1", account: "@w1:x", cwd: "/home/o/projects/workers/w1" } });
     expect(owner.creates).toEqual([{ slotAccount: "@w1:x", template: "worker", label: "w1", senders: ["@sa:x"], rooms: ["!r:x"], spaces: [] }]);
-    expect(agentd.starts).toEqual([{ machine: "evo", kind: "claude", name: "w1", cwd: "/home/o/work/koushi" }]);
+    expect(agentd.starts).toEqual([{ machine: "evo", kind: "claude", name: "w1", cwd: "/home/o/projects/workers/w1" }]);
   });
 
   it("a caller that may not start that kind is refused, and nothing is started or provisioned", async () => {
-    const v = await d.handle("superagent", "worker_spawn", { kind: "codex", name: "x" });
+    const v = await d.handle("superagent", "worker_spawn", { kind: "codex", slot: "w1" });
     expect(v).toMatchObject({ outcome: "refused", reason: "unknown_kind" });
     const cfg2 = parseDispatch(BASE.replace('may_start = ["claude", "advisor"]', 'may_start = ["advisor"]').replace("{ claude = 2 }", "{}"), { home: HOME });
     d = new Dispatcher({ cfg: cfg2, owner, agentd, book: new WorkerBook(stateDir), approvals, home: HOME });
     expect(await spawn({})).toMatchObject({ outcome: "refused", reason: "kind_not_allowed" });
-    expect(await d.handle("stranger", "worker_spawn", { kind: "claude", name: "x" })).toMatchObject({ outcome: "refused", reason: "unknown_caller" });
+    expect(await d.handle("stranger", "worker_spawn", { kind: "claude", slot: "w1" })).toMatchObject({ outcome: "refused", reason: "unknown_caller" });
     expect(owner.creates).toEqual([]);
     expect(agentd.starts).toEqual([]);
   });
 
   it("the third claude when max_concurrent.claude = 2 is refused with the reason", async () => {
-    expect(await spawn({ name: "a" })).toMatchObject({ outcome: "granted" });
-    expect(await spawn({ name: "b" })).toMatchObject({ outcome: "granted" });
-    const v = await spawn({ name: "c" });
+    expect(await spawn({ slot: "w1" })).toMatchObject({ outcome: "granted" });
+    expect(await spawn({ slot: "w2" })).toMatchObject({ outcome: "granted" });
+    const v = await spawn({ slot: "w3" });
     expect(v).toMatchObject({ outcome: "refused", reason: "concurrency_limit" });
     expect((v as any).message).toMatch(/already runs 2 of kind claude; the limit is 2/);
-    expect(agentd.starts.map((s) => s.name)).toEqual(["a", "b"]);
+    expect(agentd.starts.map((s) => s.name)).toEqual(["w1", "w2"]);
     expect(owner.profiles.size).toBe(2);
   });
 
   it("a freed slot counts again: killing one worker lets the next start", async () => {
-    await spawn({ name: "a" });
-    await spawn({ name: "b" });
-    expect(await d.handle("superagent", "worker_kill", { name: "a" })).toMatchObject({ outcome: "granted" });
+    await spawn({ slot: "w1" });
+    await spawn({ slot: "w2" });
+    expect(await d.handle("superagent", "worker_kill", { name: "w1" })).toMatchObject({ outcome: "granted" });
     expect(owner.revokes).toEqual(["prof_1"]);
-    expect(await spawn({ name: "c" })).toMatchObject({ outcome: "granted", result: { slot: "@w1:x" } });
+    expect(await spawn({ slot: "w1" })).toMatchObject({ outcome: "granted", result: { account: "@w1:x" } });
   });
 
   it("needs_owner: an advisor without the owner's token is refused; with a token for it, started once", async () => {
-    const adv = (a: object = {}) => d.handle("superagent", "worker_spawn", { kind: "advisor", name: "koushi", ...a });
+    const adv = (a: object = {}) => d.handle("superagent", "worker_spawn", { kind: "advisor", slot: "adv", ...a });
     expect(await adv()).toMatchObject({ outcome: "refused", reason: "needs_owner" });
     expect(await adv({ approval: "made-up" })).toMatchObject({ outcome: "refused", reason: "needs_owner" });
     expect(await adv({ approval: approvals.issue("advisor", "other") })).toMatchObject({ outcome: "refused", reason: "needs_owner" });
-    expect(await adv({ approval: approvals.issue("claude", "koushi") })).toMatchObject({ outcome: "refused", reason: "needs_owner" });
+    expect(await adv({ approval: approvals.issue("claude", "adv") })).toMatchObject({ outcome: "refused", reason: "needs_owner" });
     expect(agentd.starts).toEqual([]);
     expect(owner.creates).toEqual([]);
-    const t = approvals.issue("advisor", "koushi");
+    const t = approvals.issue("advisor", "adv");
     expect(await adv({ approval: t })).toMatchObject({ outcome: "granted", result: { machine: "here" } });
-    await d.handle("superagent", "worker_kill", { name: "koushi" });
+    await d.handle("superagent", "worker_kill", { name: "adv" });
     expect(await adv({ approval: t })).toMatchObject({ outcome: "refused", reason: "needs_owner" });   // used up
   });
 
@@ -84,11 +84,11 @@ describe("worker_spawn: the rules", () => {
   });
 
   it("an approval that was not used because the spawn failed is still there", async () => {
-    const t = approvals.issue("advisor", "koushi");
+    const t = approvals.issue("advisor", "adv");
     agentd.fail = new Error("down");
-    expect(await d.handle("superagent", "worker_spawn", { kind: "advisor", name: "koushi", approval: t })).toMatchObject({ outcome: "failed" });
+    expect(await d.handle("superagent", "worker_spawn", { kind: "advisor", slot: "adv", approval: t })).toMatchObject({ outcome: "failed" });
     agentd.fail = undefined;
-    expect(await d.handle("superagent", "worker_spawn", { kind: "advisor", name: "koushi", approval: t })).toMatchObject({ outcome: "granted" });
+    expect(await d.handle("superagent", "worker_spawn", { kind: "advisor", slot: "adv", approval: t })).toMatchObject({ outcome: "granted" });
   });
 });
 
@@ -102,9 +102,11 @@ describe("worker_spawn: provisioning rolls back", () => {
     expect(new WorkerBook(stateDir).list()).toEqual([]);
   });
 
-  it("a held slot is skipped for the next slot of the pool", async () => {
+  it("a slot Koushi holds is refused, and no other slot is tried in its place", async () => {
     owner.held = new Set(["@w1:x"]);
-    expect(await spawn({})).toMatchObject({ outcome: "granted", result: { slot: "@w2:x" } });
+    expect(await spawn({})).toMatchObject({ outcome: "refused", reason: "koushi_slot_held" });
+    expect(owner.creates.map((c) => c.slotAccount)).toEqual(["@w1:x"]); // w2 and w3 were free, and not tried
+    expect(agentd.starts).toEqual([]);
   });
 
   it("other Koushi refusals stop the spawn with their own reason, typed", async () => {
@@ -136,24 +138,28 @@ describe("worker_spawn: provisioning rolls back", () => {
     expect(owner.profiles.size).toBe(1);
     agentd.fail = undefined;
     owner.failRevoke = undefined;
-    expect(await spawn({ name: "w2" })).toMatchObject({ outcome: "granted" });
+    expect(await spawn({ slot: "w2" })).toMatchObject({ outcome: "granted" });
     expect(owner.revokes).toContain("prof_1");
     expect([...owner.profiles.keys()]).toEqual(["prof_2"]);
   });
 
   it("a worker that agentd no longer runs frees its slot and its profile", async () => {
-    await spawn({ name: "a" });
-    await spawn({ name: "b" });
-    agentd.running.delete("a");
+    await spawn({ slot: "w1" });
+    await spawn({ slot: "w2" });
+    agentd.running.delete("w1");
     const l = await d.handle("superagent", "worker_list", {});
-    expect((l as any).result.map((w: any) => [w.name, w.state])).toEqual([["a", "ended"], ["b", "running"]]);
+    expect((l as any).result.map((w: any) => [w.name, w.state])).toEqual([["w1", "ended"], ["w2", "running"]]);
     expect(owner.profiles.size).toBe(1);
-    expect(await spawn({ name: "c" })).toMatchObject({ outcome: "granted" });   // a's place is free
-    expect(await spawn({ name: "a" })).toMatchObject({ outcome: "refused", reason: "name_in_use" });
+    expect(await spawn({ slot: "w3" })).toMatchObject({ outcome: "granted" });   // w1's place is free
+    expect(await spawn({ slot: "w2" })).toMatchObject({ outcome: "refused", reason: "slot_busy" });
+    agentd.running.delete("w3");
+    await d.handle("superagent", "worker_list", {});
+    expect(await spawn({ slot: "w1" })).toMatchObject({ outcome: "granted" });   // and the slot itself serves its next job
+    expect(new WorkerBook(stateDir).list().filter((w) => w.name === "w1")).toHaveLength(1);
   });
 
   it("when agentd cannot be asked, what is known is kept", async () => {
-    await spawn({ name: "a" });
+    await spawn({ slot: "w1" });
     agentd.listFails = true;
     expect((await d.handle("superagent", "worker_list", {}) as any).result).toHaveLength(1);
     expect(owner.profiles.size).toBe(1);

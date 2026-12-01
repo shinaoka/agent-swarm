@@ -125,17 +125,22 @@ question or report and is answered in its thread.
 
 The superagent answers leads' worker requests in a lane of its own (`job:dispatch`), apart from the owner's threads. One run takes
 every pending request, orders them by priority then age, reads `machines.toml` (optional, in the configuration directory; see
-`examples/config/machines.toml`) and the workers running, calls the dispatcher with `worker_spawn` (naming the `lead`), and answers each
-lead in `#sir` with the worker's name, or a reason and when it will look again. The stall check reports a request unanswered for ten
+`examples/config/machines.toml`: each machine's kinds and its slots, `<host>-wN`) and the workers running (`worker_list` shows the busy slots),
+**chooses the machine and the slot itself**, calls the dispatcher with `worker_spawn` (kind, slot, `lead`, `repos`), and answers each
+lead in `#sir` with the worker's name, or a reason and when it will look again. The dispatcher makes no choice: it refuses a slot that is
+busy, unknown, or on a machine that does not match the kind (each with its own reason), never falls back to another slot, and
+refuses any repository that is not the lead's. The stall check reports a request unanswered for ten
 minutes or past its stated wait. `Daemon.workerEnded()` wakes the lane when a worker ends. In `dispatch.toml`, `[lead.<name>]` gives
-`cwd_under` (a lead's workers work only there; the dispatcher refuses otherwise), inside `[project] cwd_root` (the one line no worker crosses; the file is refused otherwise), and optionally `room` and `user` (the worker is invited to
-the lead's room and the lead may wake it). There are no per-lead quotas.
+`repos` (the repositories that may be cloned for the lead's workers) and optionally `upstream` (cloned for reading only), `room` and `user` (the worker is invited to
+the lead's room and the lead may wake it). There is no working-directory rule: a worker's directory is its slot's,
+`~/projects/workers/<slot>/`. The dispatcher learns which slots exist from the `slots` of the `[kind.*]` blocks (the account's local part
+is the slot's name). There are no per-lead quotas.
 
 ### Running the dispatcher
 
 The dispatcher is a separate process: the only one that holds the SSH keys to `agentd` and the credential for Koushi's
 owner surface. The superagent calls it over a local socket; it checks every request against `dispatch.toml` (see
-`examples/config/dispatch.toml`: `[caller.<name>]` with `may_start`, `max_concurrent`, `cwd_under`, `needs_owner`, plus the
+`examples/config/dispatch.toml`: `[caller.<name>]` with `may_start`, `max_concurrent`, `needs_owner`, plus the
 `[kind.*]` and `[machine.*]` it refers to) and refuses to start on a file that is wrong.
 
 ```bash

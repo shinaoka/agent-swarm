@@ -264,17 +264,18 @@ describe("a worker ends", () => {
 const HOME = "/home/o";
 const WITH_LEADS = `${DISPATCH_BASE}
 [lead.lead-a]
-cwd_under = "~/work/koushi/a/"
+repos = ["org/a"]
+upstream = ["org/up"]
 room = "!sir-lead-a:x"
 user = "@lead-a:x"
 
 [lead.lead-b]
-cwd_under = "~/work/koushi/b/"
+repos = ["org/b"]
 `;
 
-describe("[lead.<name>] cwd_under", () => {
+describe("[lead.<name>] repos", () => {
   let owner: FakeOwner, agentd: FakeAgentd, d: Dispatcher;
-  const spawn = (a: object) => d.handle("superagent", "worker_spawn", { kind: "claude", name: "w1", lead: "lead-a", ...a });
+  const spawn = (a: object) => d.handle("superagent", "worker_spawn", { kind: "claude", slot: "w1", lead: "lead-a", repos: ["org/a"], ...a });
   beforeEach(() => {
     resetProcessRole();
     declareProcess("dispatcher");
@@ -283,57 +284,49 @@ describe("[lead.<name>] cwd_under", () => {
     d = new Dispatcher({ cfg: parseDispatch(WITH_LEADS, { home: HOME }), owner, agentd, book: new WorkerBook(tmp()), approvals: new Approvals(tmp()), home: HOME });
   });
 
-  it("refuses a working directory outside the lead's root, and nothing is provisioned or started", async () => {
-    for (const cwd of ["/home/o/work/koushi/b/repo", "/home/o/work/koushi/a/../b", "/home/o/work/koushi/ab", "/home/o/work/koushi/", "/tmp/x"]) {
-      const v: any = await spawn({ cwd });
-      expect(v, cwd).toMatchObject({ outcome: "refused", reason: "cwd_outside" });
-      expect(v.message).toContain("/home/o/work/koushi/a");
+  it("clones the lead's own repositories and its upstream (for reading); the answer says which is read only", async () => {
+    expect(await spawn({ repos: ["org/a", "org/up"] })).toMatchObject({ outcome: "granted", result: { slot: "w1", repos: ["org/a", "org/up"], read_only: ["org/up"] } });
+  });
+
+  it("refuses any other repository with a reason (another lead's included), and nothing is provisioned or started", async () => {
+    for (const repos of [["org/b"], ["org/a", "org/b"], ["org/secret"], ["a/org/a"]]) {
+      const v: any = await spawn({ repos });
+      expect(v, repos.join()).toMatchObject({ outcome: "refused", reason: "repo_not_allowed" });
+      expect(v.message).toContain("org/a");
     }
     expect(owner.creates).toEqual([]);
     expect(agentd.starts).toEqual([]);
   });
 
-  it("allows a directory inside it, and defaults to the root itself", async () => {
-    expect(await spawn({ cwd: "/home/o/work/koushi/a/repo" })).toMatchObject({ outcome: "granted", result: { cwd: "/home/o/work/koushi/a/repo" } });
-    expect(await spawn({ name: "w2" })).toMatchObject({ outcome: "granted", result: { cwd: "/home/o/work/koushi/a" } });
-    expect(agentd.starts.map((s) => s.cwd)).toEqual(["/home/o/work/koushi/a/repo", "/home/o/work/koushi/a"]);
+  it("refuses a lead the rules do not know", async () => {
+    expect(await spawn({ lead: "lead-z", repos: [] })).toMatchObject({ outcome: "refused", reason: "unknown_lead" });
+    expect(await spawn({ lead: "lead-z" })).toMatchObject({ outcome: "refused", reason: "repo_not_allowed" });
   });
 
-  it("refuses a lead the rules do not know; a worker without a lead keeps the caller's rule", async () => {
-    expect(await spawn({ lead: "lead-z" })).toMatchObject({ outcome: "refused", reason: "unknown_lead" });
-    expect(await d.handle("superagent", "worker_spawn", { kind: "claude", name: "w9", cwd: "/home/o/work/koushi/b/anything" })).toMatchObject({ outcome: "granted" });
+  it("the worker's directory is its slot's, whatever it asks: there is no path rule to cross", async () => {
+    expect(await spawn({ cwd: "/etc" })).toMatchObject({ outcome: "granted", result: { cwd: "/home/o/projects/workers/w1" } });
+    expect(agentd.starts.map((s) => s.cwd)).toEqual(["/home/o/projects/workers/w1"]);
   });
 
   it("invites the worker to the lead's room and lets the lead wake it, besides the kind's senders", async () => {
     await spawn({});
     expect(owner.creates[0]).toMatchObject({ rooms: ["!r:x", "!sir-lead-a:x"], senders: ["@sa:x", "@lead-a:x"] });
     // a lead with no room or user of its own changes neither
-    await d.handle("superagent", "worker_spawn", { kind: "claude", name: "w2", lead: "lead-b" });
+    await d.handle("superagent", "worker_spawn", { kind: "claude", slot: "w2", lead: "lead-b", repos: ["org/b"] });
     expect(owner.creates[1]).toMatchObject({ rooms: ["!r:x"], senders: ["@sa:x"] });
   });
 
   it("has no per-lead quota: the per-kind limit alone applies, whoever the lead is", async () => {
-    expect(() => parseDispatch(`${WITH_LEADS}\n[lead.lead-c]\ncwd_under = "~/work/koushi/c/"\nmax_concurrent = { claude = 1 }\n`, { home: HOME })).toThrow(/unknown key "max_concurrent"/);
-    expect(await spawn({ name: "a1" })).toMatchObject({ outcome: "granted" });
-    expect(await d.handle("superagent", "worker_spawn", { kind: "claude", name: "b1", lead: "lead-b" })).toMatchObject({ outcome: "granted" });
-    expect(await spawn({ name: "a2" })).toMatchObject({ outcome: "refused", reason: "concurrency_limit" }); // the kind's own limit (2)
+    expect(() => parseDispatch(`${WITH_LEADS}\n[lead.lead-c]\nrepos = ["org/c"]\nmax_concurrent = { claude = 1 }\n`, { home: HOME })).toThrow(/unknown key "max_concurrent"/);
+    expect(await spawn({ slot: "w1" })).toMatchObject({ outcome: "granted" });
+    expect(await d.handle("superagent", "worker_spawn", { kind: "claude", slot: "w2", lead: "lead-b", repos: ["org/b"] })).toMatchObject({ outcome: "granted" });
+    expect(await spawn({ slot: "w3" })).toMatchObject({ outcome: "refused", reason: "concurrency_limit" }); // the kind's own limit (2)
   });
 
-  it("is checked when the file is read: a lead outside project.cwd_root stops the dispatcher", () => {
-    expect(() => parseDispatch(`${DISPATCH_BASE}\n[lead.x]\ncwd_under = "/elsewhere/"\n`, { home: HOME })).toThrow(/lead\.x\.cwd_under \/elsewhere is outside project\.cwd_root \/home\/o\/work/);
-    expect(() => parseDispatch(`${DISPATCH_BASE}\n[lead.x]\n`, { home: HOME })).toThrow(/cwd_under is required/);
-  });
-
-  it("refuses a caller outside project.cwd_root the same way", () => {
-    expect(() => parseDispatch(DISPATCH_BASE.replace('cwd_under = "~/work/koushi/"', 'cwd_under = "/elsewhere/"'), { home: HOME })).toThrow(/caller\.superagent\.cwd_under \/elsewhere is outside project\.cwd_root/);
-  });
-
-  it("accepts a lead inside the project but outside the superagent's root, and allows a spawn inside it", async () => {
-    const cfg = parseDispatch(`${DISPATCH_BASE}\n[lead.far]\ncwd_under = "~/work/other-area/"\n`, { home: HOME });
-    expect(cfg.callers.superagent.cwdUnder).toBe("/home/o/work/koushi"); // the lead is not inside it
-    const dd = new Dispatcher({ cfg, owner, agentd, book: new WorkerBook(tmp()), approvals: new Approvals(tmp()), home: HOME });
-    expect(await dd.handle("superagent", "worker_spawn", { kind: "claude", name: "f1", lead: "far", cwd: "/home/o/work/other-area/repo" })).toMatchObject({ outcome: "granted" });
-    // outside the lead's own root: refused at request time, with its own reason (not a load-time error)
-    expect(await dd.handle("superagent", "worker_spawn", { kind: "claude", name: "f2", lead: "far", cwd: "/home/o/work/koushi/x" })).toMatchObject({ outcome: "refused", reason: "cwd_outside" });
+  it("is checked when the file is read: repos is required, well formed, and not also upstream", () => {
+    expect(() => parseDispatch(`${DISPATCH_BASE}\n[lead.x]\n`, { home: HOME })).toThrow(/lead\.x\.repos must not be empty/);
+    expect(() => parseDispatch(`${DISPATCH_BASE}\n[lead.x]\nrepos = ["not a repo"]\n`, { home: HOME })).toThrow(/lead\.x\.repos: "not a repo" is not a repository/);
+    expect(() => parseDispatch(`${DISPATCH_BASE}\n[lead.x]\nrepos = ["o/r"]\nupstream = ["o/r"]\n`, { home: HOME })).toThrow(/both its own and upstream/);
+    expect(() => parseDispatch(`${DISPATCH_BASE}\n[lead.x]\ncwd_under = "/x/"\nrepos = ["o/r"]\n`, { home: HOME })).toThrow(/unknown key "cwd_under"/);
   });
 });

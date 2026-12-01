@@ -8,7 +8,7 @@ import { RequestBook } from "../worker-requests.js";
 import { Clock } from "../util.js";
 
 export interface WorkerPort {
-  spawn(a: { kind: string; name: string; cwd?: string; approval?: string; lead?: string }): Promise<string>;
+  spawn(a: { kind: string; slot: string; repos?: string[]; approval?: string; lead?: string }): Promise<string>;
   list(): Promise<string>;
   tail(a: { name: string; lines?: number }): Promise<string>;
   send(a: { name: string; text: string }): Promise<string>;

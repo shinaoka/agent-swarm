@@ -10,7 +10,7 @@ const bad = (from: string, to: string) => () => parseDispatch(BASE.replace(from,
 describe("dispatch.toml", () => {
   it("parses the rules of the design, with ~ expanded", () => {
     const c = parseDispatch(BASE, { home: HOME });
-    expect(c.callers.superagent).toEqual({ name: "superagent", mayStart: ["claude", "advisor"], maxConcurrent: { claude: 2 }, cwdUnder: "/home/o/work/koushi", needsOwner: ["advisor"] });
+    expect(c.callers.superagent).toEqual({ name: "superagent", mayStart: ["claude", "advisor"], maxConcurrent: { claude: 2 }, needsOwner: ["advisor"] });
     expect(c.machines.evo).toMatchObject({ ssh: "agentd@evo", key: "/home/o/.ssh/k" });
     expect(c.kinds.claude.slots).toHaveLength(3);
   });
@@ -30,16 +30,15 @@ describe("dispatch.toml", () => {
     expect(bad("{ claude = 2 }", "{ claude = 4 }")).toThrow(/can never be reached: kind claude has 3 slot/);
   });
 
-  it("refuses a cwd_under that is relative or outside the allowed root", () => {
-    expect(bad('"~/work/koushi/"', '"work/koushi"')).toThrow(/cwd_under must be an absolute path/);
-    expect(bad('"~/work/koushi/"', '"/etc"')).toThrow(/outside project.cwd_root/);
-    expect(bad('"~/work/koushi/"', '"/home/o/workshop"')).toThrow(/outside project.cwd_root/);
-    expect(bad('cwd_under = "~/work/koushi/"\n', "")).toThrow(/cwd_under is required/);
+  it("has no working-directory rules: cwd_under and [project] are refused", () => {
+    expect(bad("max_concurrent =", 'cwd_under = "~/work/"\nmax_concurrent =')).toThrow(/unknown key "cwd_under"/);
+    expect(() => parseDispatch(`[project]\ncwd_root = "/home/o/work"\n${BASE}`, { home: HOME })).toThrow(/unknown key "project"/);
   });
 
-  it("requires [project] cwd_root, and refuses the old top-level key", () => {
-    expect(bad('[project]\ncwd_root = "/home/o/work"\n', "")).toThrow(/\[project\] is required/);
-    expect(bad('[project]\ncwd_root = "/home/o/work"\n', 'cwd_root = "/home/o/work"\n[project]\ncwd_root = "/home/o/work"\n')).toThrow(/unknown key "cwd_root"/);
+  it("a slot's name is its account's local part: it must be a lower-case name, and used once", () => {
+    expect(bad('slots = ["@adv:x"]', 'slots = ["@Adv:x"]')).toThrow(/slot name "Adv" is not a lower-case name/);
+    expect(bad('slots = ["@adv:x"]', 'slots = ["@adv:y", "@adv:x"]')).toThrow();
+    expect(bad('slots = ["@adv:x"]', 'slots = ["@w1:y"]')).toThrow(/slot name w1 is used twice/);
   });
 
   it("refuses typos, bad machines, shared slots and unrestricted kinds", () => {
@@ -55,23 +54,47 @@ describe("dispatch.toml", () => {
 });
 
 describe("checkSpawn", () => {
-  const cfg = parseDispatch(BASE, { home: HOME });
+  const cfg = parseDispatch(`${BASE}
+[lead.lead-a]
+repos = ["org/a", "org/a2"]
+upstream = ["org/up"]
+`, { home: HOME });
   const w = (name: string, kind = "claude", caller = "superagent"): WorkerRecord => ({ name, kind, caller, machine: "evo", profileId: "p", slot: "@w1:x", startedAt: "t" });
-  const ask = (o: object, running: WorkerRecord[] = [], caller = "superagent") => checkSpawn(cfg, caller, { kind: "claude", name: "a", approved: false, ...o }, running, HOME);
+  const ask = (o: object, running: WorkerRecord[] = [], caller = "superagent") => checkSpawn(cfg, caller, { kind: "claude", slot: "w1", repos: [], approved: false, ...o }, running);
 
-  it("grants within the rules, defaulting cwd to cwd_under", () => {
-    expect(ask({})).toEqual({ ok: true, cwd: "/home/o/work/koushi", needsOwner: false });
-    expect(ask({ cwd: "~/work/koushi/pkg/../sub" })).toMatchObject({ ok: true, cwd: "/home/o/work/koushi/sub" });
+  it("grants the slot the superagent chose, on its account", () => {
+    expect(ask({})).toEqual({ ok: true, account: "@w1:x", needsOwner: false, readOnly: [] });
+    expect(ask({ slot: "w3" })).toMatchObject({ ok: true, account: "@w3:x" });
   });
   it("refuses with a reason", () => {
     expect(ask({}, [], "stranger")).toMatchObject({ reason: "unknown_caller" });
     expect(ask({ kind: "codex" })).toMatchObject({ reason: "unknown_kind" });
-    expect(ask({ cwd: "/home/o/work/koushi/../other" })).toMatchObject({ reason: "cwd_outside" });
-    expect(ask({ cwd: "rel" })).toMatchObject({ reason: "cwd_not_absolute" });
-    expect(ask({ name: "Bad Name" })).toMatchObject({ reason: "bad_name" });
-    expect(ask({}, [w("a")])).toMatchObject({ reason: "name_in_use" });
     expect(ask({}, [w("x"), w("y")])).toMatchObject({ reason: "concurrency_limit" });
-    expect(ask({ kind: "advisor" })).toMatchObject({ reason: "needs_owner" });
-    expect(ask({ kind: "advisor", approved: true })).toMatchObject({ ok: true, needsOwner: true });
+    expect(ask({ kind: "advisor", slot: "adv" })).toMatchObject({ reason: "needs_owner" });
+    expect(ask({ kind: "advisor", slot: "adv", approved: true })).toMatchObject({ ok: true, needsOwner: true });
+  });
+  it("a slot that is busy, unknown or on a machine that does not match the kind is refused, each for its own reason", () => {
+    expect(ask({}, [w("w1")])).toMatchObject({ reason: "slot_busy" });
+    expect(ask({ slot: "nowhere" })).toMatchObject({ reason: "unknown_slot" });
+    expect(ask({ slot: "Bad Slot" })).toMatchObject({ reason: "unknown_slot" });
+    const wrong: any = ask({ slot: "adv" }); // the advisor's slot is on machine here, kind claude is on evo
+    expect(wrong).toMatchObject({ reason: "slot_machine_mismatch" });
+    expect(wrong.message).toMatch(/machine here.*machine evo/);
+    expect(ask({}, [{ ...w("w1"), endedAt: "t" }])).toMatchObject({ ok: true }); // an ended worker frees its slot
+  });
+  it("never falls back: a busy slot is refused even when another slot of the kind is free", () => {
+    expect(ask({ slot: "w1" }, [w("w1")])).toMatchObject({ ok: false, reason: "slot_busy" });
+    expect(ask({ slot: "w2" }, [w("w1")])).toMatchObject({ ok: true, account: "@w2:x" });
+  });
+  it("repositories: the lead's own are cloned, its upstream for reading only, any other is refused with a reason", () => {
+    expect(ask({ lead: "lead-a", repos: ["org/a", "org/a2"] })).toMatchObject({ ok: true, readOnly: [] });
+    expect(ask({ lead: "lead-a", repos: ["org/a", "org/up"] })).toMatchObject({ ok: true, readOnly: ["org/up"] });
+    const no: any = ask({ lead: "lead-a", repos: ["org/a", "org/other"] });
+    expect(no).toMatchObject({ ok: false, reason: "repo_not_allowed" });
+    expect(no.message).toContain("org/other");
+    expect(ask({ lead: "lead-a", repos: ["org/a", "other/org/a"] })).toMatchObject({ reason: "repo_not_allowed" });
+    expect(ask({ repos: ["org/a"] })).toMatchObject({ reason: "repo_not_allowed" }); // no lead, no repository
+    expect(ask({ lead: "lead-z", repos: ["org/a"] })).toMatchObject({ reason: "repo_not_allowed" });
+    expect(ask({ lead: "lead-z" })).toMatchObject({ reason: "unknown_lead" });
   });
 });

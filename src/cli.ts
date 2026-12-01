@@ -30,7 +30,7 @@ const USAGE = `superagent --config <dir> --memory <dir> [--state <dir>] [--matri
   --dispatcher-dir  register the worker_* tools against the dispatcher whose state directory this is (its socket and
              callers/superagent.secret); a request it refuses comes back as the tool's error, with its reason
 
-  superagent --dispatcher --config <dir> [--state <dir>] [--check | --approve <kind:name>]
+  superagent --dispatcher --config <dir> [--state <dir>] [--check | --approve <kind:slot>]
              run the dispatcher instead: the only process that holds the agentd keys and the Koushi owner credential.
              Reads <config>/dispatch.toml; --state default ~/.local/state/agent-swarm/dispatcher;
              --approve prints a one-use token for a kind that needs the owner's approval`;

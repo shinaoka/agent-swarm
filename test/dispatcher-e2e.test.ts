@@ -16,7 +16,6 @@ import { DISPATCH_BASE, tmp } from "./helpers.js";
 const TWO_CALLERS = DISPATCH_BASE + `
 [caller.other]
 may_start = ["claude"]
-cwd_under = "~/work/other/"
 `;
 let server: DispatcherServer, dir: string, owner: FakeOwner, agentd: FakeAgentd, approvals: Approvals;
 const lines = () => readJsonl<any>(join(dir, "dispatch.jsonl"));
@@ -42,8 +41,8 @@ const run = (c: DispatcherClient, name: string, args: object) => tool(c, name).e
 describe("worker_* tools call the dispatcher", () => {
   it("spawn, list, tail, send and kill go through, and the Koushi profile exists exactly while the agent does", async () => {
     const c = new DispatcherClient({ dir });
-    const r = await run(c, "worker_spawn", { kind: "claude", name: "w1" });
-    expect((r.content[0] as any).text).toMatch(/started worker w1 .*slot @w1:x/);
+    const r = await run(c, "worker_spawn", { kind: "claude", slot: "w1" });
+    expect((r.content[0] as any).text).toMatch(/started worker w1 .*account is @w1:x/);
     expect(owner.profiles.size).toBe(1);
     expect((await run(c, "worker_list", {})).content[0]).toMatchObject({ text: expect.stringMatching(/^w1\tclaude\trunning\tevo\t/) });
     expect((await run(c, "worker_tail", { name: "w1" })).content[0]).toMatchObject({ text: "screen of w1" });
@@ -56,31 +55,31 @@ describe("worker_* tools call the dispatcher", () => {
 
   it("a refusal is the tool's error, with the dispatcher's reason", async () => {
     const c = new DispatcherClient({ dir });
-    await run(c, "worker_spawn", { kind: "claude", name: "a" });
-    await run(c, "worker_spawn", { kind: "claude", name: "b" });
-    const e = await run(c, "worker_spawn", { kind: "claude", name: "c" }).catch((x) => x);
+    await run(c, "worker_spawn", { kind: "claude", slot: "w1" });
+    await run(c, "worker_spawn", { kind: "claude", slot: "w2" });
+    const e = await run(c, "worker_spawn", { kind: "claude", slot: "w3" }).catch((x) => x);
     expect(e).toBeInstanceOf(DispatcherRefused);
     expect(e.reason).toBe("concurrency_limit");
     expect(e.message).toMatch(/dispatcher refused worker_spawn \[concurrency_limit\].*limit is 2/);
-    const o = await run(c, "worker_spawn", { kind: "advisor", name: "k" }).catch((x) => x);
+    const o = await run(c, "worker_spawn", { kind: "advisor", slot: "adv" }).catch((x) => x);
     expect(o.message).toMatch(/\[needs_owner\].*approval token/);
-    const k = await run(c, "worker_spawn", { kind: "claude", name: "d", cwd: "/etc" }).catch((x) => x);
-    expect(k.reason).toBe("cwd_outside");
+    const k = await run(c, "worker_spawn", { kind: "claude", slot: "w1" }).catch((x) => x);
+    expect(k.reason).toBe("slot_busy");
   });
 
   it("dispatch.jsonl has one line per request, refusals too, and no secret or token", async () => {
     const c = new DispatcherClient({ dir });
-    const token = approvals.issue("advisor", "koushi");
-    await run(c, "worker_spawn", { kind: "advisor", name: "koushi" }).catch(() => {});
-    await run(c, "worker_spawn", { kind: "advisor", name: "koushi", approval: token });
-    await run(c, "worker_spawn", { kind: "claude", name: "x", cwd: "/etc" }).catch(() => {});
-    await run(c, "worker_send", { name: "koushi", text: "api key is sk-123" });
+    const token = approvals.issue("advisor", "adv");
+    await run(c, "worker_spawn", { kind: "advisor", slot: "adv" }).catch(() => {});
+    await run(c, "worker_spawn", { kind: "advisor", slot: "adv", approval: token });
+    await run(c, "worker_spawn", { kind: "claude", slot: "nowhere" }).catch(() => {});
+    await run(c, "worker_send", { name: "adv", text: "api key is sk-123" });
     await run(c, "worker_list", {});
     await new DispatcherClient({ dir, secret: "guess" }).list().catch(() => {});
     expect(lines().map((l) => [l.caller, l.request, l.outcome, l.reason])).toEqual([
       ["superagent", "worker_spawn", "refused", "needs_owner"],
       ["superagent", "worker_spawn", "granted", "ok"],
-      ["superagent", "worker_spawn", "refused", "cwd_outside"],
+      ["superagent", "worker_spawn", "refused", "unknown_slot"],
       ["superagent", "worker_send", "granted", "ok"],
       ["superagent", "worker_list", "granted", "ok"],
       ["superagent", "hello", "refused", "bad_credential"],
@@ -94,7 +93,7 @@ describe("who the superagent's process can be", () => {
   it("cannot open the socket as a caller whose secret it does not hold", async () => {
     const own = readFileSync(callerSecretPath(dir, "superagent"), "utf8").trim();
     const asOther = new DispatcherClient({ dir, caller: "other", secret: own });
-    const e = await asOther.spawn({ kind: "claude", name: "x" }).catch((x) => x);
+    const e = await asOther.spawn({ kind: "claude", slot: "w1" }).catch((x) => x);
     expect(e).toBeInstanceOf(DispatcherRefused);
     expect(e.reason).toBe("bad_credential");
     expect(agentd.starts).toEqual([]);
@@ -104,10 +103,10 @@ describe("who the superagent's process can be", () => {
   });
 
   it("a caller sees and touches only its own workers", async () => {
-    await new DispatcherClient({ dir }).spawn({ kind: "claude", name: "mine" });
+    await new DispatcherClient({ dir }).spawn({ kind: "claude", slot: "w1" });
     const other = new DispatcherClient({ dir, caller: "other" });
     expect(await other.list()).toBe("no workers");
-    expect((await other.kill({ name: "mine" }).catch((x) => x)).reason).toBe("not_your_worker");
+    expect((await other.kill({ name: "w1" }).catch((x) => x)).reason).toBe("not_your_worker");
   });
 
   it("its client module reaches neither the Koushi owner client nor agentd", () => {
