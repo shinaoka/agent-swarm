@@ -66,7 +66,7 @@ describe("a lead makes no run for what asks nothing of it", () => {
     const f = faux();
     const { d, matrix } = bootLead(f);
     router(f, { parent: [f.say("hm"), f.say("hm")] });
-    await d.handleMention(matrix.incoming("$q1", "Which Xcode?", { sender: "ACC" }));
+    await d.handleMention(matrix.incoming("$q1", "Which Xcode?", { sender: LEAD })); // another lead asks
     await d.lanes.idle();
     expect(matrix.sent).toHaveLength(1);
     expect(matrix.sent[0].mentions).toEqual([]);

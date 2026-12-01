@@ -420,7 +420,9 @@ export class LeadDaemon {
       const note = kind === "upstream_request" ? this.recordRequest(m.eventId, m.senderId, text, root) : handOff;
       this.dispatched.add(m.eventId);
       this.retries.delete(m.eventId);
-      this.lanes.dispatch(`thread:${root}`, { kind, text: note ? `${note}\n\n${text}` : text, eventId: m.eventId, senderId: m.senderId, roomId: m.roomId, ...(dm ? { dm: true } : {}), thread: root, receivedMs: m.receivedMs });
+      // A hand-off, and a worker's report that asks nothing, are not owed a reply: the work is the answer (the superagent reads the ledger).
+      const noReply = kind === "ask" && !fromOwner && (!!handOff || (agentKind(m.senderId) === "worker" && !text.includes("?")));
+      this.lanes.dispatch(`thread:${root}`, { kind, text: note ? `${note}\n\n${text}` : text, eventId: m.eventId, senderId: m.senderId, roomId: m.roomId, ...(dm ? { dm: true } : {}), ...(noReply ? { noReply: true } : {}), thread: root, receivedMs: m.receivedMs });
     } catch (e) {
       if (!m.eventId) return this.finish(entry);
       this.dispatched.delete(m.eventId);

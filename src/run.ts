@@ -19,6 +19,8 @@ export interface InboundItem {
   roomId?: string;
   /** The message came in a DM of the owner and this agent: it is answered there. */
   dm?: boolean;
+  /** The message asks for no reply (a hand-off, a worker's report): the run is not nudged, and no sentence is posted, when it ends without one. */
+  noReply?: boolean;
   /** The thread the message belongs to; its cursor moves when the message is handled. */
   thread?: string;
   /** When the transport pushed the message to the program (ms since the epoch), if it can tell. */
@@ -38,7 +40,7 @@ export function formatItem(i: InboundItem): string {
 }
 
 /** A message the run must answer: the owner's, or a lead's question. */
-export const needsAnswer = (i: InboundItem): boolean => i.kind === "owner" || i.kind === "ask";
+export const needsAnswer = (i: InboundItem): boolean => !i.noReply && (i.kind === "owner" || i.kind === "ask");
 
 export interface RunOptions {
   id: string;

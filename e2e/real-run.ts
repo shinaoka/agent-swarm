@@ -183,6 +183,8 @@ R2. The project has one lead, lead a (${LEAD}), responsible for ${REPO}. Work on
 R3. The lead asks for workers with worker_request; you start them in the dispatch lane. Worker kinds are listed in machines.toml.
 R4. (Lead) When the owner writes to you in a DM, the work on ${REPO} is yours: plan it, ask for a worker with worker_request, and answer the owner in the DM thread with the result. A worker's brief says: if the push is rejected, run \`git pull --rebase origin main\` and push again.
 R5. (Lead) When the owner names the worker kind (claude or pi) for a piece of work, ask for that kind. One task is one step and one worker request.
+R6. (Lead) The worker kinds on this machine: ${kinds.join(" and ")}. Ask for one of those, never another.
+R7. (Lead) The repository host here cannot show file contents (repo_read returns a placeholder), so do not read the repository to check a worker's report: take the report as given, say it was not independently checked, report it and stop.
 `;
     config = makeConfigDir({
       "project.toml": `name = "swarm-real"
@@ -436,7 +438,8 @@ user = "${LEAD}"
     const usedSlot = usedSlots[0];
     const workerLog = (s?: string) => (s && existsSync(join(logs, `worker-${s}.log`)) ? readFileSync(join(logs, `worker-${s}.log`), "utf8") : "");
     const brief = work.find((m) => m.sender === SA && /Job /.test(m.body));
-    const answer = work.find((m) => workerSender(m.sender) && m.thread && !/^The worker stopped/.test(m.body));
+    // the last post of the worker is the runner's (a worker may also post by hand with the token of its own slot; that is not its final answer)
+    const answer = [...work].reverse().find((m) => workerSender(m.sender) && m.thread && !/^The worker stopped/.test(m.body));
     const head = gitOut("rev-parse", "main").trim();
     const helloBlob = gitOut("show", "main:HELLO.md");
     const afterAnswer = (m: { event_id: string }) => answerAt > 0 && (seen.get(m.event_id) ?? 0) >= answerAt;
