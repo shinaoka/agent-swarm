@@ -119,6 +119,9 @@ koushi-swarm/                    private git repository
                                  allow-list (the owner), models
   rules/                         persona, numbered rules, facts, knowledge,
                                  precedents, the owner's decision profile
+  rules/facts/cluster.md         the machines: CPU, cores, memory, GPU, role,
+                                 access, measurement protocol, toolchains
+  rules/facts/shared/            facts every worker gets a copy of (below)
   schedules/<job>.toml           one file per scheduled job
   gates/                         project-specific gate scripts, if any
   workers.toml                   worker kinds: command, working directory,
@@ -127,8 +130,22 @@ koushi-swarm/                    private git repository
   leads/<name>.toml              leads: repositories, upstream, model
   kinds/<kind>.toml              project-specific task kinds, if any
   dispatch.toml                  limits per kind and lead (read by the dispatcher)
-  machines.toml                  where workers may run (phase 3)
+  machines.toml                  the machines as data: host, kinds, slots,
+                                 lanes (read by the superagent's dispatch lane)
 ```
+
+**Facts about the cluster are configuration, not memory.** The owner writes
+them; the superagent and the leads read them with `config_read`. What changes
+by the minute (which machine is free, which worker runs) is not stored at
+all: the dispatch lane derives it from `agentd list` each time. What an agent
+learns about a machine ("the GPU driver on ws2 is old") goes into its memory
+as a proposal, and the owner moves it into `rules/facts/` if it holds.
+
+| | superagent memory | a lead's memory | configuration |
+| --- | --- | --- | --- |
+| superagent | read, write | its ledger, read | read |
+| lead | no | read, write | read |
+| worker | no | no | a copy of `rules/facts/shared/` in its slot |
 
 `project.toml` may carry an optional `[models.custom]` block (provider, model, api, base_url,
 api_key_env, context_window, max_tokens, reasoning, input, cost) for a model pi-ai's registry does
@@ -1063,7 +1080,12 @@ A daemon that keeps CLI agents running in pseudo-terminals, and nothing else.
      (`git clone --reference`), so a clone takes seconds;
   4. points the build cache at `.cache/<slot>/` (for Rust, `CARGO_TARGET_DIR`,
      or a shared compiler cache), so emptying the slot does not cost a full
-     build.
+     build;
+  5. copies the configuration's `rules/facts/shared/` into
+     `<slot>/.agent/facts/` (read-only) and writes the slot's agent
+     instructions file (for Claude Code, `CLAUDE.md`) pointing to it, so a
+     worker on any machine knows the cluster without asking. What only one
+     job needs goes into the lead's brief instead.
 - **Only the lead's repositories are cloned.** A request names repositories;
   the dispatcher refuses one that is not the lead's, except the lead's
   upstream, which may be cloned to read.
