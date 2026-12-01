@@ -253,29 +253,30 @@ user = "${LEAD}"
     let ask: string;
     beforeAll(async () => {
       ask = await owner.say(SIR, ASK1, { mentions: [SA] });
-      try { await waitFor("the lead's report in #sir", () => SIR, /Report: here-w1 finished/); await settle(); } catch (e) { await diagnose(e); }
+      try { await waitFor("the superagent's report in #sir", () => SIR, /Lead a's report received and checked/); await settle(); } catch (e) { await diagnose(e); }
     });
 
-    it("#sir carries the whole conversation: the ask, the hand-off, the request, the answer, the report; every send names its mentions and its thread", async () => {
+    it("#sir carries the owner's conversation only: the ask, the acknowledgement, and the superagent's checked report", async () => {
       const sir = await sirBodies();
-      const by = (re: RegExp, from?: string) => sir.find((e) => re.test(e.body) && (!from || e.sender === from))!;
-      const [ack, handoff, request, answerAck, answer, report] = [by(/On it: lead a takes the flaky/), by(/please take the flaky test/), by(/dispatch-input: worker-request[^]*flaky/), by(/Asked for a worker\./), by(/lead-input: worker-answer/), by(/Report: here-w1/)];
-      expect(sir).toHaveLength(7); // the lead makes no run, and so says nothing, for the answer "started"
+      expect(sir).toHaveLength(3);
       expect(shape(sir[0])).toEqual({ from: OWNER, to: [SA], thread: undefined, body: ASK1 });
-      expect(shape(ack)).toEqual({ from: SA, to: [], thread: undefined, body: "On it: lead a takes the flaky test." });
+      expect(shape(sir[1])).toEqual({ from: SA, to: [], thread: undefined, body: "On it: lead a takes the flaky test." });
+      expect(sir[2]).toMatchObject({ sender: SA, mentions: [OWNER] });
+      expect(sir[2].thread).toBeUndefined();
+    });
+
+    it("the work room carries the hand-off, the lead's side and the job thread", async () => {
+      const w = await owner.messages(WORK);
+      const by = (re: RegExp, from?: string) => w.find((e) => re.test(e.body) && (!from || e.sender === from))!;
+      const handoff = by(/please take the flaky test/), request = by(/dispatch-input: worker-request[^]*flaky/), answerAck = by(/Asked for a worker\./), answer = by(/lead-input: worker-answer/);
+      const report = by(/Report: here-w1/), root = by(/Job here-w1/), workerAnswer = w.find((e) => e.sender === SLOT1)!;
       expect(shape(handoff)).toEqual({ from: SA, to: [LEAD], thread: undefined, body: `${LEAD} Lead a: please take the flaky test in org/repo (step sa:p1.1).` });
       expect(shape(request)).toEqual({ from: LEAD, to: [SA], thread: undefined, body: `${SA} dispatch-input: worker-request\nlead: a\nkind: claude\nrepo: org/repo\nstep: p1.1\npriority: 3\n\n${BRIEF1}` });
       expect(shape(answerAck)).toEqual({ from: LEAD, to: [], thread: handoff.event_id, body: "Asked for a worker." });
       expect(shape(answer)).toEqual({ from: SA, to: [LEAD], thread: request.event_id, body: `${LEAD} lead-input: worker-answer ${request.event_id} started\nRequest ${request.event_id} (claude for org/repo, step p1.1): worker here-w1 started. Its job thread is open in your work room with your brief: follow it there.` });
-      expect(shape(report)).toEqual({ from: LEAD, to: [OWNER], thread: undefined, body: `${OWNER} Report: here-w1 finished step p1.1 in org/repo.` });
-    });
-
-    it("the work room has the job thread: the brief as the superagent mentioning the slot only; the worker's answer mentions the lead", async () => {
-      const w = await owner.messages(WORK);
-      const root = w[0];
-      expect(w.filter((m) => !/The worker stopped|Retry|Investigate|CRASH/.test(m.body)).slice(0, 2)).toHaveLength(2);
+      expect(shape(report)).toEqual({ from: LEAD, to: [SA], thread: undefined, body: `${SA} Report: here-w1 finished step p1.1 in org/repo.` });
       expect(shape(root)).toEqual({ from: SA, to: [SLOT1], thread: undefined, body: `${SLOT1} Job here-w1 for a (step p1.1).\n\n${BRIEF1}` });
-      expect(shape(w[1])).toEqual({ from: SLOT1, to: [LEAD], thread: root.event_id, body: `done 1: [message from ${SA}, event ${root.event_id}]\n${root.body}` });
+      expect(shape(workerAnswer)).toEqual({ from: SLOT1, to: [LEAD], thread: root.event_id, body: `done 1: [message from ${SA}, event ${root.event_id}]\n${root.body}` });
     });
 
     it("the slot's account was made through the appservice: registered, in the work room and not in #sir", async () => {
@@ -286,7 +287,7 @@ user = "${LEAD}"
     it("the runner config in the slot has what the dispatcher was given and is private; the dispatcher's log holds no token and no brief", async () => {
       const file = join(home, "projects", "workers", "here-w1", ".agent", "runner.json");
       const j = JSON.parse(readFileSync(file, "utf8"));
-      const root = (await owner.messages(WORK))[0].event_id;
+      const root = (await owner.messages(WORK)).find((m) => /Job here-w1/.test(m.body))!.event_id;
       expect(statSync(file).mode & 0o777).toBe(0o600);
       expect({ ...j, access_token: "(token)" }).toEqual({ homeserver: tw.url, user_id: SLOT1, access_token: "(token)", room_id: WORK, thread_root: root, lead: LEAD, allowed_senders: [LEAD, SA], wake_budget: { max: 5, window_seconds: 600 } });
       const whoami = await (await fetch(`${tw.url}/_matrix/client/v3/account/whoami`, { headers: { authorization: `Bearer ${j.access_token}` } })).json();
@@ -310,7 +311,7 @@ user = "${LEAD}"
     it("the ledgers: the superagent's step is the lead's; the lead's own step carries the request, answered as started; the request queue is closed", async () => {
       expect(sa.ledger.steps().map((s) => [s.id, s.title, s.owner])).toEqual([["p1.1", "Fix the flaky test in org/repo", "lead:a"]]);
       expect(lead.ledger.steps().map((s) => [s.id, s.title, s.owner])).toEqual([["p1.1", "Fix the flaky test in org/repo", "lead:a"]]);
-      const request = (await sirBodies()).find((e) => /dispatch-input: worker-request/.test(e.body))!.event_id;
+      const request = (await owner.messages(WORK)).find((e) => /dispatch-input: worker-request/.test(e.body))!.event_id;
       expect(lead.ledger.workerRequests().map((r) => [r.id, r.kind, r.repo, r.step, r.priority, r.outcome])).toEqual([[request, "claude", "org/repo", "p1.1", 3, "started"]]);
       expect(lead.ledger.events().map((e) => e.type)).toEqual(["schema", "plan_created", "step_added", "worker_requested", "worker_request_answered"]);
       expect(sa.requests.get(request)).toMatchObject({ lead: "a", kind: "claude", repo: "org/repo", step: "p1.1", priority: 3, closed: { outcome: "started" } });
@@ -325,7 +326,7 @@ user = "${LEAD}"
       await owner.say(SIR, ASK2, { mentions: [SA] });
       await until("the second worker's config", () => existsSync(join(home, "projects", "workers", "here-w2", ".agent", "runner.json")));
       oldW2Token = tokenOf("here-w2");
-      try { await waitFor("the lead's report of the crash", () => SIR, /Report: the worker for the crash crashed/); await settle(); } catch (e) { await diagnose(e); }
+      try { await waitFor("the lead's report of the crash", () => WORK, /Report: the worker for the crash crashed/); await settle(); } catch (e) { await diagnose(e); }
     });
 
     it("the runner posted the failure into the job thread, with the CLI's last stderr lines, mentioning the lead; the lead was woken by it", async () => {
@@ -347,8 +348,8 @@ user = "${LEAD}"
     });
 
     it("the lead told the owner in #sir; and agentd shows the worker gone (exited 1: the runner's own code after reporting) with the other still running", async () => {
-      const report = (await sirBodies()).find((m) => m.body.includes("Report: the worker for the crash crashed"))!;
-      expect(shape(report)).toEqual({ from: LEAD, to: [OWNER], thread: undefined, body: `${OWNER} Report: the worker for the crash crashed; I have the ball and will retry.` });
+      const report = (await owner.messages(WORK)).find((m) => m.body.includes("Report: the worker for the crash crashed"))!;
+      expect(shape(report)).toEqual({ from: LEAD, to: [SA], thread: undefined, body: `${SA} Report: the worker for the crash crashed; I have the ball and will retry.` });
       const list = JSON.parse(execFileSync(process.execPath, [join(root, "bin", "agentd.mjs"), "list", "--json"], { env: { PATH: process.env.PATH!, HOME: home, AGENTD_STATE: join(home, "state"), AGENTD_CONFIG: join(root, "workers.toml"), AGENTD_TMUX_SOCKET: sock }, encoding: "utf8" }));
       expect(JSON.stringify(list)).toBe(JSON.stringify([{ name: "here-w1", kind: "claude", state: "running" }, { name: "here-w2", kind: "claude", state: "exited 1" }]));
     });
@@ -385,17 +386,17 @@ user = "${LEAD}"
       expect(lead.ledger.steps().filter((s) => s.title === "Tell the owner where the flaky test stands").map((s) => [s.owner, s.state])).toEqual([["lead:a", "todo"]]);
     });
 
-    it("a non-owner is not heard in a room of two: the superagent opens one with the lead and mentions it; nothing wakes and nothing is recorded", async () => {
+    it("a colleague in a room of two is heard without a mention, as data: the lead answers and no owner instruction is recorded", async () => {
       const before = calls.length;
       const room = await saMatrix.createRoom({ name: "a2a", invite: [LEAD] });
       await until("the lead to join", async () => (await saMembers(room)).includes(LEAD));
       const sent = await saMatrix.send({ roomId: room, body: "psst, lead", mentions: [LEAD] });
-      await until("the lead to have dropped it", () => log.some((l) => l.includes(`[lead as] dropped ${sent.eventId}`)));
+      await until("the lead to answer", async () => (await saMessages(room)).some((m) => m.sender === LEAD), 30_000);
       await settle();
-      expect(log.filter((l) => l.includes(`dropped ${sent.eventId}`))).toEqual([`[lead as] dropped ${sent.eventId} from ${SA}: a DM of two is the owner's alone (agents do not talk to each other in DMs)`]);
-      expect(calls.length).toBe(before);
+      expect(calls.slice(before)).toContain("lead-a2a");
+      expect(log.filter((l) => l.includes(`dropped ${sent.eventId}`))).toEqual([]);
       expect(readJsonl<any>(join(leadMemory, "instructions.jsonl")).filter((r) => r.event_id === sent.eventId)).toEqual([]);
-      expect((await saMessages(room)).map((m) => [m.sender, m.body])).toEqual([[SA, `${LEAD} psst, lead`]]);
+      expect((await saMessages(room)).map((m) => [m.sender, m.body])).toEqual([[SA, `${LEAD} psst, lead`], [LEAD, "Noted."]]);
     });
 
     const saMembers = async (room: string) => Object.keys((await (await fetch(`${tw.url}/_matrix/client/v3/rooms/${encodeURIComponent(room)}/joined_members?user_id=${encodeURIComponent(SA)}`, { headers: { authorization: `Bearer ${AS.sa.as}` } })).json()).joined ?? {});
@@ -408,7 +409,7 @@ user = "${LEAD}"
     let ask: string;
     beforeAll(async () => {
       ask = await owner.say(SIR, `${LEAD} ${ASK4}`, { mentions: [LEAD] });
-      try { await waitFor("the lead's note of the archive", () => SIR, /Noted: I will look at the archived work/); await waitFor("the retry's report", () => SIR, /Report: here-w2 finished step p2.1/); await settle(); } catch (e) { await diagnose(e); }
+      try { await waitFor("the lead's note of the archive", () => WORK, /Noted: I will look at the archived work/); await waitFor("the retry's report", () => WORK, /Report: here-w2 finished step p2.1/); await settle(); } catch (e) { await diagnose(e); }
     });
 
     it("the retry's new token works and the dead worker's old token of the same slot does not", async () => {
@@ -433,15 +434,15 @@ user = "${LEAD}"
       expect(grants.some((g) => JSON.stringify(g).includes("half a fix"))).toBe(false);
     });
 
-    it("the superagent told the previous lead in #sir, mentioning it; the lead recorded it on its step; the retry's worker answered and the lead reported", async () => {
-      const sir = await sirBodies();
-      const told = sir.find((m) => m.body.includes("held unpushed work"))!;
+    it("the superagent told the previous lead in its work room, mentioning it; the lead recorded it on its step; the retry's worker answered and the lead reported", async () => {
+      const work = await owner.messages(WORK);
+      const told = work.find((m) => m.body.includes("held unpushed work"))!;
       expect(told.sender).toBe(SA);
       expect(told.mentions).toEqual([LEAD]);
       expect(told.body).toMatch(new RegExp(`^${LEAD} Lead a: slot here-w2 held unpushed work of job here-w2; it was moved to ${join(home, "projects", "workers", ".archive", "here-w2-here-w2-")}\\d{4}-\\d\\d-\\d\\d\\. The ball for that work is with you\\.$`));
       expect(lead.ledger.step("p2.1")!.notes).toBe("The archived work of the crashed job is to be looked at; ball with this lead.");
-      const report = sir.find((m) => m.body.includes("Report: here-w2 finished step p2.1"))!;
-      expect(shape(report)).toMatchObject({ from: LEAD, to: [OWNER], thread: undefined });
+      const report = work.find((m) => m.body.includes("Report: here-w2 finished step p2.1"))!;
+      expect(shape(report)).toMatchObject({ from: LEAD, to: [SA], thread: undefined });
       expect(calls.filter((c) => c === "lead-retry" || c === "lead-leftover")).toEqual(["lead-retry", "lead-leftover"]);
     });
   });
@@ -514,7 +515,7 @@ user = "${LEAD}"
         process.kill(pid, "SIGKILL");
         await until("agentd to show here-w1 gone", () => !JSON.stringify(JSON.parse(execFileSync(process.execPath, [join(root, "bin", "agentd.mjs"), "list", "--json"], { env: { PATH: process.env.PATH!, HOME: home, AGENTD_STATE: join(home, "state"), AGENTD_CONFIG: join(root, "workers.toml"), AGENTD_TMUX_SOCKET: sock }, encoding: "utf8" }))).includes('"here-w1","kind":"claude","state":"running"'));
         await lead.stallTick();
-        await waitFor("the lead's report", () => SIR, /Report: the program says here-w1 is gone/);
+        await waitFor("the lead's report", () => WORK, /Report: the program says here-w1 is gone/);
         await settle();
       } catch (e) { await diagnose(e); }
     });

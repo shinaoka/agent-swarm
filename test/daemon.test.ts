@@ -143,7 +143,7 @@ describe("the program wakes lanes", () => {
     await d.lanes.idle();
     expect(prompt).toContain('Step p1.1 \\"A\\" is done');
     expect(prompt).toContain('Start step p1.2 of plan p1');
-    expect(matrix.sent).toMatchObject([{ threadRoot: "$t1", body: "Starting B" }]);
+    expect(matrix.sent).toMatchObject([{ threadRoot: undefined, body: "Starting B" }]); // #sir is a timeline: the program's wake reports at the top level
     f.reg.unregister();
   });
 

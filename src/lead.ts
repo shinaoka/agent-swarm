@@ -381,10 +381,11 @@ export class LeadDaemon {
   private async process(m: Mention, entry: Entry): Promise<void> {
     try {
       const { matrix } = this.cfg.project;
-      // A DM (a room of the owner and this lead alone, decided by the transport from its members): every owner message wakes it, and only the owner is heard.
+      // A room of two (a DM with the owner, or a room with the superagent): the other member's message wakes it, mention
+      // or not; anyone not on the list does not.
       const dm = m.kind === "dm";
       if (!m.eventId || m.kind === "invite" || (!dm && ![matrix.ownerRoom, matrix.workRoom].includes(m.roomId)) || this.cursors.value.handled.includes(m.eventId)) return this.finish(entry);
-      if (dm ? m.senderId !== matrix.ownerId : !this.mayWake(m.senderId, m.roomId)) { this.log(`dropped ${m.eventId} from ${m.senderId}${dm ? " in a DM: only the owner is heard there" : ": not on the list"}`); return this.finish(entry); }
+      if (!this.mayWake(m.senderId, m.roomId)) { this.log(`dropped ${m.eventId} from ${m.senderId}: not on the list`); return this.finish(entry); }
       const msg = await this.o.matrix.getMessage(m.roomId, m.eventId);
       if (msg.body === null) return this.finish(entry);
       const root = m.threadRoot ?? m.eventId;
@@ -589,7 +590,7 @@ export class LeadDaemon {
     ensureDir(scratchDir);
     const ctx: LeadContext = {
       cfg, memory: this.memory, ledger: this.ledger, matrix: this.o.matrix, threadLog: this.threadLog, clock: this.clock, runId: id, thread, replyRoom: roomOf, dmRoom: first.find((i) => i.dm)?.roomId, schedules: this.book, guard: this.guard,
-      actor: `lead:${this.lead.id}`,
+      actor: `lead:${this.lead.id}`, workRoom: this.lead.workRoom ?? cfg.project.matrix.workRoom,
       // Narrowed on purpose: reads, comments, labels, issues, PRs, tags and releases; not the whole client (no review, no merge).
       gh: {
         pr: (r, n) => this.gh.pr(r, n), issue: (r, n) => this.gh.issue(r, n), listOpen: (r) => this.gh.listOpen(r), comment: (r, n, b) => this.gh.comment(r, n, b),

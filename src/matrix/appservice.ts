@@ -194,32 +194,30 @@ export class AppserviceMatrix implements MatrixPort {
       if (ev.sender === this.o.userId) continue;
       const c = ev.content ?? {};
       const mentioned = Array.isArray(c["m.mentions"]?.user_ids) && c["m.mentions"].user_ids.includes(this.o.userId); // mention = m.mentions, nothing inferred
-      const owner = this.o.ownerId !== undefined && ev.sender === this.o.ownerId;
-      // A room of exactly two joined members is a DM by membership (the `is_direct` flag is only a hint). Only the owner is heard in one.
-      let dm = false;
-      if (mentioned || owner) {
-        const two = await this.twoOf(ev.room_id);
-        if (two) {
-          if (!owner || !two.includes(this.o.ownerId!)) { this.log(`dropped ${ev.event_id} from ${ev.sender}: a DM of two is the owner's alone (agents do not talk to each other in DMs)`); continue; }
-          dm = true;
-        }
+      // A room of exactly two joined members (a DM, or #sir once only the owner and the superagent are in it) needs no
+      // mention: the other member's message wakes this agent. The sender must still pass the list and the budget. The
+      // member list is cached per room (forgotten on a member event), so this is one request per room, not per message.
+      {
+        const a = this.o.filter.allowed(ev.sender, ev.room_id);
+        if (!a.ok) { this.log(`dropped ${ev.event_id} from ${ev.sender}: ${a.reason}`); continue; }
       }
+      const pair = !!(await this.twoOf(ev.room_id));
       // A lead's report to the owner (a top-level message in the owner's room that mentions the owner) is woken for the
       // superagent to check it, though the superagent is not mentioned: the program decides this, not the sender.
       const rel = c["m.relates_to"];
       const topLevel = !(rel?.rel_type === "m.thread" && typeof rel.event_id === "string");
-      const report = !mentioned && !dm && this.o.reportsIn !== undefined && ev.room_id === this.o.reportsIn && topLevel &&
+      const report = !mentioned && !pair && this.o.reportsIn !== undefined && ev.room_id === this.o.reportsIn && topLevel &&
         Array.isArray(c["m.mentions"]?.user_ids) && this.o.ownerId !== undefined && c["m.mentions"].user_ids.includes(this.o.ownerId) && agentKind(ev.sender) === "lead";
-      if (!mentioned && !dm && !report) continue;
+      if (!mentioned && !pair && !report) continue;
       if (c["m.relates_to"]?.rel_type === "m.replace") continue; // an edit does not wake again
-      if (!dm) {
+      {
         const v = this.o.filter.check(ev.sender, ev.room_id);
         if (!v.ok) { this.log(`dropped ${ev.event_id} from ${ev.sender}: ${v.reason}`); continue; }
       }
       fresh.push({
         t: "m", seq: ++seq, roomId: ev.room_id, eventId: ev.event_id, senderId: ev.sender, ts: typeof ev.origin_server_ts === "number" ? ev.origin_server_ts : now,
         threadRoot: rel?.rel_type === "m.thread" && typeof rel.event_id === "string" ? rel.event_id : null,
-        body: typeof c.body === "string" ? c.body : null, receivedMs: now, ...(dm ? { k: "dm" as const } : report ? { k: "report" as const } : {}),
+        body: typeof c.body === "string" ? c.body : null, receivedMs: now, ...(pair ? { k: "dm" as const } : report ? { k: "report" as const } : {}),
       });
     }
     // One write: the mentions and the transaction mark reach the disk together, or a torn tail is dropped on the next read

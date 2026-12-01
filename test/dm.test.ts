@@ -56,11 +56,11 @@ describe("a DM at the transport", () => {
     expect((await m.waitForMentions(undefined, 0)).mentions.map((x) => [x.eventId, x.kind])).toEqual([["$b", "mention"]]);
   });
 
-  it("anyone but the owner in a room of two is dropped and logged: agents do not talk to each other in DMs", async () => {
-    const { m, push, logs } = await boot({ "!a2a:x": [SA, ME] });
-    await push("t1", [msg("$a", SA, "!a2a:x", [ME])]);
-    expect((await m.waitForMentions(undefined, 0)).mentions).toEqual([]);
-    expect(logs.join("\n")).toMatch(/dropped \$a from @superagent:x: a DM of two is the owner's alone/);
+  it("a colleague in a room of two is heard without a mention (a dm), and a stranger there is dropped", async () => {
+    const { m, push, logs } = await boot({ "!a2a:x": [SA, ME], "!str:x": ["@stranger:x", ME] });
+    await push("t1", [msg("$a", SA, "!a2a:x"), msg("$b", "@stranger:x", "!str:x")]);
+    expect((await m.waitForMentions(undefined, 0)).mentions.map((x) => [x.eventId, x.kind])).toEqual([["$a", "dm"]]);
+    expect(logs.join("\n")).toMatch(/dropped \$b from @stranger:x: not on the list/);
   });
 
   it("the members are asked once per room, and again after a member event of that room", async () => {
@@ -116,13 +116,13 @@ describe("a lead in a DM", () => {
     f.reg.unregister();
   });
 
-  it("a message from anyone but the owner in a DM wakes nothing and is not recorded", async () => {
+  it("the superagent in a room of two wakes it without a mention, as data: no owner instruction is recorded", async () => {
     const f = faux();
     const { d, matrix } = boot(f);
-    router(f, { parent: [] });
+    router(f, { parent: [f.call("matrix_send", { body: "on it", mentions: [] }), f.say("ok")] });
     await d.handleMention(matrix.incoming("$x1", "hello from the superagent", { sender: SA, room: DM, dm: true }));
     await d.lanes.idle();
-    expect(matrix.sent).toEqual([]);
+    expect(matrix.sent.map((x) => [x.roomId, x.body])).toEqual([[DM, "on it"]]); // a reply, not a report
     expect(d.memory.instructions()).toEqual([]);
     f.reg.unregister();
   });
@@ -162,20 +162,20 @@ describe("the superagent in a DM", () => {
     f.reg.unregister();
   });
 
-  it("anyone but the owner in a DM is dropped; a lead's message in #sir that mentions it is heard as data, not recorded as an instruction", async () => {
+  it("a lead in a room of two is heard as data (not an instruction); a stranger is dropped", async () => {
     const f = faux();
     const { d, matrix } = boot(f);
-    router(f, { parent: [f.call("matrix_send", { room: "owner", body: "noted", mentions: [] }), f.say("ok")] });
+    router(f, { parent: Array.from({ length: 8 }, () => [f.call("matrix_send", { room: "owner", body: "noted", mentions: [] }), f.say("ok")]).flat() });
     await d.handleMention(matrix.incoming("$x1", "psst", { sender: "@lead-a:x", room: DM, dm: true }));
     await d.lanes.idle();
-    expect(matrix.sent).toEqual([]);
+    expect(matrix.sent.map((x) => [x.roomId, x.body])).toEqual([[DM, "noted"]]); // the reply goes to the room of two
     await d.handleMention(matrix.incoming("$l1", "Done: the CI fix merged.", { sender: "@lead-a:x", room: "!owner:x" }));
     await d.lanes.idle();
-    expect(matrix.sent.map((x) => [x.roomId, x.threadRoot])).toEqual([["!owner:x", "$l1"]]);
+    expect(matrix.sent.map((x) => [x.roomId, x.threadRoot])).toEqual([["!dm:x", undefined], ["!owner:x", "$l1"]]);
     expect(d.memory.instructions()).toEqual([]);
     await d.handleMention(matrix.incoming("$s1", "hi", { sender: "@stranger:x", room: "!owner:x" }));
     await d.lanes.idle();
-    expect(matrix.sent).toHaveLength(1);
+    expect(matrix.sent).toHaveLength(2); // the stranger added nothing
     f.reg.unregister();
   });
 });

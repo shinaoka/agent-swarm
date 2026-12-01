@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { JsonState } from "./state.js";
 
-/** What a lead asks for in `#sir`. The message is the durable form: the superagent rebuilds its queue from it. */
+/** What a lead asks for, in its work room. The message is the durable form: the superagent rebuilds its queue from it. */
 export interface RequestFields {
   lead: string;
   kind: string;
@@ -65,6 +65,8 @@ export interface QueuedRequest extends RequestFields {
   id: string;
   /** The Matrix account that sent it: whom the answer mentions. */
   sender: string;
+  /** The room the request was posted in (the lead's work room): the answer is posted there, in the request's thread. */
+  room?: string;
   at: string;
   /** Set when a lead was told to wait: the time the superagent said it would look again. */
   until?: string;

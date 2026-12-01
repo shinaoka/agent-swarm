@@ -279,18 +279,18 @@ describe("what reaches a lead", () => {
 describe("the program wakes the lead when its work can move", () => {
   const room = (matrix: FakeMatrix) => matrix.sent.map((x) => [x.roomId, x.threadRoot]);
 
-  it("a worker that finished wakes it with no mention, and the lead reports to #sir itself, as a new message", async () => {
+  it("a worker that finished wakes it with no mention, and the lead reports in its own work room, as a new message", async () => {
     const f = faux();
     const { d, matrix } = boot(f);
     let seen = "";
-    router(f, { parent: [(ctx: any) => { seen = JSON.stringify(ctx.messages); return f.call("matrix_send", { body: "PR 12 is merged; the CI fix is in.", mentions: ["@owner:x"] }); }, f.say("done")] });
+    router(f, { parent: [(ctx: any) => { seen = JSON.stringify(ctx.messages); return f.call("matrix_send", { body: "PR 12 is merged; the CI fix is in.", mentions: ["@superagent:x"], needs: "action" }); }, f.say("done")] });
     expect(d.wakeForWorker("w1", "finished", "PR 12 opened")).toBe("started");
     await d.lanes.idle();
     expect(seen).toContain("worker_event");
     expect(seen).toContain("Worker w1 finished.");
     expect(matrix.sent).toHaveLength(1);
-    expect(matrix.sent[0]).toMatchObject({ roomId: "!owner:x", body: "PR 12 is merged; the CI fix is in.", mentions: ["@owner:x"] });
-    expect(matrix.sent[0].threadRoot).toBeUndefined();   // top level in #sir, not a reply, and not through the superagent
+    expect(matrix.sent[0]).toMatchObject({ roomId: "!work:x", body: "PR 12 is merged; the CI fix is in.", mentions: ["@superagent:x"] });
+    expect(matrix.sent[0].threadRoot).toBeUndefined();   // top level in the work room: the superagent reads it there
     f.reg.unregister();
   });
 
@@ -313,7 +313,7 @@ describe("the program wakes the lead when its work can move", () => {
     await d.lanes.idle();
     expect(seen).toContain("patrol_diff");
     expect(seen).toContain("+ PR 12 CI failed");
-    expect(room(matrix)).toEqual([["!owner:x", undefined]]);
+    expect(room(matrix)).toEqual([["!work:x", undefined]]);
     f.reg.unregister();
   });
 
@@ -327,7 +327,7 @@ describe("the program wakes the lead when its work can move", () => {
     await d.lanes.idle();
     expect(seen).toContain("A step became ready");
     expect(seen).toContain("fix the macOS job");
-    expect(room(matrix)).toEqual([["!owner:x", undefined]]);
+    expect(room(matrix)).toEqual([["!work:x", undefined]]);
     await d.stallTick();   // announced once: nothing more to wake for
     await d.lanes.idle();
     expect(matrix.sent).toHaveLength(1);

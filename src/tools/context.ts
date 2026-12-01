@@ -44,8 +44,10 @@ export interface SharedContext {
   replyRoom?: string;
   /** The DM this run came from, if it came from one: where the owner is told of schedule and script changes (else #sir). */
   dmRoom?: string;
-  /** True when this run was woken by the owner: the superagent answers the owner at the top level of #sir, not in a thread. */
-  ownerThread?: boolean;
+  /** True when a colleague's message (a lead) woke this run: its answer stays in that message's thread. */
+  colleagueThread?: boolean;
+  /** The room the wake came from: a thread root means nothing in another room. */
+  wokenRoom?: string;
   /** This agent's own schedules and scripts. Absent: the schedule tools say they are not available. */
   schedules?: ScheduleBook;
   /** The program's rules against chatter (a repeated message, an acknowledgement to a colleague). Absent: no such rule applies. */
@@ -83,6 +85,8 @@ export interface LeadContext extends SharedContext {
   scratchDir: string;
   /** The superagent's Matrix id, whom `worker_request` mentions. Default: the project's `matrix.account_id`. */
   superagentId?: string;
+  /** The lead's own work room (`#sir-lead-<name>`): where it asks for workers and reports to the superagent. The owner is not there. */
+  workRoom?: string;
   /** Absent until the merge part lands: the tool then answers with a typed "not available yet". */
   merges?: MergePort;
 }

@@ -120,7 +120,7 @@ export function makeRunFn(d: SessionDeps): (lane: string, first: InboundItem[], 
     let ownerSends = 0;
     const tools = buildTools({
       cfg, memory: d.memory, ledger: d.ledger, gh: d.gh, matrix: d.matrix, threadLog: d.threadLog, subagents: d.subagents,
-      workers: d.workers, requests: d.requests, clock: d.clock, runId: id, thread, scratchDir, replyRoom: first.find((i) => i.dm)?.roomId, dmRoom: first.find((i) => i.dm)?.roomId, ownerThread: first.some((i) => i.kind === "owner"), schedules: d.schedules, guard: d.guard, onOwnerReply: () => { acked = true; ownerSends++; },
+      workers: d.workers, requests: d.requests, clock: d.clock, runId: id, thread, scratchDir, replyRoom: first.find((i) => i.dm)?.roomId, dmRoom: first.find((i) => i.dm)?.roomId, colleagueThread: first.some((i) => i.kind === "other" || i.kind === "ask"), wokenRoom: first.find((i) => i.roomId)?.roomId, schedules: d.schedules, guard: d.guard, onOwnerReply: () => { acked = true; ownerSends++; },
     });
     const started = d.clock();
     const outcome: RunOutcome = await executeRun({

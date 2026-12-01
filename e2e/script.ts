@@ -47,16 +47,19 @@ export function script(f: Faux, calls: string[]): void {
           const l = /held unpushed work from job (\S+); moved to (\S+?)\. Found/.exec(spawned);
           const left = l ? [l[0], l[2], l[1]] : null;
           return left
-            ? f.call("matrix_send", { room: "sir", body: `Lead a: slot ${slot} held unpushed work of job ${left[2]}; it was moved to ${left[1]}. The ball for that work is with you.`, mentions: [LEAD], needs: "action" })
+            ? f.call("matrix_send", { room: "work", lead: "a", body: `Lead a: slot ${slot} held unpushed work of job ${left[2]}; it was moved to ${left[1]}. The ball for that work is with you.`, mentions: [LEAD], needs: "action" })
             : f.call("dispatch_answer", { id: id(/^- (\$\S+) \[priority/m), outcome: "started", worker: slot });
         },
         () => (/ATTENTION/.test(text(results[0])) ? f.call("dispatch_answer", { id: id(/^- (\$\S+) \[priority/m), outcome: "started", worker: slot }) : f.say("done")),
       ];
     } else if (!lead && users.includes(`[${LEAD}, event`)) {
-      // a lead's report to the owner at the top level of #sir: the program wakes the superagent to check it, and the check
-      // says nothing when the report stands
+      // a lead's report in its work room: the superagent checks it and tells the owner in #sir
       kind = "sa-check";
-      steps = [f.call("task_query", { view: "leads" }), f.say("checked: the report matches the worker's answer and the lead's step")];
+      steps = [f.call("task_query", { view: "leads" }), f.call("matrix_send", { room: "owner", body: "Lead a's report received and checked: the worker's answer and the step agree.", mentions: [OWNER] })];
+    } else if (lead && users.includes("psst, lead")) {
+      // a colleague in a room of two needs no mention: the lead hears it as data
+      kind = "lead-a2a";
+      steps = [f.call("matrix_send", { body: "Noted.", mentions: [] }), f.say("done")];
     } else if (!lead && users.includes("[owner, event") && users.includes("Note ")) {
       kind = "sa-note";
       const m = [...users.matchAll(/\[owner, event (\$\S+)\]\nNote (\w+):/g)].pop()!; // the item this run was woken with: the last one
@@ -68,7 +71,7 @@ export function script(f: Faux, calls: string[]): void {
       steps = [
         f.call("matrix_send", { room: "owner", body: crash ? "On it: lead a takes the crash." : "On it: lead a takes the flaky test.", mentions: [] }),
         f.call("task_plan", { instruction: id(/\[owner, event (\$\S+)\]/), title: crash ? "Look into the crash" : "Fix the flaky test", steps: [{ title: crash ? "Look into the crash in org/repo" : "Fix the flaky test in org/repo", owner: "lead:a", done_when: { type: "owner_confirms" } }] }),
-        f.call("matrix_send", { room: "owner", body: `Lead a: please take ${crash ? "the crash CRASH" : "the flaky test"} in org/repo (step sa:p${n}.1).`, mentions: [LEAD], needs: "action" }),
+        f.call("matrix_send", { room: "work", lead: "a", body: `Lead a: please take ${crash ? "the crash CRASH" : "the flaky test"} in org/repo (step sa:p${n}.1).`, mentions: [LEAD], needs: "action" }),
       ];
     } else if (lead && users.includes("no longer runs")) {
       // the stall check of the lead's own program: its worker is gone and nobody posted
@@ -77,18 +80,18 @@ export function script(f: Faux, calls: string[]): void {
       kind = "lead-gone";
       steps = [
         f.call("task_update", { step, notes: `The program saw that worker ${w} no longer runs; the ball is with this lead.` }),
-        f.call("matrix_send", { report: true, body: `Report: the program says ${w} is gone; I have the ball.`, mentions: [OWNER] }),
+        f.call("matrix_send", { report: true, body: `Report: the program says ${w} is gone; I have the ball.`, mentions: [SA], needs: "action" }),
       ];
     } else if (lead && users.includes("The worker stopped:")) {
       kind = "lead-crashed";
       steps = [
         f.call("task_update", { step: "p2.1", to: "active", notes: "The worker crashed (exit 3); the ball is back with this lead." }),
-        f.call("matrix_send", { report: true, body: "Report: the worker for the crash crashed; I have the ball and will retry.", mentions: [OWNER] }),
+        f.call("matrix_send", { report: true, body: "Report: the worker for the crash crashed; I have the ball and will retry.", mentions: [SA], needs: "action" }),
       ];
     } else if (lead && users.includes("done 1:")) {
       kind = "lead-report";
       const job = /Job (\S+) for a \(step (\S+)\)/.exec(users);
-      steps = [f.call("matrix_send", { report: true, body: `Report: ${job?.[1]} finished step ${job?.[2]} in org/repo.`, mentions: [OWNER] })];
+      steps = [f.call("matrix_send", { report: true, body: `Report: ${job?.[1]} finished step ${job?.[2]} in org/repo.`, mentions: [SA], needs: "action" })];
     } else if (lead && users.includes("held unpushed work")) {
       kind = "lead-leftover";
       steps = [f.call("task_update", { step: "p2.1", notes: "The archived work of the crashed job is to be looked at; ball with this lead." }), f.call("matrix_send", { body: "Noted: I will look at the archived work.", mentions: [] })];

@@ -190,18 +190,18 @@ const cap = (s: string, n = 60_000) => (s.length > n ? s.slice(0, n) + "\n[trunc
 
 /**
  * A lead writes to Matrix in two ways and nowhere else: a reply in the thread it was woken in (to the room that
- * thread lives in), and a report, a new top-level message in `#sir`, the shared room. A run the program started
- * (a ready step, a worker event) has no thread, so everything it sends is a report. A lead posts the results of its
- * repositories itself, not through the superagent.
+ * thread lives in), and a report, a new top-level message in its own work room, where the superagent reads it. A run the
+ * program started (a ready step, a worker event) has no thread, so everything it sends is a report. The superagent tells
+ * the owner: #sir holds the owner and the superagent only.
  */
 const leadReply = (ctx: LeadContext) =>
-  mk("matrix_send", "Reply in the thread you were woken in, or with `report: true` post a new message in #sir (the shared room): results of your repositories, a worker request, a question to the owner. With `instruction` (the event id of an owner message in your memory) answer the owner where they asked, in that message's own thread (their DM, or #sir), whatever woke you. A run without a thread can only report. You cannot write anywhere else. `mentions` is required: the Matrix ids to wake (whoever must act on it), [] for nobody.",
-    Type.Object({ body: Type.String(), mentions: Type.Array(Type.String(), { description: "Matrix user ids this message wakes; [] for nobody" }), needs: NEEDS, report: opt(Type.Boolean({ description: "a new top-level message in #sir instead of a thread reply" })), instruction: opt(Type.String({ description: "the owner's message (event id) this answers: the message goes into that message's own thread, in the room it was written in (their DM or #sir), whatever woke you" })) }),
+  mk("matrix_send", "Reply in the thread you were woken in, or with `report: true` post a new top-level message in your work room, mentioning the superagent: the result of your repositories, a worker request, a question. With `instruction` (the event id of an owner message in your memory) answer the owner where they asked (their DM), whatever woke you. A run without a thread can only report. You cannot write anywhere else. `mentions` is required: the Matrix ids to wake (whoever must act on it), [] for nobody.",
+    Type.Object({ body: Type.String(), mentions: Type.Array(Type.String(), { description: "Matrix user ids this message wakes; [] for nobody" }), needs: NEEDS, report: opt(Type.Boolean({ description: "a new top-level message in your work room instead of a thread reply" })), instruction: opt(Type.String({ description: "the owner's message (event id) this answers: the message goes into that message's own thread, in the room it was written in (their DM), whatever woke you" })) }),
     async (a) => {
       const asked = a.instruction ? ctx.memory.instructions().find((i) => i.event_id === a.instruction) : undefined;
       if (a.instruction && (!asked?.room || !asked.thread)) throw new Error(`no owner instruction ${a.instruction} with a known room and thread in your memory`);
       const reply = asked ? true : !a.report && ctx.thread && ctx.replyRoom;
-      const roomId = asked ? asked.room! : reply ? ctx.replyRoom! : ctx.cfg.project.matrix.ownerRoom;
+      const roomId = asked ? asked.room! : reply ? ctx.replyRoom! : (ctx.workRoom ?? ctx.cfg.project.matrix.ownerRoom);
       const threadRoot = asked ? asked.thread : reply ? ctx.thread : undefined;
       const text = await postChecked(ctx, { roomId, threadRoot, body: a.body, mentions: a.mentions, needs: a.needs }, true);
       if (text.startsWith("sent ")) ctx.onOwnerReply();
@@ -283,27 +283,27 @@ const leadCiLogs = (ctx: LeadContext) =>
     async (a) => cap(await ctx.reader.ciLogs(leadRepo(ctx, a.repo, "read"), a.number)));
 
 /**
- * Ask the superagent for a worker. Two records, one fact: the request is posted in `#sir` mentioning the superagent
- * (the owner reads it there, and the superagent's dispatch lane is built from it), and recorded as an event on the
- * lead's OWN ledger, so a restart does not forget what the lead is waiting for. A request identical to one still
- * open is not posted again: the answer names the open one.
+ * Ask the superagent for a worker. Two records, one fact: the request is posted in the lead's own work room, mentioning
+ * the superagent (the superagent's dispatch lane is built from it), and recorded as an event on the lead's OWN ledger,
+ * so a restart does not forget what the lead is waiting for. A request identical to one still open is not posted
+ * again: the answer names the open one.
  */
 const workerRequest = (ctx: LeadContext) =>
-  mk("worker_request", "Ask the superagent for a worker: kind, repository (one of yours), the step it serves (one of your ledger's), its priority (1 is most urgent, default 5) and the brief. Posted in #sir; the superagent's dispatch lane answers there with the worker's name, or a reason and when it will look again. The same request while one is open is not posted twice.",
+  mk("worker_request", "Ask the superagent for a worker: kind, repository (one of yours), the step it serves (one of your ledger's), its priority (1 is most urgent, default 5) and the brief. Posted in your work room; the superagent's dispatch lane answers there with the worker's name, or a reason and when it will look again. The same request while one is open is not posted twice.",
     Type.Object({ kind: Type.String(), repo: Type.String(), step: opt(Type.String()), priority: opt(Type.Integer({ minimum: 1, maximum: 9 })), brief: Type.String() }),
     async (a) => {
       leadRepo(ctx, a.repo, "write");
       if (a.step && !ctx.ledger.step(a.step)) throw new LedgerError(`no such step: ${a.step}`);
       const priority = a.priority ?? DEFAULT_PRIORITY;
       const same = ctx.ledger.workerRequests().find((r) => !r.outcome && r.kind === a.kind && r.repo === a.repo && r.step === a.step && r.priority === priority && r.brief === a.brief);
-      if (same) return text({ requested: same.id, duplicate: true, note: "an identical request is still open; the superagent answers it in #sir" });
+      if (same) return text({ requested: same.id, duplicate: true, note: "an identical request is still open; the superagent answers it in your work room" });
       const superagent = ctx.superagentId ?? ctx.cfg.project.matrix.accountId;
       const { eventId } = await ctx.matrix.send({
-        roomId: ctx.cfg.project.matrix.ownerRoom, mentions: [superagent],
+        roomId: ctx.workRoom ?? ctx.cfg.project.matrix.ownerRoom, mentions: [superagent],
         body: formatRequest({ lead: ctx.actor.replace(/^lead:/, ""), kind: a.kind, repo: a.repo, step: a.step, priority, brief: a.brief }),
       });
       ctx.ledger.recordWorkerRequest({ id: eventId, kind: a.kind, repo: a.repo, step: a.step, priority, brief: a.brief }, ctx.actor);
-      return text({ requested: eventId, priority, note: "posted in #sir; the answer comes there, in this request's thread" });
+      return text({ requested: eventId, priority, note: "posted in your work room; the answer comes there, in this request's thread" });
     });
 
 const prMerge = (ctx: LeadContext) =>
@@ -430,9 +430,10 @@ function matrixAndGh(ctx: ToolContext): AgentTool<any>[] {
       Type.Object({ room: Type.String({ description: '"owner" (the owner\'s conversation: #sir, or the DM this run began in), "sir" (the shared room, whatever this run began in) or "work" (a lead\'s work room, where its job threads are; name `lead` when there are several)' }), lead: opt(Type.String({ description: "with room work: the lead's name (a, or lead:a)" })), thread: opt(Type.String()), body: Type.String(), mentions: Type.Array(Type.String(), { description: "Matrix user ids this message wakes; [] for nobody" }), needs: NEEDS }),
       async (a) => {
         const room = roomId(ctx, a.room, a.lead);
-        // The owner reads #sir and the DM as a timeline: an answer to the owner is top-level, not a thread reply. A run woken
-        // by a colleague keeps its thread (the lead follows up there).
-        const thread = a.thread ?? (a.room === "owner" && !ctx.ownerThread ? ctx.thread : undefined);
+        // #sir and the DM are the owner's timeline: a message there is top-level, except the answer to a colleague's message
+        // (a lead's), which stays in that message's thread. In a work room a message starts a thread; a follow-up to a job
+        // passes its thread explicitly.
+        const thread = a.thread ?? (a.room === "owner" && ctx.colleagueThread && ctx.wokenRoom === ctx.cfg.project.matrix.ownerRoom ? ctx.thread : undefined);
         const text = await postChecked(ctx, { roomId: room, threadRoot: thread, body: a.body, mentions: a.mentions, needs: a.needs }, a.room === "owner");
         if (a.room === "owner" && text.startsWith("sent ")) ctx.onOwnerReply();
         return text;
@@ -631,7 +632,7 @@ export function dispatchTools(ctx: Pick<ToolContext, "cfg" | "matrix" | "threadL
   return [
     mk("dispatch_pending", "The open worker requests, most urgent first (priority, then age). Includes the ones you told to wait.", Type.Object({}),
       () => book.pending().map(describeRequest).join("\n") || "(none)"),
-    mk("dispatch_answer", "Answer one worker request in #sir, in its thread, mentioning its lead. outcome `started`: give `worker` (the name worker_spawn returned). `waiting`: give `reason` and `look_again_minutes` (when you will look again; the stall check reports it if you do not). `refused`: give `reason`; the request is closed.",
+    mk("dispatch_answer", "Answer one worker request where it was asked (the lead's work room), in its thread, mentioning its lead. outcome `started`: give `worker` (the name worker_spawn returned). `waiting`: give `reason` and `look_again_minutes` (when you will look again; the stall check reports it if you do not). `refused`: give `reason`; the request is closed.",
       Type.Object({ id: Type.String(), outcome: Type.Union([Type.Literal("started"), Type.Literal("waiting"), Type.Literal("refused")]), worker: opt(Type.String()), reason: opt(Type.String()), look_again_minutes: opt(Type.Integer({ minimum: 1 })) }),
       async (a) => {
         const r = book.get(a.id);
@@ -652,7 +653,8 @@ export function dispatchTools(ctx: Pick<ToolContext, "cfg" | "matrix" | "threadL
           if (!a.reason) throw new Error("refused needs a reason");
           msg = `Request ${r.id} (${what}): refused: ${a.reason}`;
         }
-        const room = ctx.cfg.project.matrix.ownerRoom;
+        // The answer goes where the request was asked: the lead's work room, in the request's thread.
+        const room = r.room ?? ctx.cfg.project.matrix.ownerRoom;
         const { eventId } = await ctx.matrix.send({ roomId: room, threadRoot: r.id, body: formatAnswer(r.id, a.outcome, msg), mentions: [r.sender] });
         ctx.threadLog.add(r.id, { eventId, senderId: ctx.cfg.project.matrix.accountId, timestampMs: now.getTime(), body: msg, from: "agent" });
         if (a.outcome === "waiting") book.wait(r.id, new Date(now.getTime() + a.look_again_minutes! * 60_000), now);

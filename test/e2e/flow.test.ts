@@ -62,11 +62,18 @@ function script(f: ReturnType<typeof faux>, calls: string[]) {
       steps = [
         f.call("matrix_send", { room: "owner", body: "On it: lead a takes the flaky test.", mentions: [] }),
         f.call("task_plan", { instruction: id(/\[owner, event (\$\S+)\]/), title: "Fix the flaky test", steps: [{ title: "Fix the flaky test in org/repo", owner: "lead:a", done_when: { type: "owner_confirms" } }] }),
-        f.call("matrix_send", { room: "owner", body: "Lead a: please take the flaky test in org/repo (step sa:p1.1).", mentions: [LEAD], needs: "action" }),
+        f.call("matrix_send", { room: "work", lead: "a", body: "Lead a: please take the flaky test in org/repo (step sa:p1.1).", mentions: [LEAD], needs: "action" }),
+      ];
+    } else if (!lead && users.includes(`[${LEAD}, event`)) {
+      // the lead's report in its work room: the superagent checks it and tells the owner in #sir
+      kind = "sa-check";
+      steps = [
+        f.call("task_query", { view: "leads" }),
+        f.call("matrix_send", { room: "owner", body: "Lead a's worker finished the flaky test in org/repo.", mentions: [OWNER] }),
       ];
     } else if (lead && users.includes("done 1:")) {
       kind = "lead-report";
-      steps = [f.call("matrix_send", { report: true, body: "Report: the worker finished the flaky-test job in org/repo.", mentions: [OWNER] })];
+      steps = [f.call("matrix_send", { report: true, body: "Report: the worker finished the flaky-test job in org/repo.", mentions: [SA], needs: "action" })];
     } else if (lead && users.includes(`[${SA}, event`)) {
       kind = "lead-ask";
       steps = [
@@ -129,7 +136,7 @@ describe.skipIf(!hasTmux)("the basic flow, end to end", () => {
     await hs.start();
     for (const u of [OWNER, SA, LEAD]) hs.addUser(u);
     hs.createRoom(SIR, [OWNER, SA, LEAD]);
-    hs.createRoom(WORK, [LEAD, SA]);
+    hs.createRoom(WORK, [LEAD, SA, OWNER]); // the owner reads the work room; a room of two would be a DM
 
     // the configuration of the project: the appservice backend for both programs, one lead with its own work room
     const config = makeConfigDir({
@@ -227,7 +234,7 @@ user = "${LEAD}"
     // the owner asks
     hs.say(OWNER, SIR, "Please get the flaky test in org/repo fixed.", { mentions: [SA] });
     try {
-      await until("the lead's report in #sir", () => hs.messages(SIR).some((e) => e.content.body?.includes("Report: the worker finished")));
+      await until("the superagent's report of the result in #sir", () => hs.messages(SIR).some((e) => e.content.body?.includes("Lead a's worker finished")));
     } catch (e) {
       throw new Error(`${(e as Error).message}\ncalls: ${calls.join(", ")}\n#sir: ${JSON.stringify(hs.messages(SIR).map((m) => [m.sender, m.content.body]))}\nwork: ${JSON.stringify(hs.messages(WORK).map((m) => [m.sender, m.content.body]))}\nserver: ${hs.requests.slice(-12).join(" | ")}\ndispatch.jsonl: ${existsSync(join(dispatcherDir, "dispatch.jsonl")) ? readFileSync(join(dispatcherDir, "dispatch.jsonl"), "utf8") : "(none)"}\ntmux: ${spawnSync("tmux", ["-L", sock, "list-sessions"]).stdout}\nworker: ${existsSync(join(home, "state", "here-w1", "log")) ? readFileSync(join(home, "state", "here-w1", "log"), "utf8").slice(-1500) : "(no log)"}\n${log.join("\n")}`);
     }
@@ -251,34 +258,33 @@ user = "${LEAD}"
 
   const shape = (e: { sender: string; content: any }) => ({ from: e.sender, to: e.content["m.mentions"]?.user_ids, thread: e.content["m.relates_to"]?.event_id, body: e.content.body });
 
-  it("#sir carries the whole conversation: the owner's ask, the plan's hand-off, the request, the answer, the report; every send names its mentions", () => {
+  it("#sir carries the owner's conversation only: the ask, the acknowledgement, and the superagent's report of the result", () => {
     const sir = hs.messages(SIR);
-    const [ask, ack, handoff, request, answerAck, answer, report] = (() => {
-      // arrival order of the lead's two replies and the superagent's answer is not fixed; the roles are
-      const by = (re: RegExp, from?: string) => sir.find((e) => re.test(e.content.body) && (!from || e.sender === from))!;
-      return [sir[0], by(/On it/), by(/please take the flaky test/), by(/dispatch-input: worker-request/), by(/Asked for a worker/), by(/lead-input: worker-answer/), by(/Report:/)];
-    })();
-    expect(sir).toHaveLength(7); // the lead does not answer "started": the program records it and makes no run for it
-    expect(shape(ask)).toEqual({ from: OWNER, to: [SA], thread: undefined, body: "Please get the flaky test in org/repo fixed." });
-    expect(shape(ack)).toEqual({ from: SA, to: [], thread: undefined, body: "On it: lead a takes the flaky test." });
+    expect(sir).toHaveLength(3); // no lead's message is here: requests and reports live in the work room
+    expect(shape(sir[0])).toEqual({ from: OWNER, to: [SA], thread: undefined, body: "Please get the flaky test in org/repo fixed." });
+    expect(shape(sir[1])).toEqual({ from: SA, to: [], thread: undefined, body: "On it: lead a takes the flaky test." });
+    expect(shape(sir[2])).toEqual({ from: SA, to: [OWNER], thread: undefined, body: `${OWNER} Lead a's worker finished the flaky test in org/repo.` });
+  });
+
+  it("the work room carries the hand-off and the lead's side: the request, the answer, the report; and the job thread", () => {
+    const work = hs.messages(WORK);
+    const by = (re: RegExp, from?: string) => work.find((e) => re.test(e.content.body) && (!from || e.sender === from))!;
+    const handoff = by(/please take the flaky test/), request = by(/dispatch-input: worker-request/), answerAck = by(/Asked for a worker/);
+    const answer = by(/lead-input: worker-answer/), report = by(/Report: the worker finished/);
+    const root = by(/Job here-w1/), workerAnswer = work.find((e) => e.sender === SLOT)!;
     expect(shape(handoff)).toEqual({ from: SA, to: [LEAD], thread: undefined, body: `${LEAD} Lead a: please take the flaky test in org/repo (step sa:p1.1).` });
     expect(shape(request)).toEqual({ from: LEAD, to: [SA], thread: undefined, body: `${SA} dispatch-input: worker-request\nlead: a\nkind: claude\nrepo: org/repo\nstep: p1.1\npriority: 3\n\n${BRIEF}` });
     expect(shape(answerAck)).toEqual({ from: LEAD, to: [], thread: handoff.event_id, body: "Asked for a worker." }); // the lead replies in the hand-off's thread
     expect(shape(answer)).toEqual({ from: SA, to: [LEAD], thread: request.event_id, body: `${LEAD} lead-input: worker-answer ${request.event_id} started\nRequest ${request.event_id} (claude for org/repo, step p1.1): worker here-w1 started. Its job thread is open in your work room with your brief: follow it there.` });
-    expect(shape(report)).toEqual({ from: LEAD, to: [OWNER], thread: undefined, body: `${OWNER} Report: the worker finished the flaky-test job in org/repo.` });
-  });
-
-  it("the work room has the job thread: the brief as the superagent, mentioning the slot only; the worker's answer mentions the lead", () => {
-    const [root, answer] = hs.messages(WORK);
-    expect(hs.messages(WORK)).toHaveLength(2);
+    expect(shape(report)).toEqual({ from: LEAD, to: [SA], thread: undefined, body: `${SA} Report: the worker finished the flaky-test job in org/repo.` });
     expect(shape(root)).toEqual({ from: SA, to: [SLOT], thread: undefined, body: `${SLOT} Job here-w1 for a (step p1.1).\n\n${BRIEF}` });
-    expect(shape(answer)).toEqual({ from: SLOT, to: [LEAD], thread: root.event_id, body: `done 1: [message from ${SA}, event ${root.event_id}]\n${root.content.body}` });
+    expect(shape(workerAnswer)).toEqual({ from: SLOT, to: [LEAD], thread: root.event_id, body: `done 1: [message from ${SA}, event ${root.event_id}]\n${root.content.body}` });
   });
 
   it("the slot's account was made through the appservice: registered, logged in, in the work room and nowhere else", () => {
     expect(hs.users.has(SLOT)).toBe(true);
     expect([...hs.tokens.values()].filter((u) => u === SLOT)).toHaveLength(1);
-    expect(hs.members(WORK).sort()).toEqual([LEAD, SA, SLOT].sort());
+    expect(hs.members(WORK).sort()).toEqual([LEAD, OWNER, SA, SLOT].sort());
     expect(hs.members(SIR)).not.toContain(SLOT);
     expect(hs.requests).toContain("POST /_matrix/client/v3/register");
     expect(hs.requests).toContain("POST /_matrix/client/v3/login");
@@ -287,7 +293,7 @@ user = "${LEAD}"
   it("the runner config in the slot has what the dispatcher was given, is private, and the token is in no log of the dispatcher", () => {
     const file = join(home, "projects", "workers", "here-w1", ".agent", "runner.json");
     const j = JSON.parse(readFileSync(file, "utf8"));
-    const root = hs.messages(WORK)[0].event_id;
+    const root = hs.messages(WORK).find((e) => /Job here-w1/.test(e.content.body))!.event_id;
     expect(statSync(file).mode & 0o777).toBe(0o600);
     expect({ ...j, access_token: "(token)" }).toEqual({
       homeserver: hs.url, user_id: SLOT, access_token: "(token)", room_id: WORK, thread_root: root, lead: LEAD, allowed_senders: [LEAD, SA], wake_budget: { max: 5, window_seconds: 600 },
@@ -302,16 +308,17 @@ user = "${LEAD}"
   });
 
   it("the scripted runs are exactly these, in this order of arrival", () => {
-    expect(calls.slice().sort()).toEqual(["lead-ask", "lead-report", "sa-dispatch", "sa-owner"]);
+    expect(calls.slice().sort()).toEqual(["lead-ask", "lead-report", "sa-check", "sa-dispatch", "sa-owner"]);
     expect(calls.indexOf("sa-owner")).toBeLessThan(calls.indexOf("lead-ask"));
     expect(calls.indexOf("lead-ask")).toBeLessThan(calls.indexOf("sa-dispatch"));
     expect(calls.indexOf("sa-dispatch")).toBeLessThan(calls.indexOf("lead-report"));
+    expect(calls.indexOf("lead-report")).toBeLessThan(calls.indexOf("sa-check"));
   });
 
   it("the ledgers: the superagent's step is the lead's; the lead's own step carries the request, answered as started; the request queue is closed", () => {
     expect(sa.ledger.steps().map((s) => [s.id, s.title, s.owner])).toEqual([["p1.1", "Fix the flaky test in org/repo", "lead:a"]]);
     expect(lead.ledger.steps().map((s) => [s.id, s.title, s.owner])).toEqual([["p1.1", "Fix the flaky test in org/repo", "lead:a"]]);
-    const request = hs.messages(SIR).find((e) => /dispatch-input/.test(e.content.body))!.event_id;
+    const request = hs.messages(WORK).find((e) => /dispatch-input/.test(e.content.body))!.event_id;
     expect(lead.ledger.workerRequests().map((r) => [r.id, r.kind, r.repo, r.step, r.priority, r.outcome])).toEqual([[request, "claude", "org/repo", "p1.1", 3, "started"]]);
     expect(lead.ledger.events().map((e) => e.type)).toEqual(["schema", "plan_created", "step_added", "worker_requested", "worker_request_answered"]);
     expect(sa.requests.get(request)).toMatchObject({ lead: "a", kind: "claude", repo: "org/repo", step: "p1.1", priority: 3, closed: { outcome: "started" } });

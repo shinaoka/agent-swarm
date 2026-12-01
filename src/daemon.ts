@@ -216,11 +216,12 @@ export class Daemon {
     try {
       const { matrix } = this.cfg.project;
       const rooms = [matrix.ownerRoom, ...workRoomsOf(this.cfg)];
-      // A DM (a room of the owner and the superagent alone, decided by the transport from its members): every owner message wakes it, and only the owner is heard.
+      // A room of two (a DM, or #sir once only the owner and the superagent are in it): every message from the other
+      // member wakes it, mention or not. An owner's message there is an instruction; a lead's is data.
       const dm = m.kind === "dm";
       if (!m.eventId || m.kind === "invite" || (!dm && !rooms.includes(m.roomId)) || this.cursors.value.handled.includes(m.eventId)) return this.finish(entry);
       const fromOwner = m.senderId === matrix.ownerId;
-      if (dm && !fromOwner) { this.log(`dropped ${m.eventId} from ${m.senderId} in a DM: only the owner is heard there`); return this.finish(entry); }
+      if (dm && !fromOwner && !this.isLead(m.senderId)) { this.log(`dropped ${m.eventId} from ${m.senderId} in a room of two: not a lead`); return this.finish(entry); }
       const msg = await this.o.matrix.getMessage(m.roomId, m.eventId);
       if (msg.body === null) return this.finish(entry);
       const root = m.threadRoot ?? m.eventId;
@@ -285,7 +286,7 @@ export class Daemon {
       this.log(`worker request ${m.eventId}: ignored, not from lead ${r.lead}`);
       return this.finish(entry);
     }
-    this.requests.add({ ...r, id: m.eventId!, sender: m.senderId, at: new Date(m.timestampMs).toISOString() });
+    this.requests.add({ ...r, id: m.eventId!, sender: m.senderId, room: m.roomId, at: new Date(m.timestampMs).toISOString() });
     this.cursors.value.handled.push(m.eventId!);
     this.finish(entry);
     this.wakeDispatch("a worker request arrived");
