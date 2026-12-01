@@ -172,6 +172,11 @@ koushi-memory/                   local git repository, no remote
   only if full-text proves too weak.
 - **git for review.** The owner can read with `git log` what the agent
   remembered, and revert it.
+  Each commit's author and committer is the role that wrote it
+  (`superagent`, `lead-<name>`). Commits are asynchronous, so they never block
+  another lane. "Nothing to commit" is normal; any other git failure (a lock,
+  a corrupt repository, a hook) is reported once to the run log (a lead also
+  records it in its own memory), never swallowed.
 
 This follows what other agent frameworks converged on: curated Markdown read
 at start (OpenClaw `MEMORY.md`, Hermes `MEMORY.md`), dated append-only logs

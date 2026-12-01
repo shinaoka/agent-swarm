@@ -24,7 +24,7 @@ import { cursorState, jobState, spendState } from "./state.js";
 import { SubagentRunner } from "./subagents.js";
 import { LeadContext, MergePort, WorkerRequestPort } from "./tools/context.js";
 import { buildLeadTools } from "./tools/index.js";
-import { Clock, Inbox, ensureDir, sleep, stamp, systemClock } from "./util.js";
+import { Clock, Inbox, dateOf, ensureDir, sleep, stamp, systemClock } from "./util.js";
 
 /** Where a lead's memory lives unless `--memory` says otherwise: `<project>-lead-<name>`, next to the configuration. */
 export const leadMemoryDir = (configDir: string, project: string, id: string): string => join(dirname(resolve(configDir)), `${project}-lead-${id}`);
@@ -176,6 +176,11 @@ export class LeadDaemon {
     claimMemory(o.memoryDir, o.lead);
     this.memory = new Memory(o.memoryDir, this.clock, `lead-${o.lead}`);
     this.memory.init();
+    // A git failure goes to the log and to the lead's own record (a file in its memory; appending does not commit).
+    this.memory.onGitError = (m) => {
+      this.log(m);
+      try { this.memory.append(`log/${dateOf(this.clock())}/memory-git-errors.md`, `- ${this.clock().toISOString()} ${m.replace(/\n/g, " ")}\n`); } catch { /* the log line above stands */ }
+    };
     this.ledger = new Ledger(o.memoryDir, this.clock);
     for (const i of this.memory.instructions()) this.ownerEventIds.add(i.event_id);
     this.ledger.ownerEvents = (id) => this.ownerEventIds.has(id);
@@ -472,7 +477,7 @@ export class LeadDaemon {
       "## Tool calls", ...[...counts].map(([n, c]) => `- ${n} × ${c}`), "", "## Last words", outcome.finalText || "(none)", "",
     ].join("\n");
     try { this.memory.append(this.memory.runLogPath(id), body); } catch (e) { this.log(`could not write the run log: ${e}`); }
-    this.memory.commit(`run ${id} (${lane})`);
+    await this.memory.commit(`run ${id} (${lane})`);
   }
 
   // ---- life cycle ---------------------------------------------------------------
@@ -489,6 +494,6 @@ export class LeadDaemon {
     this.abort.abort();
     this.stopTicks?.();
     await this.lanes.idle();
-    this.memory.commit("stop");
+    await this.memory.commit("stop");
   }
 }

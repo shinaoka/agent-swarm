@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import {
   closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync,
 } from "node:fs";
@@ -10,11 +10,25 @@ import { Clock, appendJsonl, dateOf, ensureDir, readJsonl, stamp, systemClock } 
 const DIRS = ["ledger/decisions", "ledger/verdicts", "proposals", "log", "gates", "runs", "threads", "tasks"];
 const INDEXED = [/^MEMORY\.md$/, /^handoff\.md$/, /^instructions\.jsonl$/, /^ledger\//, /^proposals\//, /^log\//, /^gates\//, /^threads\//];
 
+/** Runs `git` with these arguments; rejects with an error carrying `code` and `stderr` when it exits non-zero. */
+export type GitRunner = (args: string[], env: Record<string, string>) => Promise<{ stdout: string; stderr: string }>;
+
+export const execGit: GitRunner = (args, env) =>
+  new Promise((res, rej) => {
+    execFile("git", args, { env: { ...process.env, ...env, LC_ALL: "C" } }, (err, stdout, stderr) => {
+      if (err) rej(Object.assign(err, { stderr: String(stderr) }));
+      else res({ stdout: String(stdout), stderr: String(stderr) });
+    });
+  });
+
 export class Memory {
   readonly root: string;
   private db?: DatabaseSync;
-  /** `author` signs the git commits: the role (`superagent`, `lead-<name>`). */
-  constructor(root: string, private clock: Clock = systemClock, private author = "superagent") {
+  /** Where a git failure other than "nothing to commit" is reported; set by the owner of the memory (its run log). */
+  onGitError: (message: string) => void = (m) => console.error(`[memory] ${m}`);
+  private gitQueue: Promise<void> = Promise.resolve();
+  /** `author` signs the git commits (author and committer): the role (`superagent`, `lead-<name>`). */
+  constructor(root: string, private clock: Clock = systemClock, private author = "superagent", private git: GitRunner = execGit) {
     this.root = resolve(root);
   }
 
@@ -27,13 +41,6 @@ export class Memory {
     // The state files are derived and stay out of git.
     const ign = join(this.root, ".gitignore");
     if (!existsSync(ign)) writeFileSync(ign, "tasks/state.sqlite*\nindex.sqlite*\n*.lock\n");
-    if (!existsSync(join(this.root, ".git"))) {
-      try {
-        execFileSync("git", ["-C", this.root, "init", "-q"], { stdio: "ignore" });
-      } catch {
-        /* no git: the memory still works, the owner just loses `git log` */
-      }
-    }
   }
 
   path(rel: string): string {
@@ -110,13 +117,38 @@ export class Memory {
     return [...latest.values()];
   }
 
-  /** Commit what changed, so `git log` shows what the agent remembered. Best effort. */
-  commit(message: string): void {
+  /**
+   * Commit what changed, so `git log` shows what the agent remembered. Asynchronous (other lanes keep running) and
+   * serialised (two lanes never race for the index lock). "Nothing to commit" is normal; any other git failure is
+   * reported once through `onGitError`. Never throws.
+   */
+  commit(message: string): Promise<void> {
+    const next = this.gitQueue.then(() => this.commitNow(message));
+    this.gitQueue = next;
+    return next;
+  }
+
+  private async commitNow(message: string): Promise<void> {
+    const env = {
+      GIT_AUTHOR_NAME: this.author, GIT_AUTHOR_EMAIL: `${this.author}@localhost`,
+      GIT_COMMITTER_NAME: this.author, GIT_COMMITTER_EMAIL: `${this.author}@localhost`,
+    };
+    const g = (...args: string[]) => this.git(["-C", this.root, ...args], env);
+    let cmd = "git";
     try {
-      execFileSync("git", ["-C", this.root, "add", "-A"], { stdio: "ignore" });
-      execFileSync("git", ["-C", this.root, "-c", `user.name=${this.author}`, "-c", `user.email=${this.author}@localhost`, "commit", "-q", "-m", message], { stdio: "ignore" });
-    } catch {
-      /* nothing to commit, or no git */
+      if (!existsSync(join(this.root, ".git"))) { cmd = "git init"; await g("init", "-q"); }
+      cmd = "git add"; await g("add", "-A");
+      try {
+        cmd = "git diff --cached"; await g("diff", "--cached", "--quiet");
+        return; // exit 0: nothing to commit
+      } catch (e) {
+        if ((e as { code?: unknown }).code !== 1) throw e; // exit 1: there are changes
+      }
+      cmd = "git commit"; await g("commit", "-q", "-m", message);
+    } catch (e) {
+      const err = e as { stderr?: string; message?: string };
+      const detail = (err.stderr ?? "").trim() || err.message || String(e);
+      try { this.onGitError(`memory ${this.root}: ${cmd} failed (${message}): ${detail}`); } catch { /* reporting must not throw */ }
     }
   }
 

@@ -1,8 +1,16 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
-import { Memory } from "../src/memory.js";
+import { describe, expect, it, vi } from "vitest";
+import { GitRunner, Memory } from "../src/memory.js";
 import { tmp } from "./helpers.js";
+
+const syncCalls = vi.hoisted(() => ({ n: 0 }));
+vi.mock("node:child_process", async (orig) => {
+  const cp = await orig<typeof import("node:child_process")>();
+  const trap = (f: (...a: any[]) => any) => (...a: any[]) => (syncCalls.n++, f(...a));
+  return { ...cp, execFileSync: trap(cp.execFileSync), execSync: trap(cp.execSync), spawnSync: trap(cp.spawnSync) };
+});
 
 const clock = () => new Date("2026-03-01T09:08:07Z");
 const mem = () => { const m = new Memory(tmp(), clock); m.init(); return m; };
@@ -10,7 +18,7 @@ const mem = () => { const m = new Memory(tmp(), clock); m.init(); return m; };
 describe("memory layout", () => {
   it("creates the layout of the design, with a git repository", () => {
     const m = mem();
-    for (const p of ["MEMORY.md", "handoff.md", "ledger/decisions", "ledger/verdicts", "proposals", "log", "gates", "runs", "threads", "tasks", ".git"]) {
+    for (const p of ["MEMORY.md", "handoff.md", "ledger/decisions", "ledger/verdicts", "proposals", "log", "gates", "runs", "threads", "tasks"]) {
       expect(existsSync(join(m.root, p)), p).toBe(true);
     }
     expect(readFileSync(join(m.root, ".gitignore"), "utf8")).toContain("index.sqlite");
@@ -76,5 +84,66 @@ describe("memory search", () => {
     expect(again.reindex()).toBe(3); // MEMORY.md, handoff.md, the log
     expect(again.search("alpha").map((r) => r.path)).toEqual(["log/2026-03-01/r1.md"]);
     expect(again.search("transcript")).toEqual([]);
+  });
+});
+
+describe("memory git", () => {
+  const log = (m: Memory, fmt: string) => execFileSync("git", ["-C", m.root, "log", `--format=${fmt}`], { encoding: "utf8" }).trim();
+
+  it("the author and the committer of a commit are the role", async () => {
+    const root = tmp();
+    const sa = new Memory(root, clock, "superagent"); sa.init();
+    const lead = new Memory(root, clock, "lead-docs");
+    sa.create("proposals/a.md", "a"); await sa.commit("one");
+    lead.create("proposals/b.md", "b"); await lead.commit("two");
+    expect(log(sa, "%an|%cn|%ae")).toBe("lead-docs|lead-docs|lead-docs@localhost\nsuperagent|superagent|superagent@localhost");
+  });
+
+  it("'nothing to commit' is quiet: no error, no report", async () => {
+    const m = mem(); const reports: string[] = []; m.onGitError = (x) => reports.push(x);
+    m.create("proposals/a.md", "a");
+    await m.commit("one"); await m.commit("again, no change");
+    expect(reports).toEqual([]);
+    expect(log(m, "%s")).toBe("one");
+  });
+
+  it("a real failure is reported once, with stderr, and does not throw", async () => {
+    const calls: string[][] = [];
+    const runner: GitRunner = async (args) => {
+      calls.push(args);
+      if (args.includes("commit")) throw Object.assign(new Error("exit 128"), { code: 128, stderr: "fatal: unable to create index.lock\n" });
+      if (args.includes("diff")) throw Object.assign(new Error("exit 1"), { code: 1, stderr: "" });
+      return { stdout: "", stderr: "" };
+    };
+    const m = new Memory(tmp(), clock, "lead-x", runner); m.init();
+    const reports: string[] = []; m.onGitError = (x) => reports.push(x);
+    await expect(m.commit("run 1")).resolves.toBeUndefined();
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toContain("git commit failed");
+    expect(reports[0]).toContain("unable to create index.lock");
+  });
+
+  it("a failure of another command (add) is also reported, once", async () => {
+    const m = new Memory(tmp(), clock, "superagent", async () => { throw Object.assign(new Error("boom"), { code: 128, stderr: "corrupt" }); });
+    m.init();
+    const reports: string[] = []; m.onGitError = (x) => reports.push(x);
+    await m.commit("x");
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toContain("corrupt");
+  });
+
+  it("is asynchronous: it goes through the injected async runner and never a sync API", async () => {
+    syncCalls.n = 0;
+    const seen: string[] = [];
+    const m = new Memory(tmp(), clock, "superagent", async (args, env) => { seen.push(`${env.GIT_AUTHOR_NAME}:${args[2]}`); return { stdout: "", stderr: "" }; });
+    m.init();
+    const p = m.commit("x");
+    expect(p).toBeInstanceOf(Promise);
+    await p;
+    expect(seen).toContain("superagent:init");
+    expect(seen).toContain("superagent:add");
+    const real = mem(); real.create("proposals/a.md", "a");
+    await real.commit("real"); // the default runner too
+    expect(syncCalls.n).toBe(0);
   });
 });
