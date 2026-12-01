@@ -3,7 +3,8 @@ import { join } from "node:path";
 import { StreamFn } from "@mariozechner/pi-agent-core";
 import { Model } from "@mariozechner/pi-ai";
 import { resolveModel } from "./model.js";
-import { CustomModel, LoadedConfig, leadUserId, loadConfig } from "./config.js";
+import { CustomModel, LoadedConfig, ScheduleJob, leadUserId, loadConfig, scheduleProblems } from "./config.js";
+import { ScheduleBook } from "./agent-schedules.js";
 import { GateRunner, gateExitCode, makeGateRunner } from "./gates/run.js";
 import { GhCli, GithubApi, GithubReader, HttpRegistry, PackageRegistry } from "./github.js";
 import { Dispatch, Lanes } from "./lanes.js";
@@ -25,7 +26,7 @@ import { cursorState, jobState, spendState } from "./state.js";
 import { SubagentRunner } from "./subagents.js";
 import { WorkerPort } from "./tools/context.js";
 import { RequestBook, parseRequest, describeRequest } from "./worker-requests.js";
-import { Clock, sleep, systemClock } from "./util.js";
+import { Clock, dateOf, sleep, systemClock } from "./util.js";
 
 export interface DaemonOptions {
   configDir: string;
@@ -81,6 +82,8 @@ export class Daemon {
   readonly subagents: SubagentRunner;
   readonly clock: Clock;
   readonly spend: Spend;
+  /** The schedules the superagent made itself (`schedules/events.jsonl` of its memory). */
+  readonly book: ScheduleBook;
   private cursors;
   private threadLog: ThreadLog;
   private gh: GithubApi & GithubReader;
@@ -124,32 +127,44 @@ export class Daemon {
     this.ledger.ownerEvents = (id) => this.ownerEventIds.has(id);
     this.ledger.ownerEventLookup = (id) => { const i = this.memory.instructions().find((x) => x.event_id === id); return i ? { thread: i.thread, time: i.time, body: i.body } : undefined; };
 
-    const gateRunner = o.gateRunner ?? makeGateRunner(o.configDir, this.gh, this.cfg.project.github.members);
+    this.book = new ScheduleBook({ memory: this.memory, clock: this.clock, agent: "superagent", cfg: () => this.cfg, repos: () => this.cfg.project.repositories, onChange: () => this.applyJobs(), log: this.log });
+    const gateRunner = o.gateRunner ?? makeGateRunner(o.configDir, this.gh, {
+      members: this.cfg.project.github.members, memory: this.memory, clock: this.clock, scratchRoot: join(o.stateDir, "gate-scratch"),
+      limits: () => ({ timeoutMs: this.cfg.project.schedules.scriptTimeoutSeconds * 1000, maxBytes: this.cfg.project.schedules.scriptOutputBytes }),
+      log: (line) => this.memory.append(`log/${dateOf(this.clock())}/scripts.md`, line + "\n"),
+    });
     this.world = { gh: this.gh, packages: o.packages ?? new HttpRegistry(), gate: gateExitCode(gateRunner), ...(o.workers ? { workerAlive: workerAliveFrom(o.workers, this.clock) } : {}) };
     const resolve = o.resolveModel ?? ((spec: string) => defaultResolveModel(spec, this.cfg.project.custom));
 
+    const self = this;
     this.subagents = new SubagentRunner({
-      cfg: this.cfg, memory: this.memory, ledger: this.ledger, gh: this.gh, reader: this.gh, clock: this.clock, spend: this.spend,
+      // Read at each start: a role added to the configuration is found without a restart.
+      get cfg() { return self.cfg; }, memory: this.memory, ledger: this.ledger, gh: this.gh, reader: this.gh, clock: this.clock, spend: this.spend,
       resolveModel: resolve, streamFn: o.streamFn, log: this.log,
-      deliver: (thread, item) => this.lanes.dispatch(thread ? `thread:${thread}` : "job:system", item),
+      deliver: (thread, item, lane) => this.lanes.dispatch(lane ?? (thread ? `thread:${thread}` : "job:system"), item),
     });
     const deps: SessionDeps = {
       getConfig: () => this.cfg, memory: this.memory, ledger: this.ledger, gh: this.gh, matrix: o.matrix, threadLog: this.threadLog,
-      cursors: this.cursors, subagents: this.subagents, workers: o.workers && this.recordGrants(o.workers), requests: this.requests, stateDir: o.stateDir, clock: this.clock, spend: this.spend,
+      cursors: this.cursors, subagents: this.subagents, schedules: this.book, workers: o.workers && this.recordGrants(o.workers), requests: this.requests, stateDir: o.stateDir, clock: this.clock, spend: this.spend,
       resolveModel: resolve, streamFn: o.streamFn, log: this.log, onHandled: (items) => { this.settleWake(items); this.markHandled(items); }, onFailed: (items, error) => { this.settleWake(items); this.markFailed(items, error); }, signal: this.abort.signal,
     };
     this.lanes = makeLanes(deps);
     this.scheduler = new Scheduler({
       memory: this.memory, state: jobState(o.stateDir), clock: this.clock, runGate: gateRunner, log: this.log,
-      busy: (id) => this.lanes.isBusy(`job:${id}`),
+      busy: (id) => this.lanes.isBusy(`job:${id}`) || this.subagents.runningFor(`job:${id}`),
       start: ({ job, text }) => this.lanes.dispatch(`job:${job.id}`, { kind: "gate", text }),
+      // The raw output goes to the subagent; its result comes back to the job's lane as an event.
+      startSubagent: ({ job, text }) => this.subagents.start({ role: job.subagent!, task: text, parentRun: `job:${job.id}`, lane: `job:${job.id}` }),
     });
+    for (const p of scheduleProblems(this.cfg)) this.log(`ERROR ${p}`);
     this.applyJobs();
   }
 
   private jobs(): Job[] {
     const c = this.cfg;
-    const gates: Job[] = c.schedules.map((s) => ({ id: s.id, schedule: s.schedule, gate: s.gate, prompt: s.prompt, report: s.report }));
+    // Only the jobs this program owns; a lead's jobs are that lead's program's. The agent's own come after the configuration's, which win on a clash.
+    const mine: ScheduleJob[] = [...c.schedules.filter((s) => s.owner === "superagent"), ...this.book.active().filter((j) => !c.schedules.some((s) => s.id === j.id))];
+    const gates: Job[] = mine.map((s) => ({ id: s.id, schedule: s.schedule, gate: s.gate, prepare: s.prepare, subagent: s.subagent, owner: s.owner, prompt: s.prompt, report: s.report }));
     return [
       ...gates,
       { id: "stall-check", schedule: "*/10 * * * *", prompt: "", report: "on-change", internal: () => this.stallTick() },
@@ -168,6 +183,7 @@ export class Daemon {
     if (next.fingerprint === this.cfg.fingerprint) return false;
     this.cfg = next;
     this.ledger.kinds = loadKinds(this.o.configDir);
+    for (const p of scheduleProblems(next)) this.log(`ERROR ${p}`);
     this.applyJobs();
     this.log(`configuration changed (rules ${next.rulesHash.slice(0, 12)}): schedules reloaded`);
     return true;

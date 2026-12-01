@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "smol-toml";
+import { parseGateRef } from "./gates/ref.js";
 
 /** `[models.custom]`: a model pi-ai's registry does not know (or knows differently). */
 export interface CustomModel {
@@ -81,16 +82,26 @@ export interface ProjectConfig {
   /** Logins counted as `member` by github-patrol. Empty: the repository owner. */
   github: { members: string[] };
   digestCron: string;
+  /** `[schedules]`: limits on what agents make and run themselves. */
+  schedules: { maxPerAgent: number; scriptTimeoutSeconds: number; scriptOutputBytes: number };
 }
 
 export interface ScheduleJob {
   id: string; // file name without extension
   name: string;
+  /** Who runs it and hears the result: `superagent` (default) or `lead:<id>`. */
+  owner: string;
   schedule: string;
   gate: string;
+  /** A script that receives the gate's output on stdin; its stdout is what the subagent or the owner gets. */
+  prepare?: string;
+  /** A subagent role (`subagents/<role>.toml`, result `text`): the changed output goes to it, not to the owner. */
+  subagent?: string;
   prompt: string;
   report: "on-change" | "always";
 }
+
+export const OWNER_RE = /^(superagent|lead:[A-Za-z0-9][A-Za-z0-9_-]*)$/;
 
 export interface SubagentRole {
   id: string;
@@ -231,6 +242,12 @@ export function leadBudget(project: ProjectConfig, id: string): ProjectConfig["b
   return { ...project.budget, ...project.budget.lead[id] };
 }
 
+function schedLimit(v: unknown, what: string, dflt: number): number {
+  const x = v ?? dflt;
+  if (typeof x !== "number" || !Number.isInteger(x) || x < 1) throw new Error(`config: schedules.${what} must be a positive integer`);
+  return x;
+}
+
 export function parseProject(text: string): ProjectConfig {
   const t = parse(text) as any;
   const m = req(t.matrix, "[matrix]");
@@ -272,7 +289,18 @@ export function parseProject(text: string): ProjectConfig {
     },
     github: { members: parseMembers(t.github?.members) },
     digestCron: t.digest?.schedule ?? "0 8 * * *",
+    schedules: {
+      maxPerAgent: schedLimit(t.schedules?.max_per_agent, "max_per_agent", 10),
+      scriptTimeoutSeconds: schedLimit(t.schedules?.script_timeout_seconds, "script_timeout_seconds", 60),
+      scriptOutputBytes: schedLimit(t.schedules?.script_output_bytes, "script_output_bytes", 1024 * 1024),
+    },
   };
+}
+
+function ownerOf(id: string, v: unknown): string {
+  if (v === undefined) return "superagent";
+  if (typeof v !== "string" || !OWNER_RE.test(v)) throw new Error(`config: schedule ${id}: owner must be "superagent" or "lead:<name>", not ${JSON.stringify(v)}`);
+  return v;
 }
 
 export function parseSchedule(id: string, text: string): ScheduleJob {
@@ -280,8 +308,11 @@ export function parseSchedule(id: string, text: string): ScheduleJob {
   return {
     id,
     name: t.name ?? id,
+    owner: ownerOf(id, t.owner),
     schedule: req(t.schedule, `${id}: schedule`),
     gate: req(t.gate, `${id}: gate`),
+    ...(t.prepare ? { prepare: String(t.prepare) } : {}),
+    ...(t.subagent ? { subagent: String(t.subagent) } : {}),
     prompt: t.prompt ?? "Report what changed.",
     report: t.report === "always" ? "always" : "on-change",
   };
@@ -396,4 +427,31 @@ export function leadUserId(project: ProjectConfig, lead: LeadConfig): string | u
   const a = project.matrix.appservice;
   if (!a) return undefined;
   return lead.userId ?? `@${lead.name}:${a.userId.slice(a.userId.indexOf(":") + 1)}`;
+}
+
+/**
+ * Problems in the schedules that parse but cannot work: an owner that is no configured lead, a subagent role that does
+ * not exist or does not return text, a gate or prepare that is not well formed or names no file. One line each, for
+ * `--check` (which fails on any) and for startup (which logs them; such a job is not run).
+ */
+export function scheduleProblems(cfg: LoadedConfig): string[] {
+  const out: string[] = [];
+  for (const s of cfg.schedules) {
+    const w = `config: schedule ${s.id}:`;
+    if (s.owner.startsWith("lead:") && !cfg.leads[s.owner.slice(5)]) out.push(`${w} owner ${s.owner} is not a configured lead (no leads/${s.owner.slice(5)}.toml)`);
+    if (s.subagent) {
+      const role = cfg.subagents[s.subagent];
+      if (!role) out.push(`${w} subagent ${s.subagent} is not a role (no subagents/${s.subagent}.toml)`);
+      else if (role.result !== "text") out.push(`${w} subagent ${s.subagent} returns a review, which needs a PR; a job needs a role whose result is "text"`);
+    }
+    for (const [what, spec] of [["gate", s.gate], ["prepare", s.prepare]] as const) {
+      if (!spec) continue;
+      try {
+        const ref = parseGateRef(spec);
+        if (ref.kind === "config" && !existsSync(join(cfg.dir, "gates", ref.name))) out.push(`${w} ${what} ${ref.name} is not a framework gate and there is no gates/${ref.name}`);
+        if (ref.kind === "memory") out.push(`${w} ${what} ${spec.split(/\s/)[0]}: a script of an agent's memory is for jobs the agent makes itself, not for the configuration`);
+      } catch (e) { out.push(`${w} ${what}: ${(e as Error).message}`); }
+    }
+  }
+  return out;
 }

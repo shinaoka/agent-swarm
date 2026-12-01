@@ -1,4 +1,5 @@
 import { GithubApi } from "../github.js";
+import { reposArg } from "./ref.js";
 
 /** Member = a login in the configured list, or the repository owner when none is configured. Case-insensitive. */
 export function isMember(login: string, members: string[], owner: string): boolean {
@@ -11,8 +12,7 @@ export function isMember(login: string, members: string[], owner: string): boole
  * No times, no durations; sorted. Authors outside the configured member list say `external`.
  */
 export async function githubPatrol(args: string[], gh: GithubApi, members: string[] = []): Promise<string> {
-  const i = args.indexOf("--repos");
-  const repos = (i >= 0 ? args[i + 1] ?? "" : "").split(",").map((s) => s.trim()).filter(Boolean);
+  const repos = reposArg(args);
   if (!repos.length) throw new Error("github-patrol needs --repos owner/name[,owner/name]");
   const lines: string[] = [];
   for (const repo of [...repos].sort()) {

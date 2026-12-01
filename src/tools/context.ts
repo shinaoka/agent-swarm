@@ -4,6 +4,7 @@ import { Ledger } from "../ledger/ledger.js";
 import { MatrixPort } from "../matrix/types.js";
 import { ThreadLog } from "../matrix/threadlog.js";
 import { Memory } from "../memory.js";
+import { ScheduleBook } from "../agent-schedules.js";
 import { RequestBook } from "../worker-requests.js";
 import { Clock } from "../util.js";
 
@@ -40,6 +41,10 @@ export interface SharedContext {
   thread?: string;
   /** The room that thread lives in. A lead replies there and nowhere else. */
   replyRoom?: string;
+  /** The DM this run came from, if it came from one: where the owner is told of schedule and script changes (else #sir). */
+  dmRoom?: string;
+  /** This agent's own schedules and scripts. Absent: the schedule tools say they are not available. */
+  schedules?: ScheduleBook;
   /** Called by matrix_send when the owner's room (superagent) or the asker's thread (lead) was written to. */
   onOwnerReply: () => void;
 }

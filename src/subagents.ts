@@ -23,7 +23,7 @@ export interface SubagentDeps {
   resolveModel: (spec: string) => Model<any>;
   streamFn?: StreamFn;
   /** Hand the result to the thread's lane, like a worker's report. */
-  deliver: (thread: string | undefined, item: InboundItem) => void;
+  deliver: (thread: string | undefined, item: InboundItem, lane?: string) => void;
   log?: (msg: string) => void;
 }
 
@@ -36,9 +36,17 @@ export class SubagentRunner implements SubagentStarter {
   private n = 0;
   /** Running subagents; tests await them. */
   readonly pending = new Set<Promise<void>>();
+  /** Lanes (`job:<id>`) with a subagent still running: a job does not start a second one over the first. */
+  private running = new Map<string, number>();
   constructor(private d: SubagentDeps) {}
 
-  async start(a: { role: string; task: string; repo?: string; pr?: number; thread?: string; parentRun: string; repos?: string[] }): Promise<string> {
+  /** Whether a subagent started for this lane has not finished. */
+  runningFor(lane: string): boolean {
+    return (this.running.get(lane) ?? 0) > 0;
+  }
+
+  /** `lane`: a job's lane. The result is delivered there, and the daily per-thread cap counts it as its own thread. */
+  async start(a: { role: string; task: string; repo?: string; pr?: number; thread?: string; lane?: string; parentRun: string; repos?: string[] }): Promise<string> {
     const role = this.d.cfg.subagents[a.role];
     if (!role) throw new Error(`no such subagent role: ${a.role} (defined: ${Object.keys(this.d.cfg.subagents).join(", ") || "none"})`);
     for (const t of role.tools) if (!SUBAGENT_TOOL_NAMES.includes(t)) throw new Error(`role ${a.role}: unknown tool ${t}`);
@@ -47,11 +55,15 @@ export class SubagentRunner implements SubagentStarter {
     if (over) throw new Error(`refused: ${over.message}; no model runs until tomorrow`);
     if (a.repos && a.repo && !a.repos.includes(a.repo)) throw new Error(`refused: ${a.repo} is not among the repositories this subagent may read (${a.repos.join(", ") || "none"})`);
     if (role.result === "review" && (!a.repo || a.pr === undefined)) throw new Error("a review needs repo and pr");
-    if (!this.d.spend.takeSubagent(a.thread, subagentsPerThreadPerDay)) throw new Error(`refused: this thread has already started ${subagentsPerThreadPerDay} subagents today (the daily limit)`);
+    if (!this.d.spend.takeSubagent(a.thread ?? a.lane, subagentsPerThreadPerDay)) throw new Error(`refused: this thread has already started ${subagentsPerThreadPerDay} subagents today (the daily limit)`);
     // The verdict belongs to the commit that was reviewed: remember the head now.
     const head = role.result === "review" ? (await this.d.gh.pr(a.repo!, a.pr!)).headSha : "";
     const id = `sub-${dateOf(this.d.clock()).replace(/-/g, "")}-${++this.n}-${a.role}`;
-    const p = this.run(id, role, a, head).catch((e) => this.d.log?.(`subagent ${id} crashed: ${e}`)).finally(() => this.pending.delete(p));
+    if (a.lane) this.running.set(a.lane, (this.running.get(a.lane) ?? 0) + 1);
+    const p = this.run(id, role, a, head).catch((e) => this.d.log?.(`subagent ${id} crashed: ${e}`)).finally(() => {
+      this.pending.delete(p);
+      if (a.lane) this.running.set(a.lane, (this.running.get(a.lane) ?? 1) - 1);
+    });
     this.pending.add(p);
     return id;
   }
@@ -97,7 +109,7 @@ export class SubagentRunner implements SubagentStarter {
     return [...role.tools.map((t) => catalogue[t]), submit];
   }
 
-  private async run(id: string, role: SubagentRole, a: { role: string; task: string; repo?: string; pr?: number; thread?: string; repos?: string[] }, head: string): Promise<void> {
+  private async run(id: string, role: SubagentRole, a: { role: string; task: string; repo?: string; pr?: number; thread?: string; lane?: string; repos?: string[] }, head: string): Promise<void> {
     let result: ReviewResult | string | undefined;
     const tools = this.tools(role, a, (r) => { result = r; }, id);
     const outcome = await executeRun({
@@ -121,6 +133,6 @@ export class SubagentRunner implements SubagentStarter {
       report = `Subagent ${id} (${a.role}) reviewed ${a.repo}#${a.pr} at ${head.slice(0, 12)}: ${r.verdict}\n${r.summary}\n${r.findings.map((f) => `- ${f.file}${f.line ? `:${f.line}` : ""} ${f.comment}`).join("\n")}`;
     }
     this.d.memory.create(this.d.memory.runLogPath(id), `# ${id}\n\nrole: ${a.role}\ntask: ${a.task}\ntool calls: ${outcome.toolCalls}\n\n${report}\n`);
-    this.d.deliver(a.thread, { kind: "subagent_result", text: report });
+    this.d.deliver(a.thread, { kind: "subagent_result", text: report }, a.lane);
   }
 }

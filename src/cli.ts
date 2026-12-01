@@ -2,7 +2,7 @@
 import { parseArgs } from "node:util";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { loadConfig, leadBudgetProblems } from "./config.js";
+import { loadConfig, leadBudgetProblems, scheduleProblems } from "./config.js";
 import { Daemon } from "./daemon.js";
 import { stubWorkers } from "./tools/index.js";
 import { declareProcess } from "./dispatcher/process.js";
@@ -69,9 +69,10 @@ async function main() {
   const budgetProblems = leadBudgetProblems(v.config, cfg.project);
   if (v.check) {
     console.log(`project ${cfg.project.name}; model ${cfg.project.model}; rules ${cfg.rulesHash}`);
-    console.log(`schedules: ${cfg.schedules.map((s) => `${s.id} (${s.schedule})`).join(", ") || "none"}`);
+    console.log(`schedules: ${cfg.schedules.map((s) => `${s.id} (${s.schedule}, owner ${s.owner}${s.subagent ? `, subagent ${s.subagent}` : ""})`).join(", ") || "none"}`);
     console.log(`subagent roles: ${Object.keys(cfg.subagents).join(", ") || "none"}`);
-    if (budgetProblems.length) throw new Error(budgetProblems.join("\n"));
+    const problems = [...budgetProblems, ...scheduleProblems(cfg)];
+    if (problems.length) throw new Error(problems.join("\n"));
     return;
   }
   for (const p of budgetProblems) console.error(`[superagent] ERROR ${p}`);
@@ -101,7 +102,9 @@ async function leadMain(v: { config: string; memory?: string; state?: string; "p
     console.log(`project ${cfg.project.name}; lead ${lead.name} (${lead.id}); model ${lead.model}`);
     console.log(`repositories: ${lead.repos.join(", ") || "none"}; upstream (read-only): ${lead.upstream.join(", ") || "none"}; askers besides the owner: ${lead.askers.join(", ") || "none"}`);
     console.log(`memory ${memoryDir}`);
-    if (budgetProblems.length) throw new Error(budgetProblems.join("\n"));
+    console.log(`its schedules: ${cfg.schedules.filter((s) => s.owner === `lead:${lead.id}`).map((s) => `${s.id} (${s.schedule}${s.subagent ? `, subagent ${s.subagent}` : ""})`).join(", ") || "none"}`);
+    const problems = [...budgetProblems, ...scheduleProblems(cfg)];
+    if (problems.length) throw new Error(problems.join("\n"));
     return;
   }
   for (const p of budgetProblems) console.error(`[lead ${v.lead}] ERROR ${p}`);

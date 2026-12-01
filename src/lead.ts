@@ -2,7 +2,8 @@ import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } fr
 import { dirname, join, resolve } from "node:path";
 import { StreamFn } from "@mariozechner/pi-agent-core";
 import { Model } from "@mariozechner/pi-ai";
-import { LeadConfig, LoadedConfig, leadBudget, leadUserId, loadConfig, loadLead } from "./config.js";
+import { LeadConfig, LoadedConfig, ScheduleJob, leadBudget, leadUserId, loadConfig, loadLead, scheduleProblems } from "./config.js";
+import { ScheduleBook } from "./agent-schedules.js";
 import { GateRunner, gateExitCode, makeGateRunner } from "./gates/run.js";
 import { OwnRepoMerger } from "./merge.js";
 import { GhCli, GithubApi, GithubMerger, GithubReader, GithubWriter, HttpRegistry, PackageRegistry } from "./github.js";
@@ -156,6 +157,9 @@ export class LeadDaemon {
   private gh: GithubApi & GithubReader & GithubWriter & GithubMerger;
   private world: World;
   readonly scheduler: Scheduler;
+  /** The schedules this lead made itself (`schedules/events.jsonl` of its memory). */
+  readonly book: ScheduleBook;
+  private fingerprint: string;
   private stopTicks?: () => void;
   private ticking = false;
   private lastStallText = "";
@@ -206,20 +210,31 @@ export class LeadDaemon {
     this.threadLog = new ThreadLog(o.stateDir);
     this.gh = o.gh ?? new GhCli(o.ghTimeoutMs);
     this.resolve = o.resolveModel ?? ((spec) => defaultResolveModel(spec, this.cfg.project.custom));
-    const gateRunner = o.gateRunner ?? makeGateRunner(o.configDir, this.gh, this.cfg.project.github.members);
+    this.fingerprint = base.fingerprint;
+    this.book = new ScheduleBook({ memory: this.memory, clock: this.clock, agent: `lead:${o.lead}`, cfg: () => this.cfg, repos: () => this.lead.repos, onChange: () => this.applyJobs(), log: this.log });
+    const gateRunner = o.gateRunner ?? makeGateRunner(o.configDir, this.gh, {
+      members: this.cfg.project.github.members, memory: this.memory, clock: this.clock, scratchRoot: join(o.stateDir, "gate-scratch"),
+      limits: () => ({ timeoutMs: this.cfg.project.schedules.scriptTimeoutSeconds * 1000, maxBytes: this.cfg.project.schedules.scriptOutputBytes }),
+      log: (line) => this.memory.append(`log/${dateOf(this.clock())}/scripts.md`, line + "\n"),
+    });
     this.world = { gh: this.gh, packages: o.packages ?? new HttpRegistry(), gate: gateExitCode(gateRunner), ...(o.workerAlive ? { workerAlive: o.workerAlive } : {}) };
     // The same Scheduler class as the superagent's, with the one internal job a lead needs: the check of its own ledger.
     this.scheduler = new Scheduler({
       memory: this.memory, state: jobState(o.stateDir), clock: this.clock, runGate: gateRunner, log: this.log,
-      busy: (id) => this.lanes.isBusy(`job:${id}`), start: () => {},
+      busy: (id) => this.lanes.isBusy(`job:${id}`) || this.subagents.runningFor(`job:${id}`),
+      // A job's result wakes the lead in the job's own lane.
+      start: ({ job, text }) => { this.wakeForPatrol(job.id, text); },
+      // Its subagent only reads (this lead's repositories and its upstream); its result comes back to the job's lane.
+      startSubagent: ({ job, text }) => this.subagents.start({ role: job.subagent!, task: text, parentRun: `job:${job.id}`, lane: `job:${job.id}`, repos: [...this.lead.repos, ...this.lead.upstream] }),
     });
-    this.scheduler.setJobs([{ id: "stall-check", schedule: "*/10 * * * *", prompt: "", report: "on-change", internal: () => this.stallTick() }]);
     this.lanes = new Lanes((lane, first, inbox) => this.run(lane, first, inbox), this.log);
     this.subagents = new SubagentRunner({
       cfg: this.cfg, memory: this.memory, ledger: this.ledger, gh: this.gh, reader: this.gh, clock: this.clock, spend: this.spend,
       resolveModel: this.resolve, streamFn: o.streamFn, log: this.log,
-      deliver: (thread, item) => this.lanes.dispatch(thread ? `thread:${thread}` : "job:system", item),
+      deliver: (thread, item, lane) => this.lanes.dispatch(lane ?? (thread ? `thread:${thread}` : "job:system"), item),
     });
+    for (const p of scheduleProblems(this.cfg)) this.log(`ERROR ${p}`);
+    this.applyJobs();
   }
 
   /**
@@ -303,9 +318,9 @@ export class LeadDaemon {
     return this.lanes.dispatch("job:worker-events", { kind: "worker_event", text: `Worker ${worker} ${event}.${detail ? `\n${detail}` : ""}`, senderId: "program" });
   }
 
-  /** A patrol of its repositories changed: the gate's name and its difference. */
+  /** A job of this lead has something to say: the job's id and the text (the prompt and the difference, or a subagent's result). It wakes the lead in the job's own lane. */
   wakeForPatrol(gate: string, diff: string): Dispatch {
-    return this.lanes.dispatch("job:patrol", { kind: "patrol_diff", text: `(${gate})\n${diff}`, senderId: "program" });
+    return this.lanes.dispatch(`job:${gate}`, { kind: "patrol_diff", text: `(${gate})\n${diff}`, senderId: "program" });
   }
 
   /** The ten-minute check of its own ledger: settles what the world settled, wakes for what is ready or stalled. */
@@ -321,9 +336,31 @@ export class LeadDaemon {
     this.lanes.dispatch("job:stall", { kind: "stall", text });
   }
 
+  /** The jobs this lead runs: its own from the configuration (`owner = "lead:<id>"`), the ones it made, and the check of its ledger. */
+  private applyJobs(): void {
+    const mine: ScheduleJob[] = [...this.cfg.schedules.filter((s) => s.owner === `lead:${this.lead.id}`), ...this.book.active().filter((j) => !this.cfg.schedules.some((s) => s.id === j.id))];
+    this.scheduler.setJobs([
+      ...mine.map((s) => ({ id: s.id, schedule: s.schedule, gate: s.gate, prepare: s.prepare, subagent: s.subagent, owner: s.owner, prompt: s.prompt, report: s.report })),
+      { id: "stall-check", schedule: "*/10 * * * *", prompt: "", report: "on-change" as const, internal: () => this.stallTick() },
+    ]);
+  }
+
+  /** Re-read the configuration's schedules and subagent roles; the rest of the lead's configuration is read at start. */
+  private reloadSchedules(): void {
+    try {
+      const next = loadConfig(this.o.configDir);
+      if (next.fingerprint === this.fingerprint) return;
+      this.fingerprint = next.fingerprint;
+      Object.assign(this.cfg, { schedules: next.schedules, subagents: next.subagents, leads: next.leads });
+      for (const p of scheduleProblems(next)) this.log(`ERROR ${p}`);
+      this.applyJobs();
+    } catch (e) { this.log(`configuration not reloaded: ${(e as Error).message}`); }
+  }
+
   async tickSafe(): Promise<void> {
     if (this.ticking) return;
     this.ticking = true;
+    this.reloadSchedules();
     try { await this.scheduler.tick(); } catch (e) { this.log(`tick: ${(e as Error).message}`); } finally { this.ticking = false; }
   }
 
@@ -361,7 +398,7 @@ export class LeadDaemon {
       const note = kind === "upstream_request" ? this.recordRequest(m.eventId, m.senderId, text, root) : "";
       this.dispatched.add(m.eventId);
       this.retries.delete(m.eventId);
-      this.lanes.dispatch(`thread:${root}`, { kind, text: note ? `${note}\n\n${text}` : text, eventId: m.eventId, senderId: m.senderId, roomId: m.roomId, thread: root, receivedMs: m.receivedMs });
+      this.lanes.dispatch(`thread:${root}`, { kind, text: note ? `${note}\n\n${text}` : text, eventId: m.eventId, senderId: m.senderId, roomId: m.roomId, ...(dm ? { dm: true } : {}), thread: root, receivedMs: m.receivedMs });
     } catch (e) {
       if (!m.eventId) return this.finish(entry);
       this.dispatched.delete(m.eventId);
@@ -513,7 +550,7 @@ export class LeadDaemon {
     const scratchDir = join(this.o.stateDir, "scratch", id);
     ensureDir(scratchDir);
     const ctx: LeadContext = {
-      cfg, memory: this.memory, ledger: this.ledger, matrix: this.o.matrix, threadLog: this.threadLog, clock: this.clock, runId: id, thread, replyRoom: roomOf,
+      cfg, memory: this.memory, ledger: this.ledger, matrix: this.o.matrix, threadLog: this.threadLog, clock: this.clock, runId: id, thread, replyRoom: roomOf, dmRoom: first.find((i) => i.dm)?.roomId, schedules: this.book,
       actor: `lead:${this.lead.id}`,
       // Narrowed on purpose: reads, comments, labels, issues, PRs, tags and releases; not the whole client (no review, no merge).
       gh: {

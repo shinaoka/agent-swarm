@@ -70,7 +70,7 @@ function repoAllowed(ctx: ToolContext, repo: string): string {
 }
 
 /** What the tools every role shares need: nothing the ledger, the workers or GitHub writes would add. */
-type Shared = Pick<SharedContext, "cfg" | "memory" | "matrix" | "threadLog" | "clock" | "runId" | "thread">;
+type Shared = Pick<SharedContext, "cfg" | "memory" | "matrix" | "threadLog" | "clock" | "runId" | "thread"> & Partial<Pick<SharedContext, "dmRoom" | "schedules">>;
 
 const matrixRead = (ctx: Shared) =>
   mk("matrix_read", "Read the messages of a thread (default: this run's thread) as the program has seen them.",
@@ -80,6 +80,57 @@ const matrixRead = (ctx: Shared) =>
       if (!root) throw new Error("no thread given and this run has none");
       return ctx.threadLog.read(root, undefined, a.limit ?? 50).map((e) => `[${e.from} ${e.senderId} ${e.eventId}] ${e.body}`).join("\n") || "(no messages)";
     });
+
+/**
+ * The agent's own schedules and scripts. Every change is told to the owner BEFORE it is made (in the DM the run came
+ * from, else in #sir); a change that could not be told is not made. A script's full text is part of what is told.
+ */
+function scheduleTools(ctx: Shared): AgentTool<any>[] {
+  const book = () => {
+    if (!ctx.schedules) throw new NotAvailableYet("schedules", "this run has no schedule book");
+    return ctx.schedules;
+  };
+  const tell = async (body: string) => {
+    const m = ctx.cfg.project.matrix;
+    await ctx.matrix.send({ roomId: ctx.dmRoom ?? m.ownerRoom, body, mentions: [m.ownerId] });
+  };
+  const describe = (j: { id: string; name: string; schedule: string; gate: string; prepare?: string; subagent?: string; prompt: string; report: string }) =>
+    [`${j.id} "${j.name}": ${j.schedule}`, `gate: ${j.gate}`, ...(j.prepare ? [`prepare: ${j.prepare}`] : []), ...(j.subagent ? [`subagent: ${j.subagent} (the changed output goes to it; you read only its result)`] : []), `report: ${j.report}`, `prompt: ${j.prompt}`].join("\n");
+  return [
+    mk("schedule_add", "Make a schedule of your own (or change one of yours with the same id): a cron `schedule` (at least 10 minutes between runs), a `gate` that prints the current state, and a `prompt`. The gate is a framework gate (github-patrol, github-prs, with --repos of your own repositories), a file of the configuration's gates/, `script:<name>#<sha256>` (a script you wrote with script_write), or `repo:<owner>/<repo>@<commit>:<path>`. With `subagent`, the changed output goes to that role and you get only its result. The owner is told of every change. Jobs of the configuration cannot be changed.",
+      Type.Object({ id: Type.String(), name: opt(Type.String()), schedule: Type.String(), gate: Type.String(), prepare: opt(Type.String({ description: "a script that reads the gate output on stdin; its stdout is what the subagent or you get" })), subagent: opt(Type.String()), prompt: Type.String(), report: opt(Type.String({ description: "on-change (default) | always" })) }),
+      async (a) => {
+        const b = book();
+        const { job, change, previous } = b.check(a);
+        await tell(`${b.agent} ${change === "added" ? "adds" : "changes"} schedule ${describe(job)}${previous ? `\n(was:\n${describe(previous)})` : ""}`);
+        b.add(job);
+        return `${change} ${job.id}; next run ${b.nextRun(job.schedule)}. The owner was told.`;
+      }),
+    mk("schedule_list", "List your schedules: those of the configuration that you own (read-only) and those you made.", Type.Object({}),
+      () => {
+        const b = book();
+        const own = ctx.cfg.schedules.filter((s) => s.owner === b.agent);
+        return text({ configuration: own.map((s) => describe(s)), made_by_you: b.active().map((j) => describe(j)), limit: ctx.cfg.project.schedules.maxPerAgent });
+      }),
+    mk("schedule_remove", "Remove a schedule you made. A job of the configuration cannot be removed; the owner does that. The owner is told.", Type.Object({ id: Type.String() }),
+      async (a) => {
+        const b = book();
+        const job = b.checkRemove(a.id);
+        await tell(`${b.agent} removes schedule ${describe(job)}`);
+        b.remove(a.id);
+        return `removed ${a.id}. The owner was told.`;
+      }),
+    mk("script_write", "Store a script (a file that starts with #!) in your memory's scripts/<name>; returns its sha256. A job names it as `script:<name>#<sha256>`; changing the text gives a new hash, and jobs that name the old one are refused until updated. Its full text is posted to the owner. It runs with a timeout and an output cap, in an empty scratch directory, with no input.",
+      Type.Object({ name: Type.String(), content: Type.String() }),
+      async (a) => {
+        const b = book();
+        const { hash, previous } = b.checkScript(a.name, a.content);
+        await tell(`${b.agent} ${previous ? (previous === hash ? "re-writes (same text)" : "changes") : "adds"} script ${a.name}\nsha256 ${hash}${previous && previous !== hash ? ` (was ${previous})` : ""}\n\`\`\`\n${a.content}\n\`\`\``);
+        b.writeScript(a.name, a.content);
+        return `stored scripts/${a.name}; use it as script:${a.name}#${hash}${previous && previous !== hash ? `. Jobs that name ${previous} are refused until you update them` : ""}. The owner was told.`;
+      }),
+  ];
+}
 
 const memoryRead = (ctx: Shared) => mk("memory_read", "Read a file or list a directory of the memory.", Type.Object({ path: Type.String() }), (a) => ctx.memory.read(a.path));
 const memorySearch = (ctx: Shared) =>
@@ -294,6 +345,9 @@ interface ToolEntry {
   lead?: (ctx: LeadContext) => AgentTool<any>;
 }
 
+/** One of the schedule tools, for either role (they need only what every role has). */
+const sched = (name: string) => (ctx: Shared): AgentTool<any> => scheduleTools(ctx).find((t) => t.name === name)!;
+
 /** One tool of a group the superagent builds together (they share helpers). */
 const of = (group: (ctx: ToolContext) => AgentTool<any>[], name: string) => (ctx: ToolContext) => group(ctx).find((t) => t.name === name)!;
 
@@ -314,6 +368,10 @@ export const TOOL_TABLE: Record<string, ToolEntry> = {
   memory_search: { superagent: memorySearch, lead: memorySearch },
   memory_write: { superagent: (c) => memoryWrite(c, SUPERAGENT_MEMORY_KINDS), lead: (c) => memoryWrite(c, LEAD_MEMORY_KINDS) },
   subagent_start: { superagent: of(superagentOnly, "subagent_start"), lead: leadSubagent },
+  schedule_add: { superagent: sched("schedule_add"), lead: sched("schedule_add") },
+  schedule_list: { superagent: sched("schedule_list"), lead: sched("schedule_list") },
+  schedule_remove: { superagent: sched("schedule_remove"), lead: sched("schedule_remove") },
+  script_write: { superagent: sched("script_write"), lead: sched("script_write") },
   task_plan: { superagent: of(superagentOnly, "task_plan"), lead: (c) => taskTools(c, c.actor).find((t) => t.name === "task_plan")! },
   task_add: { superagent: of(superagentOnly, "task_add"), lead: (c) => taskTools(c, c.actor).find((t) => t.name === "task_add")! },
   task_update: { superagent: of(superagentOnly, "task_update"), lead: (c) => taskTools(c, c.actor).find((t) => t.name === "task_update")! },

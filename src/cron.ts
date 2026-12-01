@@ -45,3 +45,20 @@ export function nextAfter(expr: string | Cron, after: Date): Date | undefined {
   }
   return undefined;
 }
+
+/**
+ * The shortest gap, in minutes, between two consecutive firings of a schedule, found over its next `samples` firings
+ * from a fixed reference time (so the answer does not depend on when it is asked). A schedule that fires once has no gap.
+ */
+export function minGapMinutes(expr: string, samples = 400): number {
+  const c = parseCron(expr);
+  let prev = nextAfter(c, new Date(2026, 0, 1, 0, 0, 0));
+  let gap = Infinity;
+  for (let i = 0; i < samples && prev; i++) {
+    const next = nextAfter(c, prev);
+    if (!next) break;
+    gap = Math.min(gap, (next.getTime() - prev.getTime()) / 60_000);
+    prev = next;
+  }
+  return gap;
+}

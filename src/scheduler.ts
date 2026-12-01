@@ -9,6 +9,12 @@ export interface Job {
   schedule: string;
   /** Gate command, for jobs the program runs a script for. */
   gate?: string;
+  /** A script that shapes the gate's output (stdin) before the subagent or the owner reads it (stdout). */
+  prepare?: string;
+  /** A subagent role that reads the changed output instead of the owner. */
+  subagent?: string;
+  /** Who owns the job: `superagent` or `lead:<id>`. Each program runs only its own. */
+  owner?: string;
   prompt: string;
   report: "on-change" | "always";
   /** Built-in jobs (stall check, digest) run their own function instead of a gate. */
@@ -26,6 +32,8 @@ export interface SchedulerDeps {
   busy: (jobId: string) => boolean;
   /** Start a run in the job's lane. */
   start: (req: JobRunRequest) => void;
+  /** Start the job's subagent with the task text; resolves when it is started (refused: rejects). Only for jobs with `subagent`. */
+  startSubagent?: (req: JobRunRequest) => Promise<unknown>;
   log?: (msg: string) => void;
 }
 
@@ -76,24 +84,41 @@ export class Scheduler {
       return;
     }
     const st = this.d.state.value.jobs[j.id];
-    const res = await this.d.runGate(j.gate!);
-    if (res.code !== 0) {
+    const fail = (why: string, out: string) => {
       st.failures++;
-      memory.saveGateOutput(j.id, `exit ${res.code}\n${res.out}\n`, "failed");
+      memory.saveGateOutput(j.id, `${why}\n${out}\n`, "failed");
       this.d.state.save();
       // Reported when the same gate has failed three times in a row (and again every third time).
       if (st.failures % 3 === 0) {
-        this.d.start({ job: j, backfill, text: `The gate of job "${j.id}" has failed ${st.failures} times in a row. Last failure: exit ${res.code}\n${res.out}` });
+        this.d.start({ job: j, backfill, text: `The gate of job "${j.id}" has failed ${st.failures} times in a row. Last failure: ${why}\n${out}` });
       }
-      return;
+    };
+    const res = await this.d.runGate(j.gate!);
+    if (res.code !== 0) return fail(`exit ${res.code}`, res.out);
+    const prev = memory.lastGateOutput(j.id);
+    const changed = prev !== res.out;
+    if (!changed && j.report === "on-change") { st.failures = 0; this.d.state.save(); return; } // nothing changed: no model is called
+    // What the reader gets: the difference, or what `prepare` makes of the whole output. A failing prepare is a failing gate.
+    let body: string;
+    if (j.prepare) {
+      const p = await this.d.runGate(j.prepare, { stdin: res.out });
+      if (p.code !== 0) return fail(`prepare exit ${p.code}`, p.out);
+      body = `${changed ? "Changed since the last observation, prepared" : "No change since the last observation, prepared"}:\n${p.out}`;
+    } else {
+      body = prev === undefined ? `First observation of this gate. Output:\n${res.out}` : changed ? `Changed since the last observation:\n${lineDiff(prev, res.out)}` : "No change since the last observation.";
+    }
+    const req = { job: j, backfill, text: `${j.prompt}\n\n${backfill ? "(This is a catch-up run: the scheduled time passed while the program was not running.)\n\n" : ""}${body}` };
+    if (j.subagent) {
+      // Nothing to read: the output was emptied (the last idle PR was merged). The subagent is not woken for it.
+      if (changed && !res.out.trim()) { memory.saveGateOutput(j.id, res.out); st.failures = 0; this.d.state.save(); return; }
+      if (!this.d.startSubagent) throw new Error(`job ${j.id} names a subagent but this program cannot start one`);
+      // Started before the output is kept: a refused start (budget, daily cap) is tried again at the next fire.
+      try { await this.d.startSubagent(req); } catch (e) { return fail("subagent not started", (e as Error).message); }
+    } else if (changed || j.report === "always") {
+      this.d.start(req);
     }
     st.failures = 0;
     this.d.state.save();
-    const prev = memory.lastGateOutput(j.id);
-    const changed = prev !== res.out;
     if (changed) memory.saveGateOutput(j.id, res.out);
-    if (!changed && j.report === "on-change") return; // nothing changed: no model is called
-    const body = prev === undefined ? `First observation of this gate. Output:\n${res.out}` : changed ? `Changed since the last observation:\n${lineDiff(prev, res.out)}` : "No change since the last observation.";
-    this.d.start({ job: j, backfill, text: `${j.prompt}\n\n${backfill ? "(This is a catch-up run: the scheduled time passed while the program was not running.)\n\n" : ""}${body}` });
   }
 }
