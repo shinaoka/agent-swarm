@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync } from 
 import { dirname, join, resolve, sep } from "node:path";
 import { AgentTool } from "@mariozechner/pi-agent-core";
 import { Static, TSchema, Type } from "@mariozechner/pi-ai";
-import { resolveNeeds } from "../chatter.js";
+import { isAgent, resolveNeeds } from "../chatter.js";
 import { workRoomFor } from "../config.js";
 import { dateOf, ensureDir } from "../util.js";
 import { DoneWhen, Step } from "../ledger/types.js";
@@ -430,6 +430,13 @@ function matrixAndGh(ctx: ToolContext): AgentTool<any>[] {
       Type.Object({ room: Type.String({ description: '"owner" (the owner\'s conversation: #sir, or the DM this run began in), "sir" (the shared room, whatever this run began in) or "work" (a lead\'s work room, where its job threads are; name `lead` when there are several)' }), lead: opt(Type.String({ description: "with room work: the lead's name (a, or lead:a)" })), thread: opt(Type.String()), body: Type.String(), mentions: Type.Array(Type.String(), { description: "Matrix user ids this message wakes; [] for nobody" }), needs: NEEDS }),
       async (a) => {
         const room = roomId(ctx, a.room, a.lead);
+        // #sir (and the DM) holds the owner and the superagent only: a colleague is not there to be woken. Handing work over
+        // happens in the lead's work room (room "work"), where every message starts its own thread.
+        const ownerConversation = room === ctx.cfg.project.matrix.ownerRoom || (ctx.replyRoom !== undefined && room === ctx.replyRoom);
+        const peers = a.mentions.filter(isAgent);
+        if (ownerConversation && peers.length) {
+          return `not sent: ${peers.join(", ")} is not in the owner's room (it holds the owner and you). Hand the work over in the lead's work room with matrix_send room "work" and the lead's name, and report to the owner here.`;
+        }
         // #sir and the DM are the owner's timeline: a message there is top-level, except the answer to a colleague's message
         // (a lead's), which stays in that message's thread. In a work room a message starts a thread; a follow-up to a job
         // passes its thread explicitly.

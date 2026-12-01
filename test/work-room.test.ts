@@ -47,4 +47,26 @@ describe("the work room of the superagent", () => {
     ]);
     f.reg.unregister();
   });
+
+  it("refuses a colleague's mention in the owner's room (the lead is not there) and takes the same message in the lead's work room", async () => {
+    const f = faux();
+    const matrix = new FakeMatrix();
+    const d = new Daemon({ configDir: makeConfigDir({ "project.toml": PROJECT_NO_ROOM, "leads/a.toml": lead("a", "!leadwork:x") }), memoryDir: tmp(), stateDir: tmp(), matrix, gh: new FakeGh(), resolveModel: () => f.reg.getModel(), log: () => {} });
+    const results: string[] = [];
+    const seen = (next: any) => (ctx: any) => { results.push(JSON.stringify(ctx.messages.at(-1))); return next; };
+    router(f, { parent: [
+      f.call("matrix_send", { room: "owner", body: "lead a, take this", mentions: ["@lead-a:x"], needs: "action" }),
+      seen(f.call("matrix_send", { room: "work", lead: "a", body: "lead a, take this", mentions: ["@lead-a:x"], needs: "action" })), // the last message is the refusal
+      f.call("matrix_send", { room: "owner", body: "Handed it over.", mentions: [] }),
+      ...Array.from({ length: 8 }, () => f.say("done")),
+    ] });
+    await d.handleMention(matrix.incoming("$m1", "do it"));
+    await d.lanes.idle();
+    expect(results[0]).toMatch(/not sent: @lead-a:x is not in the owner's room/);
+    expect(matrix.sent).toEqual([
+      { roomId: "!leadwork:x", threadRoot: undefined, body: "lead a, take this", mentions: ["@lead-a:x"] },
+      { roomId: "!owner:x", threadRoot: undefined, body: "Handed it over.", mentions: [] },
+    ]);
+    f.reg.unregister();
+  });
 });

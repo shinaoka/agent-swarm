@@ -44,10 +44,10 @@ describe("the superagent makes no run for what asks nothing of it", () => {
   it("a lead's message that asks something of it (no owner mention, not an acknowledgement) is a run", async () => {
     const f = faux();
     const { d, matrix } = bootSa(f);
-    router(f, { parent: [f.call("matrix_send", { room: "owner", thread: "$q1", body: "Use slot w2.", mentions: [LEAD], needs: "action" }), f.say("done")] });
+    router(f, { parent: [f.call("matrix_send", { room: "work", body: "Use slot w2.", mentions: [LEAD], needs: "action" }), f.say("done")] });
     await d.handleMention(matrix.incoming("$q1", `${SA} Which slot should the worker use?`, { sender: LEAD }));
     await d.lanes.idle();
-    expect(matrix.sent.map((s) => [s.body, s.mentions])).toEqual([["Use slot w2.", [LEAD]]]);
+    expect(matrix.sent.map((s) => [s.roomId, s.body, s.mentions])).toEqual([["!work:x", "Use slot w2.", [LEAD]]]);
     f.reg.unregister();
   });
 });
@@ -87,11 +87,13 @@ describe("matrix_send: what a mention of a colleague needs", () => {
     const results: string[] = [];
     const seen = (next: any) => (ctx: any) => { results.push(JSON.stringify(ctx.messages.at(-1))); return next; };
     router(f, { parent: [
-      f.call("matrix_send", { room: "owner", body: "Status: waiting for the worker.", mentions: [LEAD] }),
-      seen(f.call("matrix_send", { room: "owner", body: "Status: waiting for the worker.", mentions: [LEAD, OWNER], needs: "none" })),
-      seen(f.call("matrix_send", { room: "owner", body: "status: WAITING for the worker", mentions: [] })),
-      seen(f.call("matrix_send", { room: "owner", body: "Noted, thanks.", mentions: [LEAD], needs: "action" })),
-      seen(f.say("done")),
+      f.call("matrix_send", { room: "work", body: "Status: waiting for the worker.", mentions: [LEAD] }),
+      seen(f.call("matrix_send", { room: "work", body: "Status: waiting for the worker.", mentions: [LEAD, OWNER], needs: "none" })),
+      seen(f.call("matrix_send", { room: "work", body: "status: WAITING for the worker", mentions: [] })),
+      seen(f.call("matrix_send", { room: "work", body: "Noted, thanks.", mentions: [LEAD], needs: "action" })),
+      seen(f.say("done")), // the last message is the refusal of the acknowledgement
+      f.call("matrix_send", { room: "owner", body: "Status noted.", mentions: [] }),
+      ...Array.from({ length: 4 }, () => f.say("done")),
     ] });
     await d.handleMention(matrix.incoming("$m1", "status?"));
     await d.lanes.idle();
@@ -99,7 +101,7 @@ describe("matrix_send: what a mention of a colleague needs", () => {
     expect(results[1]).toMatch(/sent .*needs none: @lead-a:x not woken/);
     expect(results[2]).toMatch(/not sent: you already sent this very message/);
     expect(results[3]).toMatch(/not sent: an acknowledgement/);
-    expect(matrix.sent.map((s) => [s.body, s.mentions])).toEqual([["Status: waiting for the worker.", [OWNER]]]);
+    expect(matrix.sent.map((s) => [s.body, s.mentions])).toEqual([["Status: waiting for the worker.", [OWNER]], ["Status noted.", []]]);
     f.reg.unregister();
   });
 });
