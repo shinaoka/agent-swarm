@@ -944,8 +944,12 @@ program's. Leads must not wait on it, so it is built to be quick.
 
 ```toml
 # dispatch.toml
+[project]
+cwd_root       = "~/work/"             # nothing a worker runs may lie outside this
+
 [caller.superagent]
 may_start      = ["claude", "codex"]
+cwd_under      = "~/work/agent/"       # the superagent's own limit, independent of the leads
 max_concurrent = { claude = 2, codex = 1 }
 
 [lead.koushi]
@@ -958,7 +962,10 @@ superagent can see where capacity is, and it moves it to where the work is.
 **Implementation decisions** (what the first implementation had to choose).
 
 - `dispatch.toml` also holds `[koushi] owner_dir`, `[machine.*]` (local, or `ssh` and `key`), `[kind.*]` (machine,
-  Koushi template, slot accounts, senders, rooms) and an optional `cwd_root`. A kind is known only if a `[kind.*]`
+  Koushi template, slot accounts, senders, rooms) and `[project] cwd_root`, the project's root: the boundary no worker may
+  cross. Every `cwd_under` in the file, callers' and leads', must lie inside it, or the file is refused at load (a
+  configuration error, not a per-request refusal); a lead's root need not lie inside the superagent's, whose own limit
+  applies only to workers it starts without a lead. A kind is known only if a `[kind.*]`
   defines it; `max_concurrent` may not exceed a kind's slots; `cwd_under` is required and absolute. A broken file
   stops the dispatcher.
 - A caller is identified by a per-caller secret file (`callers/<caller>.secret`).
@@ -968,10 +975,10 @@ superagent can see where capacity is, and it moves it to where the work is.
   requires the owner to have joined the slot to them (owner-surface D15).
 - The agent is stopped before its profile is revoked, and its record is written before it is started, so a crash
   leaves a record the dispatcher can reconcile. It relies on `agentd list --json`.
-- `[lead.<name>]` is `cwd_under` (required, absolute, inside `cwd_root`), and optionally `room` (the lead's work room,
+- `[lead.<name>]` is `cwd_under` (required, absolute, inside `[project] cwd_root`), and optionally `room` (the lead's work room,
   `#sir-<lead>`) and `user` (the lead's Matrix account). A spawn that names a `lead` is checked against that lead's
-  `cwd_under` as well as the caller's, defaults its working directory to it, and is refused with `cwd_outside`,
-  `unknown_lead` or `lead_outside_caller`. The worker's profile gets the kind's rooms plus `room`, and the kind's senders
+  `cwd_under` (not the caller's), defaults its working directory to it, and is refused with `cwd_outside` or
+  `unknown_lead`. The worker's profile gets the kind's rooms plus `room`, and the kind's senders
   plus `user` (so the lead and the superagent can wake it). A key such as `max_concurrent` in `[lead.*]` stops the
   dispatcher: there is no per-lead quota. A spawn without a `lead` is checked against the caller's rule alone.
 - **The request, in `#sir`.** `worker_request` (kind, repo, step, `priority` 1 to 9 with 1 the most urgent and 5 the

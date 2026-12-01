@@ -128,7 +128,7 @@ every pending request, orders them by priority then age, reads `machines.toml` (
 `examples/config/machines.toml`) and the workers running, calls the dispatcher with `worker_spawn` (naming the `lead`), and answers each
 lead in `#sir` with the worker's name, or a reason and when it will look again. The stall check reports a request unanswered for ten
 minutes or past its stated wait. `Daemon.workerEnded()` wakes the lane when a worker ends. In `dispatch.toml`, `[lead.<name>]` gives
-`cwd_under` (a lead's workers work only there; the dispatcher refuses otherwise), and optionally `room` and `user` (the worker is invited to
+`cwd_under` (a lead's workers work only there; the dispatcher refuses otherwise), inside `[project] cwd_root` (the one line no worker crosses; the file is refused otherwise), and optionally `room` and `user` (the worker is invited to
 the lead's room and the lead may wake it). There are no per-lead quotas.
 
 ### Running the dispatcher

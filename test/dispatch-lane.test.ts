@@ -319,8 +319,21 @@ describe("[lead.<name>] cwd_under", () => {
     expect(await spawn({ name: "a2" })).toMatchObject({ outcome: "refused", reason: "concurrency_limit" }); // the kind's own limit (2)
   });
 
-  it("is checked when the file is read: a lead outside cwd_root stops the dispatcher", () => {
-    expect(() => parseDispatch(`${DISPATCH_BASE}\n[lead.x]\ncwd_under = "/elsewhere/"\n`, { home: HOME })).toThrow(/outside cwd_root/);
+  it("is checked when the file is read: a lead outside project.cwd_root stops the dispatcher", () => {
+    expect(() => parseDispatch(`${DISPATCH_BASE}\n[lead.x]\ncwd_under = "/elsewhere/"\n`, { home: HOME })).toThrow(/lead\.x\.cwd_under \/elsewhere is outside project\.cwd_root \/home\/o\/work/);
     expect(() => parseDispatch(`${DISPATCH_BASE}\n[lead.x]\n`, { home: HOME })).toThrow(/cwd_under is required/);
+  });
+
+  it("refuses a caller outside project.cwd_root the same way", () => {
+    expect(() => parseDispatch(DISPATCH_BASE.replace('cwd_under = "~/work/koushi/"', 'cwd_under = "/elsewhere/"'), { home: HOME })).toThrow(/caller\.superagent\.cwd_under \/elsewhere is outside project\.cwd_root/);
+  });
+
+  it("accepts a lead inside the project but outside the superagent's root, and allows a spawn inside it", async () => {
+    const cfg = parseDispatch(`${DISPATCH_BASE}\n[lead.far]\ncwd_under = "~/work/other-area/"\n`, { home: HOME });
+    expect(cfg.callers.superagent.cwdUnder).toBe("/home/o/work/koushi"); // the lead is not inside it
+    const dd = new Dispatcher({ cfg, owner, agentd, book: new WorkerBook(tmp()), approvals: new Approvals(tmp()), home: HOME });
+    expect(await dd.handle("superagent", "worker_spawn", { kind: "claude", name: "f1", lead: "far", cwd: "/home/o/work/other-area/repo" })).toMatchObject({ outcome: "granted" });
+    // outside the lead's own root: refused at request time, with its own reason (not a load-time error)
+    expect(await dd.handle("superagent", "worker_spawn", { kind: "claude", name: "f2", lead: "far", cwd: "/home/o/work/koushi/x" })).toMatchObject({ outcome: "refused", reason: "cwd_outside" });
   });
 });

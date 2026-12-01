@@ -32,9 +32,14 @@ describe("dispatch.toml", () => {
 
   it("refuses a cwd_under that is relative or outside the allowed root", () => {
     expect(bad('"~/work/koushi/"', '"work/koushi"')).toThrow(/cwd_under must be an absolute path/);
-    expect(bad('"~/work/koushi/"', '"/etc"')).toThrow(/outside cwd_root/);
-    expect(bad('"~/work/koushi/"', '"/home/o/workshop"')).toThrow(/outside cwd_root/);
+    expect(bad('"~/work/koushi/"', '"/etc"')).toThrow(/outside project.cwd_root/);
+    expect(bad('"~/work/koushi/"', '"/home/o/workshop"')).toThrow(/outside project.cwd_root/);
     expect(bad('cwd_under = "~/work/koushi/"\n', "")).toThrow(/cwd_under is required/);
+  });
+
+  it("requires [project] cwd_root, and refuses the old top-level key", () => {
+    expect(bad('[project]\ncwd_root = "/home/o/work"\n', "")).toThrow(/\[project\] is required/);
+    expect(bad('[project]\ncwd_root = "/home/o/work"\n', 'cwd_root = "/home/o/work"\n[project]\ncwd_root = "/home/o/work"\n')).toThrow(/unknown key "cwd_root"/);
   });
 
   it("refuses typos, bad machines, shared slots and unrestricted kinds", () => {

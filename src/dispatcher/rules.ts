@@ -32,7 +32,7 @@ export interface SpawnRequest {
   kind: string;
   name: string;
   cwd?: string;
-  /** The lead the worker is for: its workers work only under that lead's `cwd_under` (and still under the caller's). */
+  /** The lead the worker is for: its workers work only under that lead's `cwd_under` (which load-time validation keeps inside the project root; the caller's own limit applies to workers without a lead). */
   lead?: string;
   /** The owner's approval token was presented and is valid for this kind and name. */
   approved: boolean;
@@ -57,8 +57,6 @@ export function checkSpawn(cfg: DispatchConfig, caller: string, req: SpawnReques
   if (req.lead !== undefined) {
     const lead = typeof req.lead === "string" ? cfg.leads[req.lead] : undefined;
     if (!lead) return refuse("unknown_lead", `no [lead.${String(req.lead)}] in dispatch.toml: workers are started only for a lead the rules know`);
-    // The lead's directory must lie inside the caller's, or no worker for it could start: say so rather than start one outside.
-    if (!isUnder(rules.cwdUnder, lead.cwdUnder)) return refuse("lead_outside_caller", `lead ${lead.name}'s directory ${lead.cwdUnder} is outside ${caller}'s ${rules.cwdUnder}`);
     root = lead.cwdUnder;
     cwd = root;
   }

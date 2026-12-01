@@ -35,6 +35,8 @@ if (!HAS_TMUX) console.warn("[dispatcher-chain] tmux is not on PATH: the cases t
 const withTmux = it.skipIf(!HAS_TMUX);
 
 const DISPATCH = (home: string, ownerDir: string) => `
+[project]
+cwd_root = "${home}/work"
 [koushi]
 owner_dir = "${ownerDir}"
 [machine.here]

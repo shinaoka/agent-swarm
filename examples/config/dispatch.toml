@@ -1,7 +1,9 @@
 # Read by the dispatcher process only (`superagent --dispatcher`), never by the superagent. Placeholder values.
 # The dispatcher refuses to start if anything here is wrong: unknown kind, relative path, impossible limit.
 
-cwd_root = "~/work/"            # optional: no caller's cwd_under may lie outside it
+# The one line no worker may cross: every cwd_under below (callers' and leads') must lie inside it, or the file is refused.
+[project]
+cwd_root = "~/work/"
 
 [koushi]
 owner_dir = "~/Library/Application Support/koushi/mcp/owner"   # where Koushi keeps owner.sock and delegate.secret
@@ -40,7 +42,9 @@ rooms    = ["!workroom:example.org"]
 [caller.superagent]
 may_start      = ["claude", "codex", "advisor"]
 max_concurrent = { claude = 2, codex = 1 }
-cwd_under      = "~/work/"          # the widest directory any worker of this caller may use
+# The superagent's own limit (for workers it starts without a lead). It is independent of the leads: a lead's root need not
+# lie inside it, only inside the project root. So the three roots relate as project >= caller, and project >= each lead.
+cwd_under      = "~/work/agent/"
 needs_owner    = ["advisor"]       # a new advisor needs the owner's yes
 
 # One block per lead (the file name of leads/<name>.toml). A lead's workers work only under its cwd_under: the dispatcher
@@ -48,6 +52,6 @@ needs_owner    = ["advisor"]       # a new advisor needs the owner's yes
 # where its workers are invited; `user` is the lead's Matrix account, which may wake them besides the kind's senders.
 # There is no per-lead quota here (a key such as max_concurrent stops the dispatcher): limits belong to kinds and machines.
 [lead.lead-a]
-cwd_under = "~/work/example-repo/"
+cwd_under = "~/work/example-repo/"   # inside the project root, outside the caller's: allowed
 room      = "!sir-lead-a:example.org"
 user      = "@lead-a:example.org"

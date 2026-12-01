@@ -51,8 +51,8 @@ export interface LeadRules {
 export interface DispatchConfig {
   /** Koushi's `owner_dir`: `owner.sock`, `delegate.json`, `delegate.secret`. */
   koushiOwnerDir: string;
-  /** When set, every caller's `cwd_under` must lie inside it. */
-  cwdRoot?: string;
+  /** `[project] cwd_root`: the line no worker may cross. Every caller's and every lead's `cwd_under` lies inside it (checked at load). */
+  cwdRoot: string;
   machines: Record<string, MachineConfig>;
   kinds: Record<string, KindConfig>;
   callers: Record<string, CallerRules>;
@@ -119,11 +119,13 @@ export function parseDispatch(text: string, opts: { home?: string } = {}): Dispa
   } catch (e) {
     return fail(`not valid TOML: ${(e as Error).message}`);
   }
-  noExtra("top level", t, ["koushi", "cwd_root", "machine", "kind", "caller", "lead"]);
+  noExtra("top level", t, ["koushi", "project", "machine", "kind", "caller", "lead"]);
 
   const koushiOwnerDir = absolutePath(table(t.koushi ?? fail("[koushi] is required (owner_dir)"), "[koushi]").owner_dir, "koushi.owner_dir", home);
   noExtra("[koushi]", t.koushi, ["owner_dir"]);
-  const cwdRoot = t.cwd_root === undefined ? undefined : absolutePath(t.cwd_root, "cwd_root", home);
+  const project = table(t.project ?? fail("[project] is required (cwd_root)"), "[project]");
+  noExtra("[project]", project, ["cwd_root"]);
+  const cwdRoot = absolutePath(project.cwd_root, "project.cwd_root", home);
 
   const machines: Record<string, MachineConfig> = {};
   for (const [name, raw] of Object.entries(table(t.machine ?? {}, "[machine]"))) {
@@ -184,7 +186,7 @@ export function parseDispatch(text: string, opts: { home?: string } = {}): Dispa
     }
     // Required even for a caller that starts nothing: the rule "where" must never default to "anywhere".
     const cwdUnder = absolutePath(c.cwd_under, `${where}.cwd_under`, home);
-    if (cwdRoot && !isUnder(cwdRoot, cwdUnder)) fail(`${where}.cwd_under ${cwdUnder} is outside cwd_root ${cwdRoot}`);
+    if (!isUnder(cwdRoot, cwdUnder)) fail(`${where}.cwd_under ${cwdUnder} is outside project.cwd_root ${cwdRoot}`);
     callers[name] = { name, mayStart, maxConcurrent, cwdUnder, needsOwner };
   }
   if (!Object.keys(callers).length) fail("no [caller.*]: nobody could start anything");
@@ -197,12 +199,12 @@ export function parseDispatch(text: string, opts: { home?: string } = {}): Dispa
     // No max_concurrent here: with several machines only the superagent sees where capacity is, and a per-lead quota would strand it.
     noExtra(`[${where}]`, l, ["cwd_under", "room", "user"]);
     const cwdUnder = absolutePath(l.cwd_under, `${where}.cwd_under`, home);
-    if (cwdRoot && !isUnder(cwdRoot, cwdUnder)) fail(`${where}.cwd_under ${cwdUnder} is outside cwd_root ${cwdRoot}`);
+    if (!isUnder(cwdRoot, cwdUnder)) fail(`${where}.cwd_under ${cwdUnder} is outside project.cwd_root ${cwdRoot}`);
     if (l.room !== undefined && (typeof l.room !== "string" || !MATRIX_ROOM.test(l.room))) fail(`${where}.room must be a Matrix room id`);
     if (l.user !== undefined && (typeof l.user !== "string" || !MATRIX_USER.test(l.user))) fail(`${where}.user must be a Matrix user id`);
     leads[name] = { name, cwdUnder, ...(l.room ? { room: l.room } : {}), ...(l.user ? { user: l.user } : {}) };
   }
-  return { koushiOwnerDir, ...(cwdRoot ? { cwdRoot } : {}), machines, kinds, callers, leads };
+  return { koushiOwnerDir, cwdRoot, machines, kinds, callers, leads };
 }
 
 export function loadDispatch(file: string, opts: { home?: string } = {}): DispatchConfig {

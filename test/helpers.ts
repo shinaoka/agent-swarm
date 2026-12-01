@@ -114,6 +114,7 @@ export function router(f: ReturnType<typeof faux>, queues: { parent: any[]; sub?
 
 /** A dispatch.toml with one local and one remote machine and the design's caller. */
 export const DISPATCH_BASE = `
+[project]
 cwd_root = "/home/o/work"
 [koushi]
 owner_dir = "/koushi/owner"
