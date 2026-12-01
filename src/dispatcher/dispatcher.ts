@@ -200,7 +200,7 @@ export class Dispatcher {
         return asVerdict(refuse("prepare_failed", `agentd on ${k.machine} could not prepare slot ${slot} (${errText(e)}); ${await this.undoProfile(profileId)}`), "failed");
       }
       if (runnerDir) rmSync(runnerDir, { recursive: true, force: true });
-      if (prepared.archived) leftover = { ...prepared.archived, notify: ["superagent", ...(previous ? [previous.caller] : [])], message: `slot ${slot} held unpushed work from job ${prepared.archived.previousJob}; moved to ${prepared.archived.path}` };
+      if (prepared.archived) leftover = { ...prepared.archived, notify: ["superagent", ...(previous?.lead ? [`lead:${previous.lead}`] : [])], message: `slot ${slot} held unpushed work from job ${prepared.archived.previousJob}; moved to ${prepared.archived.path}` };
       cwd = prepared.dir;
     }
 

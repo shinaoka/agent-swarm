@@ -103,7 +103,11 @@ export class Agentd {
       cwd = expandHome(kind.cwd.replaceAll("{name}", name), home);
       mkdirSync(cwd, { recursive: true });
     } else cwd = home;
-    if ((await this.d.tmux.panes()).some((p) => p.name === name)) throw new Refused(`a worker named ${name} already exists (agentd kill ${name} first)`);
+    // A worker that exited leaves its pane (remain-on-exit) so its screen can be read; a slot's next job reuses the name, so that pane gives way.
+    // A worker that still runs is never replaced.
+    const old = (await this.d.tmux.panes()).find((p) => p.name === name);
+    if (old && !old.dead) throw new Refused(`a worker named ${name} already exists (agentd kill ${name} first)`);
+    if (old) await this.d.tmux.kill(name);
 
     mkdirSync(this.d.stateDir, { recursive: true, mode: 0o700 });
     writeFileSync(tmuxConfPath(this.d.stateDir), TMUX_CONF);

@@ -75,6 +75,16 @@ describe("spawn", () => {
     await agentd("kill", "dup");
   });
 
+  it("a name whose worker has exited is free again (the dead pane is replaced); one that still runs is not", async () => {
+    await agentd("spawn", "sh", "--name", "again", "--cwd", dir);
+    await tmux.finished("again");
+    expect((await agentd("list", "--json")).stdout).toContain('"state":"exited 3"');
+    expect((await agentd("spawn", "long", "--name", "again", "--cwd", dir)).code).toBe(0);
+    expect(JSON.parse((await agentd("list", "--json")).stdout)).toEqual([{ name: "again", kind: "long", state: "running" }]);
+    expect((await agentd("spawn", "long", "--name", "again", "--cwd", dir)).code).toBe(2);
+    await agentd("kill", "again");
+  });
+
   it("is usage (exit 1) for a malformed line, and failed (exit 3) when tmux is missing or workers.toml is bad", async () => {
     expect((await agentd("spawn", "long")).code).toBe(1);
     expect((await main(["list"], env, { run: async () => ({ code: 127, stdout: "", stderr: "" }) })).code).toBe(3);

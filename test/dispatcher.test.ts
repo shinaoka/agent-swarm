@@ -246,10 +246,10 @@ describe("worker_spawn: preparing the slot", () => {
   });
 
   it("reports what the slot held to the superagent and the previous job's lead", async () => {
-    new WorkerBook(stateDir).add({ name: "old", kind: "claude", caller: "superagent", machine: "evo", profileId: "p0", slot: "@w1:x", startedAt: "2026-11-30T00:00:00Z", endedAt: "2026-11-30T01:00:00Z" });
+    new WorkerBook(stateDir).add({ name: "old", kind: "claude", caller: "superagent", lead: "lead-b", machine: "evo", profileId: "p0", slot: "@w1:x", startedAt: "2026-11-30T00:00:00Z", endedAt: "2026-11-30T01:00:00Z" });
     agentd.archive = { path: "/w/.archive/w1-job-16-2026-12-01", previousJob: "job-16", leftovers: [{ dir: "repo-a", reasons: ["stash"] }] };
     const v = await prep({ repos: ["org/repo-a"] });
-    expect(v).toMatchObject({ outcome: "granted", result: { leftover: { path: "/w/.archive/w1-job-16-2026-12-01", notify: ["superagent", "superagent"] } } });
+    expect(v).toMatchObject({ outcome: "granted", result: { leftover: { path: "/w/.archive/w1-job-16-2026-12-01", notify: ["superagent", "lead:lead-b"] } } });
   });
 
   it("a failed prepare starts nothing and revokes the profile", async () => {
