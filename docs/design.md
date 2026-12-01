@@ -1074,8 +1074,15 @@ A daemon that keeps CLI agents running in pseudo-terminals, and nothing else.
      stash, no commit that is not pushed. If something is left, it moves the
      directory to `.archive/` and reports it to the superagent and the
      previous job's lead (the ball goes back to that lead); it never
-     deletes unpushed work;
-  2. empties the slot;
+     deletes unpushed work. Gitignored files count as work except
+     `target/` and `node_modules/`. Anything under `.agent/` beyond what
+     prepare writes counts as work too;
+  2. empties the slot. The slot is first renamed to `.trash/<slot>-<random>`
+     (a rename never follows a symlink at the last component), and
+     everything after that happens on the renamed path, so a worker in
+     another slot cannot redirect the delete by swapping the slot for a
+     symlink. `.archive`, `.mirrors`, `.cache` and `.trash` must be real
+     directories inside the root, or prepare refuses;
   3. fetches the mirror of each repository the job needs, and clones from it
      (`git clone --reference`), so a clone takes seconds;
   4. points the build cache at `.cache/<slot>/` (for Rust, `CARGO_TARGET_DIR`,

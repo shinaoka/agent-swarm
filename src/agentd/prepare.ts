@@ -1,4 +1,5 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, copyFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, copyFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { dirname, join, resolve, sep } from "node:path";
 
@@ -26,6 +27,8 @@ export interface PrepareInput {
   now?: Date;
   /** Where a mirror comes from the first time. Default: GitHub. */
   urlFor?: (repo: string) => string;
+  /** Test hook: runs after validation, before the slot is renamed into `.trash`. */
+  beforeTrash?: () => void;
 }
 
 export interface Leftover { dir: string; reasons: string[] }
@@ -45,8 +48,26 @@ export interface PrepareResult {
 const SLOT_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const JOB_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 const REPO_RE = /^([A-Za-z0-9][A-Za-z0-9_.-]*)\/([A-Za-z0-9][A-Za-z0-9_.-]*)$/;
-/** In the slot root but not work: what `prepare` itself writes. */
-const OWN = new Set([".agent", "CLAUDE.md"]);
+/** What `prepare` itself writes into `<slot>/.agent`. */
+const AGENT_OWN = new Set(["facts", "env.json", "job.json"]);
+/** Ignored paths that are build products, not work. */
+const IGNORED_OK = /^(target|node_modules)\//;
+
+/** `.agent` is ours only when it is a real directory holding nothing but what prepare writes; CLAUDE.md only when it is a regular file. */
+function isOwn(dir: string, name: string): boolean {
+  const p = join(dir, name);
+  const st = lstatSync(p);
+  if (name === "CLAUDE.md") return st.isFile();
+  if (name === ".agent") {
+    if (!st.isDirectory()) return false;
+    return readdirSync(p).every((e) => {
+      if (!AGENT_OWN.has(e)) return false;
+      const s2 = lstatSync(join(p, e));
+      return e === "facts" ? s2.isDirectory() : s2.isFile();
+    });
+  }
+  return false;
+}
 
 /** The slot's directory, only if `slot` is exactly one directory name and the directory is not a symlink. Touches nothing. */
 export function slotDir(root: string, slot: string): string {
@@ -85,12 +106,14 @@ function isGitDir(d: string): boolean {
 export function findLeftovers(dir: string, git: Git): Leftover[] {
   const out: Leftover[] = [];
   for (const e of readdirSync(dir)) {
-    if (OWN.has(e)) continue;
+    if (isOwn(dir, e)) continue;
     const p = join(dir, e);
     if (!lstatSync(p).isDirectory() || !isGitDir(p)) { out.push({ dir: e, reasons: ["not a git repository"] }); continue; }
     const reasons: string[] = [];
     try {
       if (git(["status", "--porcelain"], { cwd: p }).trim()) reasons.push("uncommitted changes");
+      const ignored = git(["ls-files", "--others", "--ignored", "--exclude-standard", "--directory"], { cwd: p }).split("\n").filter((l) => l && !IGNORED_OK.test(l));
+      if (ignored.length) reasons.push("ignored files");
       if (git(["stash", "list"], { cwd: p }).trim()) reasons.push("stash");
       if (git(["log", "--branches", "HEAD", "--not", "--remotes", "--oneline"], { cwd: p }).trim()) reasons.push("commits on no remote branch");
     } catch (err) {
@@ -99,6 +122,10 @@ export function findLeftovers(dir: string, git: Git): Leftover[] {
     if (reasons.length) out.push({ dir: e, reasons });
   }
   return out;
+}
+
+function isLink(p: string): boolean {
+  try { return lstatSync(p).isSymbolicLink(); } catch { return false; }
 }
 
 const isoDate = (d: Date) => d.toISOString().slice(0, 10);
@@ -122,33 +149,64 @@ export function prepareSlot(i: PrepareInput): PrepareResult {
   const urlFor = i.urlFor ?? ((r: string) => `https://github.com/${r}.git`);
 
   mkdirSync(root, { recursive: true });
+  // The root itself must not be reached through a symlink, and the reserved directories must be real directories inside it.
+  const realRoot = realpathSync(root);
+  if (realRoot !== root) throw new PrepareRefused("root_is_symlink", `${root} resolves to ${realRoot}; refusing to work through a symlink`);
+  const reserved = (name: string): string => {
+    const d = join(root, name);
+    if (existsSync(d) || isLink(d)) {
+      if (!lstatSync(d).isDirectory()) throw new PrepareRefused("reserved_not_directory", `${d} is a symlink or not a directory`);
+    } else mkdirSync(d);
+    inside(d);
+    return d;
+  };
+  const inside = (p: string) => {
+    const rp = realpathSync(p);
+    if (rp !== realRoot && !rp.startsWith(realRoot + sep)) throw new PrepareRefused("outside_root", `${p} resolves to ${rp}, outside ${realRoot}`);
+  };
+  // All three are checked before anything moves.
+  for (const n of [".archive", ".mirrors", ".cache"]) if (isLink(join(root, n)) || (existsSync(join(root, n)) && !lstatSync(join(root, n)).isDirectory())) {
+    throw new PrepareRefused("reserved_not_directory", `${join(root, n)} is a symlink or not a directory`);
+  }
+  for (const n of [".archive", ".mirrors", ".cache"]) if (existsSync(join(root, n))) inside(join(root, n));
+  if (i.beforeTrash) i.beforeTrash();
+
   let archived: PrepareResult["archived"];
-  if (existsSync(dir)) {
-    makeWritable(dir);
-    const leftovers = findLeftovers(dir, git);
+  if (isLink(dir) || existsSync(dir)) {
+    // Move the slot out of the namespace other workers can write to, in one step that never follows the last component.
+    // Everything after this works on `held`, a path nobody else knows.
+    const trash = reserved(".trash");
+    const held = join(trash, `${i.slot}-${randomBytes(6).toString("hex")}`);
+    renameSync(dir, held);
+    if (!lstatSync(held).isDirectory()) {
+      throw new PrepareRefused("slot_is_symlink", `${dir} was not a directory when it was taken (left at ${held}); nothing it pointed at was touched`);
+    }
+    makeWritable(held);
+    const leftovers = findLeftovers(held, git);
     if (leftovers.length) {
       let previousJob = "unknown";
-      try { previousJob = String(JSON.parse(readFileSync(join(dir, ".agent/job.json"), "utf8")).job ?? "unknown"); } catch { /* none */ }
+      try { previousJob = String(JSON.parse(readFileSync(join(held, ".agent/job.json"), "utf8")).job ?? "unknown"); } catch { /* none */ }
       if (!JOB_RE.test(previousJob)) previousJob = "unknown";
-      mkdirSync(join(root, ".archive"), { recursive: true });
-      const base = join(root, ".archive", `${i.slot}-${previousJob}-${isoDate(now)}`);
+      const archive = reserved(".archive");
+      const base = join(archive, `${i.slot}-${previousJob}-${isoDate(now)}`);
       let path = base;
       for (let n = 2; existsSync(path); n++) path = `${base}-${n}`;
-      renameSync(dir, path);
+      renameSync(held, path);
       archived = { path, previousJob, leftovers };
     } else {
-      for (const e of readdirSync(dir)) rmSync(join(dir, e), { recursive: true, force: true });
+      rmSync(held, { recursive: true, force: true });
     }
   }
-  mkdirSync(dir, { recursive: true });
+  mkdirSync(dir); // not recursive: fails if anything (a symlink) appeared at the slot's name meanwhile
 
   const clones: Clone[] = [];
   for (const r of repos) {
-    const mirror = join(root, ".mirrors", r.owner, `${r.name}.git`);
+    const mirror = join(reserved(".mirrors"), r.owner, `${r.name}.git`);
     if (existsSync(mirror)) {
       git(["-C", mirror, "fetch", "--prune", "origin"]);
     } else {
       mkdirSync(dirname(mirror), { recursive: true });
+      inside(dirname(mirror));
       git(["clone", "--mirror", urlFor(r.full), mirror]);
     }
     const dest = join(dir, r.name);
@@ -156,8 +214,9 @@ export function prepareSlot(i: PrepareInput): PrepareResult {
     clones.push({ repo: r.full, sha: git(["rev-parse", "HEAD"], { cwd: dest }).trim() });
   }
 
-  const target = join(root, ".cache", i.slot, "target");
+  const target = join(reserved(".cache"), i.slot, "target");
   mkdirSync(target, { recursive: true });
+  inside(target);
   const env = { CARGO_TARGET_DIR: target };
   mkdirSync(join(dir, ".agent"), { recursive: true });
 

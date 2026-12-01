@@ -1,7 +1,8 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { realpathSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { renameSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { main } from "../../src/agentd/main.js";
 import { execGit, prepareSlot, PrepareRefused, type Git } from "../../src/agentd/prepare.js";
@@ -29,7 +30,7 @@ const urlFor = (repo: string) => join(origins, `${repo}.git`);
 const prep = (o: Partial<Parameters<typeof prepareSlot>[0]> = {}) => prepareSlot({ root, slot: "s1", repos: ["org/repo-a"], job: "job-1", git, now: NOW, urlFor, ...o });
 
 beforeEach(() => {
-  tmp = mkdtempSync(join(tmpdir(), "prep-"));
+  tmp = mkdtempSync(join(realpathSync(tmpdir()), "prep-"));
   home = join(tmp, "home");
   root = join(home, "projects", "workers");
   origins = join(tmp, "origins");
@@ -144,6 +145,81 @@ describe("what the previous job left", () => {
     const r = prep({ facts: undefined, job: "job-2" });
     expect(r.archived).toBeUndefined();
     expect(existsSync(join(root, ".archive"))).toBe(false);
+  });
+});
+
+describe("races and reserved directories", () => {
+  const precious = () => {
+    const d = join(tmp, "precious");
+    mkdirSync(d);
+    writeFileSync(join(d, "keep.txt"), "x");
+    return d;
+  };
+
+  it("a slot swapped for a symlink between validation and removal is renamed into .trash and what it pointed at survives", () => {
+    prep();
+    const out = precious();
+    expect(() => prep({
+      beforeTrash: () => { renameSync(join(root, "s1"), join(tmp, "moved")); symlinkSync(out, join(root, "s1")); },
+    })).toThrow(PrepareRefused);
+    expect(readFileSync(join(out, "keep.txt"), "utf8")).toBe("x");
+    expect(existsSync(join(root, "s1"))).toBe(false); // the link was moved away, not followed
+    expect(readdirSync(join(root, ".trash")).some((n) => n.startsWith("s1-"))).toBe(true);
+  });
+
+  it("a slot swapped for a symlink while the leftovers are being checked cannot redirect the delete", () => {
+    prep();
+    const out = precious();
+    let swapped = false;
+    const g: Git = (args, opts) => {
+      if (!swapped) { swapped = true; symlinkSync(out, join(root, "s1")); }
+      return execGit(args, opts);
+    };
+    // The slot was renamed first, so the symlink lands on a name nobody holds; the new slot cannot be made over it.
+    expect(() => prep({ git: g })).toThrow();
+    expect(readFileSync(join(out, "keep.txt"), "utf8")).toBe("x");
+  });
+
+  it.each([".archive", ".mirrors", ".cache"])("a symlinked %s is refused and nothing moves", (name) => {
+    prep();
+    writeFileSync(join(root, "s1", "stray"), "mine");
+    const out = precious();
+    rmSync(join(root, name), { recursive: true, force: true });
+    symlinkSync(out, join(root, name));
+    expect(() => prep()).toThrow(PrepareRefused);
+    expect(readdirSync(out)).toEqual(["keep.txt"]);
+    expect(readFileSync(join(root, "s1", "stray"), "utf8")).toBe("mine");
+  });
+
+  it("work under .agent is not skipped", () => {
+    prep();
+    mkdirSync(join(root, "s1", ".agent", "mywork"));
+    writeFileSync(join(root, "s1", ".agent", "mywork", "notes"), "mine");
+    const r = prep();
+    expect(r.archived!.leftovers).toEqual([{ dir: ".agent", reasons: ["not a git repository"] }]);
+    expect(readFileSync(join(r.archived!.path, ".agent", "mywork", "notes"), "utf8")).toBe("mine");
+  });
+
+  it("a CLAUDE.md that is a directory counts as work", () => {
+    prep();
+    rmSync(join(root, "s1", "CLAUDE.md"));
+    mkdirSync(join(root, "s1", "CLAUDE.md"));
+    writeFileSync(join(root, "s1", "CLAUDE.md", "n"), "mine");
+    expect(prep().archived!.leftovers).toEqual([{ dir: "CLAUDE.md", reasons: ["not a git repository"] }]);
+  });
+
+  it("a gitignored file in a clean pushed repository is work; target/ is not", () => {
+    prep();
+    const r = join(root, "s1", "repo-a");
+    writeFileSync(join(r, ".gitignore"), "secret\ntarget/\n");
+    sh(r, "add", "."); sh(r, "commit", "-qm", "ign"); sh(r, "push", "-q", "origin", "HEAD");
+    mkdirSync(join(r, "target")); writeFileSync(join(r, "target", "o"), "b");
+    expect(prep().archived).toBeUndefined();
+    const r2 = join(root, "s1", "repo-a");
+    writeFileSync(join(r2, "secret"), "key");
+    const res = prep();
+    expect(res.archived!.leftovers).toEqual([{ dir: "repo-a", reasons: ["ignored files"] }]);
+    expect(readFileSync(join(res.archived!.path, "repo-a", "secret"), "utf8")).toBe("key");
   });
 });
 
