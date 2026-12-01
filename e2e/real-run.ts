@@ -90,7 +90,7 @@ function processesIn(dir: string): Array<{ pid: number; ppid: number; command: s
     if (l.startsWith("p")) pid = Number(l.slice(1));
     else if (l.startsWith("n") && (l.slice(1) === dir || l.slice(1).startsWith(`${dir}/`)) && pid) pids.push(pid);
   }
-  const ps = spawnSync("ps", ["-o", "pid=,ppid=,command=", "-p", [...new Set(pids)].join(",")], { encoding: "utf8" }).stdout ?? "";
+  const ps = spawnSync("ps", ["-ww", "-o", "pid=,ppid=,command=", "-p", [...new Set(pids)].join(",")], { encoding: "utf8" }).stdout ?? "";
   return ps.split("\n").flatMap((l) => { const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(l); return m ? [{ pid: Number(m[1]), ppid: Number(m[2]), command: m[3] }] : []; });
 }
 
@@ -355,8 +355,9 @@ user = "${LEAD}"
       // the CLI (claude or pi) of the first slot: the child of its runner, found by working directory
       const slotDir = join(home, "projects", "workers", "here-w1");
       const procs = processesIn(slotDir);
-      const run = procs.find((p) => /runner\.mjs/.test(p.command));
-      const cli = procs.find((p) => run && p.ppid === run.pid) ?? procs.find((p) => /claude|pi\b|rpc|stream-json/.test(p.command) && !/runner\.mjs|tmux|zsh|bash|sh -c/.test(p.command));
+      log(`PROCS in ${slotDir}: ${JSON.stringify(procs.map((p) => [p.pid, p.ppid, p.command.slice(0, 110)]))}`);
+      const run = procs.find((p) => /^\S*node\S*\s+\S*runner\.mjs/.test(p.command)); // the runner itself, not the shell of the tmux pane that names it
+      const cli = run ? procs.find((p) => p.ppid === run.pid) : undefined; // never the runner: it would not post the failure
       if (!cli) return "";
       process.kill(cli.pid, "SIGKILL");
       return `pid ${cli.pid}: ${cli.command.slice(0, 80)}`;
