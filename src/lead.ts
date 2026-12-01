@@ -4,7 +4,8 @@ import { StreamFn } from "@mariozechner/pi-agent-core";
 import { Model } from "@mariozechner/pi-ai";
 import { LeadConfig, LoadedConfig, loadConfig, loadLead } from "./config.js";
 import { GateRunner, gateExitCode, makeGateRunner } from "./gates/run.js";
-import { GhCli, GithubApi, GithubReader, GithubWriter, HttpRegistry, PackageRegistry } from "./github.js";
+import { OwnRepoMerger } from "./merge.js";
+import { GhCli, GithubApi, GithubMerger, GithubReader, GithubWriter, HttpRegistry, PackageRegistry } from "./github.js";
 import { Dispatch, Lanes } from "./lanes.js";
 import { World } from "./ledger/checks.js";
 import { stallCheck } from "./ledger/stall.js";
@@ -71,7 +72,7 @@ export interface LeadOptions {
   /** Directories known to be the superagent's memory; the lead refuses to start on any of them. */
   superagentMemory?: string[];
   matrix: MatrixPort;
-  gh?: GithubApi & GithubReader & GithubWriter;
+  gh?: GithubApi & GithubReader & GithubWriter & GithubMerger;
   packages?: PackageRegistry;
   gateRunner?: GateRunner;
   /** Call `fn` every `ms`; returns the stop function. Tests inject one that fires by hand. */
@@ -144,7 +145,7 @@ export class LeadDaemon {
   readonly spend: Spend;
   private cursors;
   private threadLog: ThreadLog;
-  private gh: GithubApi & GithubReader & GithubWriter;
+  private gh: GithubApi & GithubReader & GithubWriter & GithubMerger;
   private world: World;
   readonly scheduler: Scheduler;
   private stopTicks?: () => void;
@@ -440,7 +441,7 @@ export class LeadDaemon {
       },
       reader: { prDiff: (r, n) => this.gh.prDiff(r, n), prDiscussion: (r, n) => this.gh.prDiscussion(r, n), ciLogs: (r, n) => this.gh.ciLogs(r, n), repoFile: (r, p, ref) => this.gh.repoFile(r, p, ref) },
       repos: this.lead.repos, upstream: this.lead.upstream,
-      subagents: this.subagents, scratchDir, workerRequests: this.o.workerRequests, merges: this.o.merges,
+      subagents: this.subagents, scratchDir, workerRequests: this.o.workerRequests, merges: this.o.merges ?? new OwnRepoMerger({ repos: this.lead.repos, gh: this.gh }),
       onOwnerReply: () => { replies++; },
     };
     const started = this.clock();

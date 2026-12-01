@@ -1,0 +1,41 @@
+import { describe, expect, it } from "vitest";
+import { GhCli } from "../src/github.js";
+import { OwnRepoMerger } from "../src/merge.js";
+import { FakeGh } from "./helpers.js";
+
+describe("OwnRepoMerger: own repository, then GitHub's rules decide", () => {
+  const make = () => { const gh = new FakeGh(); return { gh, m: new OwnRepoMerger({ repos: ["org/own"], gh }) }; };
+
+  it("refuses a repository that is not the lead's own, and does not touch GitHub", async () => {
+    const { gh, m } = make();
+    await expect(m.merge({ repo: "org/upstream", pr: 1 })).rejects.toThrow(/not one of your own repositories/);
+    expect(gh.merges).toEqual([]);
+  });
+
+  it("returns a GitHub refusal to the caller with its reason intact", async () => {
+    const { gh, m } = make();
+    gh.mergeRefusal = "Pull request is not mergeable: the base branch policy prohibits the merge. 1 of 1 required status check is expected.";
+    await expect(m.merge({ repo: "org/own", pr: 7 })).rejects.toThrow(gh.mergeRefusal);
+  });
+
+  it("forces no method: the repository's default is used", async () => {
+    const { gh, m } = make();
+    for (const method of ["rebase", "merge"] as const) {
+      gh.method = method;
+      await m.merge({ repo: "org/own", pr: 3 });
+    }
+    expect(gh.merges.map((x) => x.method)).toEqual(["rebase", "merge"]);
+  });
+});
+
+describe("GhCli merge (injected runner)", () => {
+  it("runs gh pr merge with the repository's method and surfaces gh's stderr verbatim", async () => {
+    const calls: string[][] = [];
+    const ok = new GhCli(1000, async (a) => { calls.push(a); return JSON.stringify({ data: { repository: { viewerDefaultMergeMethod: "SQUASH" } } }); });
+    expect(await ok.defaultMergeMethod("org/own")).toBe("squash");
+    await ok.mergePr("org/own", 5, "squash");
+    expect(calls[1]).toEqual(["pr", "merge", "5", "-R", "org/own", "--squash"]);
+    const refuse = new GhCli(1000, async () => { throw Object.assign(new Error("Command failed: gh pr merge"), { stderr: "X Pull request #5 is not mergeable: required review missing\n" }); });
+    await expect(refuse.mergePr("org/own", 5, "squash")).rejects.toThrow("X Pull request #5 is not mergeable: required review missing");
+  });
+});

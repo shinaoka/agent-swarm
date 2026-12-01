@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxText, fauxToolCall, registerFauxProvider } from "@mariozechner/pi-ai";
-import { GithubApi, GithubReader, GithubWriter, IssueMeta, PrMeta } from "../src/github.js";
+import { GithubApi, GithubMerger, GithubReader, GithubWriter, IssueMeta, PrMeta } from "../src/github.js";
 import { MatrixMessage, MatrixPort, Mention, SendRequest } from "../src/matrix/types.js";
 
 export const tmp = (): string => mkdtempSync(join(tmpdir(), "swarm-"));
@@ -43,7 +43,7 @@ export const issue = (o: Partial<IssueMeta> = {}): IssueMeta => ({
   repo: "org/repo", number: 2, title: "I", url: "u", state: "open", completed: false, author: "b", labels: [], comments: 0, updatedAt: "2026-01-01T00:00:00Z", ...o,
 });
 
-export class FakeGh implements GithubApi, GithubReader, GithubWriter {
+export class FakeGh implements GithubApi, GithubReader, GithubWriter, GithubMerger {
   prs = new Map<number, PrMeta>();
   issues = new Map<number, IssueMeta>();
   tags = new Set<string>();
@@ -72,6 +72,11 @@ export class FakeGh implements GithubApi, GithubReader, GithubWriter {
   async removeLabel(r: string, n: number, l: string) { this.posted.push(`unlabel ${r}#${n}: ${l}`); }
   async createTag(r: string, t: string, sha: string) { this.posted.push(`tag ${r} ${t} ${sha}`); }
   async createRelease(r: string, t: string) { this.posted.push(`release ${r} ${t}`); return `https://example.test/${r}/releases/${t}`; }
+  method: "merge" | "squash" | "rebase" = "squash";
+  merges: Array<{ repo: string; n: number; method: string }> = [];
+  mergeRefusal?: string;
+  async defaultMergeMethod() { return this.method; }
+  async mergePr(repo: string, n: number, method: "merge" | "squash" | "rebase") { if (this.mergeRefusal) throw new Error(this.mergeRefusal); this.merges.push({ repo, n, method }); }
   async postReview(_r: string, n: number, b: string, e: string) { this.posted.push(`review ${n} ${e}: ${b}`); }
 }
 
