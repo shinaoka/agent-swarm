@@ -38,12 +38,13 @@ export class SubagentRunner implements SubagentStarter {
   readonly pending = new Set<Promise<void>>();
   constructor(private d: SubagentDeps) {}
 
-  async start(a: { role: string; task: string; repo?: string; pr?: number; thread?: string; parentRun: string }): Promise<string> {
+  async start(a: { role: string; task: string; repo?: string; pr?: number; thread?: string; parentRun: string; repos?: string[] }): Promise<string> {
     const role = this.d.cfg.subagents[a.role];
     if (!role) throw new Error(`no such subagent role: ${a.role} (defined: ${Object.keys(this.d.cfg.subagents).join(", ") || "none"})`);
     for (const t of role.tools) if (!SUBAGENT_TOOL_NAMES.includes(t)) throw new Error(`role ${a.role}: unknown tool ${t}`);
     const { dailyCost, subagentsPerThreadPerDay } = this.d.cfg.project.budget;
     if (this.d.spend.reached(dailyCost)) throw new Error(`refused: the daily cost ceiling (${dailyCost}) is reached; no model runs until tomorrow`);
+    if (a.repos && a.repo && !a.repos.includes(a.repo)) throw new Error(`refused: ${a.repo} is not among the repositories this subagent may read (${a.repos.join(", ") || "none"})`);
     if (role.result === "review" && (!a.repo || a.pr === undefined)) throw new Error("a review needs repo and pr");
     if (!this.d.spend.takeSubagent(a.thread, subagentsPerThreadPerDay)) throw new Error(`refused: this thread has already started ${subagentsPerThreadPerDay} subagents today (the daily limit)`);
     // The verdict belongs to the commit that was reviewed: remember the head now.
@@ -59,10 +60,12 @@ export class SubagentRunner implements SubagentStarter {
     return this.d.spend.reached(limit) ? `the daily cost ceiling (${limit}) is reached` : undefined;
   }
 
-  private tools(role: SubagentRole, a: { repo?: string; pr?: number }, setResult: (r: ReviewResult | string) => void, id: string): AgentTool<any>[] {
+  private tools(role: SubagentRole, a: { repo?: string; pr?: number; repos?: string[] }, setResult: (r: ReviewResult | string) => void, id: string): AgentTool<any>[] {
     const { reader } = this.d;
     const allowed = (repo: string) => {
-      if (!this.d.cfg.project.repositories.includes(repo)) throw new Error(`repository not in this project: ${repo}`);
+      // A lead's allow-list may name upstream repositories outside the project; without one, the project decides.
+      if (!a.repos && !this.d.cfg.project.repositories.includes(repo)) throw new Error(`repository not in this project: ${repo}`);
+      if (a.repos && !a.repos.includes(repo)) throw new Error(`repository not allowed for this subagent: ${repo}`);
       return repo;
     };
     const catalogue: Record<string, AgentTool<any>> = {
@@ -93,7 +96,7 @@ export class SubagentRunner implements SubagentStarter {
     return [...role.tools.map((t) => catalogue[t]), submit];
   }
 
-  private async run(id: string, role: SubagentRole, a: { role: string; task: string; repo?: string; pr?: number; thread?: string }, head: string): Promise<void> {
+  private async run(id: string, role: SubagentRole, a: { role: string; task: string; repo?: string; pr?: number; thread?: string; repos?: string[] }, head: string): Promise<void> {
     let result: ReviewResult | string | undefined;
     const tools = this.tools(role, a, (r) => { result = r; }, id);
     const outcome = await executeRun({

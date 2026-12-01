@@ -18,3 +18,41 @@ describe("GhCli", () => {
     expect(Date.now() - t0).toBeLessThan(5_000);
   });
 });
+
+describe("GhCli argv (injected runner)", () => {
+  const make = (answer: (a: string[]) => string = () => "") => {
+    const calls: string[][] = [];
+    return { calls, gh: new GhCli(1000, async (a) => { calls.push(a); return answer(a); }) };
+  };
+
+  it("createPr, createTag and release use fixed templates", async () => {
+    const { calls, gh } = make(() => "https://example.test/x\n");
+    await gh.createPr("org/repo", { title: "t", body: "b", head: "topic", base: "main", draft: true });
+    await gh.createTag("org/repo", "v1.0", "abc");
+    await gh.createRelease("org/repo", "v1.0", { notes: "n", prerelease: true });
+    expect(calls).toEqual([
+      ["pr", "create", "-R", "org/repo", "--title", "t", "--body", "b", "--head", "topic", "--base", "main", "--draft"],
+      ["api", "-X", "POST", "repos/org/repo/git/refs", "-f", "ref=refs/tags/v1.0", "-f", "sha=abc", "--silent"],
+      ["release", "create", "v1.0", "-R", "org/repo", "--title", "v1.0", "--notes", "n", "--prerelease"],
+    ]);
+  });
+
+  it("refuses a tag that could be read as an option, and a repository that is not owner/name", async () => {
+    const { calls, gh } = make();
+    await expect(gh.createRelease("org/repo", "--web", { notes: "n" })).rejects.toThrow(/not a tag name/);
+    await expect(gh.createTag("org/repo", "-x", "abc")).rejects.toThrow(/not a tag name/);
+    await expect(gh.createTag("org/repo", "a b", "abc")).rejects.toThrow(/not a tag name/);
+    await expect(gh.prDiscussion("org/repo/../x", 1)).rejects.toThrow(/not a repository name/);
+    await expect(gh.createTag("../x", "v1", "abc")).rejects.toThrow(/not a repository name/);
+    expect(calls).toEqual([]);
+  });
+
+  it("prDiscussion reads paginated inline comments: --slurp gives one array of pages", async () => {
+    const { calls, gh } = make((a) => a[0] === "pr" ? JSON.stringify({ reviews: [{ author: { login: "r" }, state: "COMMENTED", body: "ok" }], comments: [] })
+      : JSON.stringify([[{ user: { login: "a" }, body: "one", path: "f", line: 1, id: 1 }], [{ user: { login: "b" }, body: "two", path: "g", line: 2, id: 2 }]]));
+    const out = await gh.prDiscussion("org/repo", 7);
+    expect(calls[1]).toEqual(["api", "repos/org/repo/pulls/7/comments", "--paginate", "--slurp"]);
+    expect(out).toContain("- a f:1 (thread 1): one");
+    expect(out).toContain("- b g:2 (thread 2): two");
+  });
+});

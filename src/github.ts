@@ -27,6 +27,8 @@ export interface GithubApi {
   tagExists(repo: string, tag: string): Promise<boolean>;
   releasePublished(repo: string, tag: string): Promise<boolean>;
   latestRun(repo: string, ref: string, workflow: string): Promise<RunMeta | undefined>;
+  /** Workflows whose latest run on the default branch failed (one entry per workflow). Empty when green or unknown. */
+  redDefaultBranch(repo: string): Promise<Array<{ workflow: string; url: string }>>;
   comment(repo: string, n: number, body: string): Promise<void>;
   addLabel(repo: string, n: number, label: string): Promise<void>;
   /** Login of the repository's owner (a user or an organisation). */
@@ -36,23 +38,42 @@ export interface GithubApi {
 /** What a subagent may read in addition. Still read-only, plus one review. */
 export interface GithubReader {
   prDiff(repo: string, n: number): Promise<string>;
+  /** Reviews, comments and inline review threads of a PR, as text. */
+  prDiscussion(repo: string, n: number): Promise<string>;
   ciLogs(repo: string, n: number): Promise<string>;
   repoFile(repo: string, path: string, ref: string): Promise<string>;
   postReview(repo: string, n: number, body: string, event: "approve" | "request_changes" | "comment"): Promise<void>;
+}
+
+/**
+ * What a lead may write on its own repositories, beyond comments and labels: issues and PRs (create, edit, close),
+ * tags and releases. No merge (that is `pr_merge`; GitHub's rules decide), no review (that is a verdict), no delete.
+ */
+export interface GithubWriter {
+  createIssue(repo: string, a: { title: string; body: string; labels?: string[] }): Promise<string>;
+  /** A PR from a branch that already exists: a lead has no shell to push one. */
+  createPr(repo: string, a: { title: string; body: string; head: string; base: string; draft?: boolean }): Promise<string>;
+  edit(repo: string, kind: "issue" | "pr", n: number, a: { title?: string; body?: string }): Promise<void>;
+  close(repo: string, kind: "issue" | "pr", n: number, a: { reason?: string; comment?: string }): Promise<void>;
+  removeLabel(repo: string, n: number, label: string): Promise<void>;
+  /** A lightweight tag at a commit. */
+  createTag(repo: string, tag: string, sha: string): Promise<void>;
+  createRelease(repo: string, tag: string, a: { title?: string; notes: string; draft?: boolean; prerelease?: boolean }): Promise<string>;
 }
 
 export interface PackageRegistry {
   published(registry: string, name: string, version: string): Promise<boolean>;
 }
 
-const REPO_RE = /^[\w.-]+\/[\w.-]+$/;
+const REPO_RE = /^(?!\.+\/)[\w.-]+\/(?!\.+$)[\w.-]+$/;
 export function checkRepo(repo: string): string {
   if (!REPO_RE.test(repo)) throw new Error(`not a repository name: ${repo}`);
   return repo;
 }
 
 /** Run `gh`; killed after `timeoutMs`, so a hung call fails instead of holding a thread's lane. */
-async function ghRun(args: string[], timeoutMs: number): Promise<string> {
+export type GhRunner = (args: string[], timeoutMs: number) => Promise<string>;
+export const ghRun: GhRunner = async (args, timeoutMs) => {
   try {
     const { stdout } = await run("gh", args, { maxBuffer: 32 * 1024 * 1024, timeout: timeoutMs, killSignal: "SIGKILL" });
     return stdout;
@@ -60,6 +81,13 @@ async function ghRun(args: string[], timeoutMs: number): Promise<string> {
     if (e.killed) throw new Error(`gh ${args.slice(0, 2).join(" ")} timed out after ${Math.round(timeoutMs / 1000)}s`);
     throw e;
   }
+};
+
+/** A tag or ref name that cannot be read as an option and carries no whitespace. */
+const TAG_RE = /^(?!-)[\w.\-/]+$/;
+export function checkTag(tag: string): string {
+  if (!TAG_RE.test(tag)) throw new Error(`not a tag name: ${tag}`);
+  return tag;
 }
 
 function rollup(items: any[] | undefined): PrMeta["checks"] {
@@ -89,16 +117,17 @@ const toIssue = (repo: string, j: any): IssueMeta => ({
 });
 
 /** The `gh` command-line client. Only fixed argument templates; no free-form `gh api`. */
-export class GhCli implements GithubApi, GithubReader {
-  constructor(private timeoutMs = 60_000) {}
-  private gh = (args: string[]) => ghRun(args, this.timeoutMs);
+export class GhCli implements GithubApi, GithubReader, GithubWriter {
+  /** `runner` is injected by tests; it replaces the real `gh`. */
+  constructor(private timeoutMs = 60_000, private runner: GhRunner = ghRun) {}
+  private gh = (args: string[]) => this.runner(args, this.timeoutMs);
   private ghJson = async (args: string[]) => JSON.parse(await this.gh(args));
   async pr(repo: string, n: number) { return toPr(repo, await this.ghJson(["pr", "view", String(n), "-R", checkRepo(repo), "--json", PR_FIELDS])); }
   async issue(repo: string, n: number) { return toIssue(repo, await this.ghJson(["issue", "view", String(n), "-R", checkRepo(repo), "--json", ISSUE_FIELDS])); }
   async listOpen(repo: string) {
     const [prs, issues] = await Promise.all([
       this.ghJson(["pr", "list", "-R", checkRepo(repo), "--state", "open", "--limit", "100", "--json", PR_FIELDS]),
-      this.ghJson(["issue", "list", "-R", repo, "--state", "open", "--limit", "100", "--json", ISSUE_FIELDS]),
+      this.ghJson(["issue", "list", "-R", checkRepo(repo), "--state", "open", "--limit", "100", "--json", ISSUE_FIELDS]),
     ]);
     return { prs: prs.map((j: any) => toPr(repo, j)), issues: issues.map((j: any) => toIssue(repo, j)) };
   }
@@ -115,16 +144,62 @@ export class GhCli implements GithubApi, GithubReader {
     const r = await this.ghJson(["run", "list", "-R", checkRepo(repo), "--branch", ref, "--workflow", workflow, "--limit", "1", "--json", "conclusion,updatedAt,url"]);
     return r[0] as RunMeta | undefined;
   }
+  async redDefaultBranch(repo: string) {
+    const branch = (await this.gh(["repo", "view", checkRepo(repo), "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name"])).trim();
+    if (!branch) return [];
+    const runs = await this.ghJson(["run", "list", "-R", repo, "--branch", branch, "--limit", "30", "--json", "workflowName,conclusion,url,status"]);
+    const seen = new Set<string>();
+    const red: Array<{ workflow: string; url: string }> = [];
+    for (const r of runs) { // newest first: the first completed run of a workflow is its latest result
+      if (r.status !== "completed" || seen.has(r.workflowName)) continue;
+      seen.add(r.workflowName);
+      if (["failure", "timed_out", "startup_failure"].includes(r.conclusion)) red.push({ workflow: r.workflowName, url: r.url });
+    }
+    return red;
+  }
   async comment(repo: string, n: number, body: string) { await this.gh(["issue", "comment", String(n), "-R", checkRepo(repo), "--body", body]); }
   async repoOwner(repo: string) { return (await this.gh(["api", `repos/${checkRepo(repo)}`, "--jq", ".owner.login"])).trim(); }
   async addLabel(repo: string, n: number, label: string) { await this.gh(["issue", "edit", String(n), "-R", checkRepo(repo), "--add-label", label]); }
 
+  async createIssue(repo: string, a: { title: string; body: string; labels?: string[] }) {
+    return (await this.gh(["issue", "create", "-R", checkRepo(repo), "--title", a.title, "--body", a.body, ...(a.labels ?? []).flatMap((l) => ["--label", l])])).trim();
+  }
+  async createPr(repo: string, a: { title: string; body: string; head: string; base: string; draft?: boolean }) {
+    return (await this.gh(["pr", "create", "-R", checkRepo(repo), "--title", a.title, "--body", a.body, "--head", a.head, "--base", a.base, ...(a.draft ? ["--draft"] : [])])).trim();
+  }
+  async edit(repo: string, kind: "issue" | "pr", n: number, a: { title?: string; body?: string }) {
+    if (a.title === undefined && a.body === undefined) throw new Error("nothing to edit: give title or body");
+    await this.gh([kind, "edit", String(n), "-R", checkRepo(repo), ...(a.title !== undefined ? ["--title", a.title] : []), ...(a.body !== undefined ? ["--body", a.body] : [])]);
+  }
+  async close(repo: string, kind: "issue" | "pr", n: number, a: { reason?: string; comment?: string }) {
+    const reason = kind === "issue" && a.reason ? ["--reason", a.reason] : [];
+    await this.gh([kind, "close", String(n), "-R", checkRepo(repo), ...reason, ...(a.comment ? ["--comment", a.comment] : [])]);
+  }
+  async removeLabel(repo: string, n: number, label: string) { await this.gh(["issue", "edit", String(n), "-R", checkRepo(repo), "--remove-label", label]); }
+  async createTag(repo: string, tag: string, sha: string) {
+    await this.gh(["api", "-X", "POST", `repos/${checkRepo(repo)}/git/refs`, "-f", `ref=refs/tags/${checkTag(tag)}`, "-f", `sha=${sha}`, "--silent"]);
+  }
+  async createRelease(repo: string, tag: string, a: { title?: string; notes: string; draft?: boolean; prerelease?: boolean }) {
+    return (await this.gh(["release", "create", checkTag(tag), "-R", checkRepo(repo), "--title", a.title ?? tag, "--notes", a.notes, ...(a.draft ? ["--draft"] : []), ...(a.prerelease ? ["--prerelease"] : [])])).trim();
+  }
+
   async prDiff(repo: string, n: number) { return this.gh(["pr", "diff", String(n), "-R", checkRepo(repo)]); }
+  async prDiscussion(repo: string, n: number) {
+    const v = await this.ghJson(["pr", "view", String(n), "-R", checkRepo(repo), "--json", "reviews,comments"]);
+    // --slurp wraps the pages in one array, so a PR with more than 30 inline comments still parses.
+    const inline: any[] = (await this.ghJson(["api", `repos/${checkRepo(repo)}/pulls/${n}/comments`, "--paginate", "--slurp"])).flat();
+    const line = (who: any, body: string, where = "") => `- ${who?.login ?? "?"}${where}: ${String(body ?? "").replace(/\n/g, "\n  ")}`;
+    return [
+      "## Reviews", ...v.reviews.map((r: any) => line(r.author, `[${r.state}] ${r.body}`)),
+      "## Comments", ...v.comments.map((c: any) => line(c.author, c.body)),
+      "## Inline review comments", ...inline.map((c: any) => line(c.user, c.body, ` ${c.path}:${c.line ?? c.original_line ?? "?"}${c.in_reply_to_id ? ` (reply to ${c.in_reply_to_id})` : ` (thread ${c.id})`}`)),
+    ].join("\n");
+  }
   async ciLogs(repo: string, n: number) {
     const pr = await this.ghJson(["pr", "view", String(n), "-R", checkRepo(repo), "--json", "headRefName"]);
-    const runs = await this.ghJson(["run", "list", "-R", repo, "--branch", pr.headRefName, "--limit", "1", "--json", "databaseId"]);
+    const runs = await this.ghJson(["run", "list", "-R", checkRepo(repo), "--branch", pr.headRefName, "--limit", "1", "--json", "databaseId"]);
     if (!runs[0]) return "no CI runs";
-    return this.gh(["run", "view", String(runs[0].databaseId), "-R", repo, "--log-failed"]);
+    return this.gh(["run", "view", String(runs[0].databaseId), "-R", checkRepo(repo), "--log-failed"]);
   }
   async repoFile(repo: string, path: string, ref: string) {
     return this.gh(["api", "-H", "Accept: application/vnd.github.raw+json", `repos/${checkRepo(repo)}/contents/${path.split("/").map(encodeURIComponent).join("/")}?ref=${encodeURIComponent(ref)}`]);

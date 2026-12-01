@@ -8,12 +8,12 @@ import { dirname } from "node:path";
 /** One thing that reached a lane: a message, a gate's diff, a result, a ready step, a stall report. */
 export interface InboundItem {
   kind: "owner" | "other" | "gate" | "subagent_result" | "step_ready" | "stall" | "digest" | "system"
-  // advisor lanes: a question, a worker's report to record, the difference a patrol gate found
-  | "ask" | "debrief" | "patrol_diff";
+  // lead lanes: a question or report, a debrief to record, the difference a patrol gate found
+  | "ask" | "debrief" | "patrol_diff" | "worker_event";
   text: string;
   eventId?: string;
   senderId?: string;
-  /** The room the message came in; an advisor replies there. */
+  /** The room the message came in; a lead replies there. */
   roomId?: string;
   /** The thread the message belongs to; its cursor moves when the message is handled. */
   thread?: string;
@@ -21,11 +21,11 @@ export interface InboundItem {
 
 export function formatItem(i: InboundItem): string {
   const from = `${i.senderId}, event ${i.eventId}`;
-  const who = i.kind === "owner" ? `owner, event ${i.eventId}` : i.kind === "other" || i.kind === "ask" ? from : i.kind === "debrief" || i.kind === "patrol_diff" ? `${i.kind} from ${from}` : i.kind;
+  const who = i.kind === "owner" ? `owner, event ${i.eventId}` : i.kind === "other" || i.kind === "ask" ? from : i.kind === "debrief" || i.kind === "patrol_diff" || i.kind === "worker_event" ? `${i.kind} from ${from}` : i.kind;
   return `[${who}]\n${i.text}`;
 }
 
-/** A message the run must answer: the owner's, or an advisor's question. */
+/** A message the run must answer: the owner's, or a lead's question. */
 export const needsAnswer = (i: InboundItem): boolean => i.kind === "owner" || i.kind === "ask";
 
 export interface RunOptions {

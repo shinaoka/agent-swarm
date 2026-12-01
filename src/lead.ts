@@ -1,0 +1,493 @@
+import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { StreamFn } from "@mariozechner/pi-agent-core";
+import { Model } from "@mariozechner/pi-ai";
+import { LeadConfig, LoadedConfig, loadConfig, loadLead } from "./config.js";
+import { GateRunner, gateExitCode, makeGateRunner } from "./gates/run.js";
+import { GhCli, GithubApi, GithubReader, GithubWriter, HttpRegistry, PackageRegistry } from "./github.js";
+import { Dispatch, Lanes } from "./lanes.js";
+import { World } from "./ledger/checks.js";
+import { stallCheck } from "./ledger/stall.js";
+import { Scheduler } from "./scheduler.js";
+import { Ledger } from "./ledger/ledger.js";
+import { Step } from "./ledger/types.js";
+import { MatrixPort, Mention } from "./matrix/types.js";
+import { ThreadLog } from "./matrix/threadlog.js";
+import { Memory } from "./memory.js";
+import { defaultResolveModel } from "./daemon.js";
+import { leadPrompt } from "./prompt.js";
+import { InboundItem, executeRun } from "./run.js";
+import { buildContext } from "./session.js";
+import { Spend } from "./spend.js";
+import { cursorState, jobState, spendState } from "./state.js";
+import { SubagentRunner } from "./subagents.js";
+import { LeadContext, MergePort, WorkerRequestPort } from "./tools/context.js";
+import { buildLeadTools } from "./tools/index.js";
+import { Clock, Inbox, ensureDir, sleep, stamp, systemClock } from "./util.js";
+
+/** Where a lead's memory lives unless `--memory` says otherwise: `<project>-lead-<name>`, next to the configuration. */
+export const leadMemoryDir = (configDir: string, project: string, id: string): string => join(dirname(resolve(configDir)), `${project}-lead-${id}`);
+
+/** Where its cursors and scratch live: never the superagent's state directory. */
+export const leadStateDir = (home: string, project: string, id: string): string => join(home, ".local", "state", "agent-swarm", `${project}-lead-${id}`);
+
+const real = (p: string): string => { try { return realpathSync(p); } catch { return resolve(p); } };
+
+/** The file that says whose memory a directory is. The superagent's memory has none. */
+const MARKER = ".lead";
+
+/**
+ * A lead must never be started on the superagent's memory, nor on another lead's. Refused when the directory is
+ * one of `superagentDirs` (the convention `<project>-memory` next to the configuration, and whatever
+ * `--superagent-memory` names); and, because a lead's memory holds a task ledger just as the superagent's does,
+ * also when the directory has content but no marker naming this lead. A new or empty directory is fine and is
+ * marked on first start. The second check does not depend on anyone naming the right path.
+ */
+export function assertOwnMemory(memoryDir: string, superagentDirs: string[], lead: string): void {
+  const dir = real(memoryDir);
+  for (const s of superagentDirs) {
+    if (real(s) === dir) throw new Error(`refusing to start: the lead's memory ${memoryDir} is the superagent's memory (${s}). A lead has its own memory directory.`);
+  }
+  if (!existsSync(dir) || readdirSync(dir).filter((n) => n !== ".git").length === 0) return;
+  const marked = existsSync(join(dir, MARKER)) ? readFileSync(join(dir, MARKER), "utf8").trim() : undefined;
+  if (marked !== lead) {
+    throw new Error(`refusing to start: ${memoryDir} is not the memory of lead ${lead} (${marked ? `it belongs to lead ${marked}` : "it has no lead marker, so it is the superagent's or someone else's"}). A lead has its own memory directory.`);
+  }
+}
+
+/** Mark a (checked) directory as this lead's, creating it if it is new. */
+export function claimMemory(memoryDir: string, lead: string): void {
+  ensureDir(memoryDir);
+  const marker = join(memoryDir, MARKER);
+  if (!existsSync(marker)) writeFileSync(marker, `${lead}\n`);
+}
+
+export interface LeadOptions {
+  configDir: string;
+  /** The lead's id: the file name of `leads/<id>.toml`. */
+  lead: string;
+  memoryDir: string;
+  stateDir: string;
+  /** Directories known to be the superagent's memory; the lead refuses to start on any of them. */
+  superagentMemory?: string[];
+  matrix: MatrixPort;
+  gh?: GithubApi & GithubReader & GithubWriter;
+  packages?: PackageRegistry;
+  gateRunner?: GateRunner;
+  /** Call `fn` every `ms`; returns the stop function. Tests inject one that fires by hand. */
+  interval?: (fn: () => void, ms: number) => () => void;
+  ghTimeoutMs?: number;
+  resolveModel?: (spec: string) => Model<any>;
+  streamFn?: StreamFn;
+  clock?: Clock;
+  /** Items 2 and 3 of the leads brief. Absent: `worker_request` and `pr_merge` answer "not available yet". */
+  workerRequests?: WorkerRequestPort;
+  merges?: MergePort;
+  log?: (m: string) => void;
+}
+
+/** A message may open with a line naming what it is: `lead-input: debrief`, `lead-input: patrol-diff <gate>` or `lead-input: worker-event <finished|died> <worker>`. */
+const HEADER = /^\s*lead-input:\s*(debrief|patrol-diff|worker-event)\b[ \t]*([^\n]*)\n?/i;
+
+/**
+ * Two ways a lead learns arrive as ordinary messages on the same lane, with a kind, rather than as a separate
+ * request: the superagent and the patrol already write to Matrix and Koushi wakes the lead for them, so there is
+ * one intake, one wake filter, one cursor and one place to look when something goes wrong. The persona says how
+ * to record each kind. Anything without the header is a question or a report.
+ */
+export function classify(body: string, fromOwner: boolean): { kind: InboundItem["kind"]; text: string } {
+  const m = HEADER.exec(body);
+  if (!m) return { kind: fromOwner ? "owner" : "ask", text: body };
+  const k = m[1].toLowerCase();
+  const kind = k === "debrief" ? "debrief" : k === "worker-event" ? "worker_event" : "patrol_diff";
+  return { kind, text: `${m[2] ? `(${m[2].trim()})\n` : ""}${body.slice(m[0].length)}` };
+}
+
+/** The own-work listing (open issues, red CI) runs at most this often, and an announced item repeats no sooner than the second. */
+const OWN_WORK_SCAN_MS = 30 * 60_000;
+const OWN_WORK_REANNOUNCE_MS = 24 * 3_600_000;
+interface OwnWork { key: string; text: string }
+
+const RETRY_BASE_MS = 5_000;
+const RETRY_MAX_MS = 300_000;
+
+type Entry = { cursor: string; eventId: string | null; done: boolean };
+
+/**
+ * Why the program wakes a lead for one step. `ready` and `stalled` come from the lead's ten-minute check of its own
+ * ledger and are live. The others are the events of ledger v2 (item 4) and of the worker and GitHub plumbing
+ * (items 2 and 3): `wakeForStep` accepts them, and nothing calls it with them yet.
+ */
+export type StepWakeReason = "ready" | "ball_returned" | "request_answered" | "github_event";
+
+const STEP_WAKE_TEXT: Record<StepWakeReason, string> = {
+  ready: "A step became ready: take it, in priority order, and ask for a worker or do what it needs.",
+  ball_returned: "The ball came back to you on this step: decide the next move.",
+  request_answered: "Your worker request for this step was answered: brief the worker and follow it.",
+  github_event: "A GitHub event (review, CI, merge) arrived on this step: read it and move the step.",
+};
+
+/**
+ * The lead's program: the superagent's harness in another role, with its own memory and its own task ledger. It
+ * wakes when mentioned in `#sir`, and the program wakes it when its work can move (`wakeForStep`, `wakeForWorker`,
+ * `wakeForPatrol`; ready work in one lane, one scheduler, the same as the superagent's). It has no worker port: it
+ * cannot start an agent, and nothing here starts a superagent run.
+ */
+export class LeadDaemon {
+  readonly cfg: LoadedConfig;
+  readonly lead: LeadConfig;
+  readonly memory: Memory;
+  readonly ledger: Ledger;
+  readonly subagents: SubagentRunner;
+  readonly lanes: Lanes;
+  readonly clock: Clock;
+  readonly spend: Spend;
+  private cursors;
+  private threadLog: ThreadLog;
+  private gh: GithubApi & GithubReader & GithubWriter;
+  private world: World;
+  readonly scheduler: Scheduler;
+  private stopTicks?: () => void;
+  private ticking = false;
+  private lastStallText = "";
+  private lastOwnScan = -Infinity;
+  private announced = new Map<string, number>();
+  private pending: Entry[] = [];
+  private dispatched = new Set<string>();
+  private retries = new Map<string, { m: Mention; entry: Entry; attempts: number; due: number }>();
+  private polled: string | undefined;
+  private epoch = 0;
+  private abort = new AbortController();
+  private log: (m: string) => void;
+  private resolve: (spec: string) => Model<any>;
+  private counter = 0;
+  private ownerEventIds = new Set<string>();
+
+  constructor(private o: LeadOptions) {
+    this.clock = o.clock ?? systemClock;
+    this.log = o.log ?? ((m) => console.error(`[lead ${o.lead}] ${m}`));
+    const base = loadConfig(o.configDir);
+    this.lead = loadLead(o.configDir, o.lead, base.project);
+    // A lead may run as its own Matrix account; everything that signs its messages reads it from the project's block.
+    this.cfg = this.lead.accountId ? { ...base, project: { ...base.project, matrix: { ...base.project.matrix, accountId: this.lead.accountId } } } : base;
+    // Before anything is created or opened: a refused start leaves the superagent's memory untouched.
+    assertOwnMemory(o.memoryDir, [...(o.superagentMemory ?? []), join(dirname(resolve(o.configDir)), `${this.cfg.project.name}-memory`)], o.lead);
+    claimMemory(o.memoryDir, o.lead);
+    this.memory = new Memory(o.memoryDir, this.clock, `lead-${o.lead}`);
+    this.memory.init();
+    this.ledger = new Ledger(o.memoryDir, this.clock);
+    for (const i of this.memory.instructions()) this.ownerEventIds.add(i.event_id);
+    this.ledger.ownerEvents = (id) => this.ownerEventIds.has(id);
+    this.cursors = cursorState(o.stateDir);
+    this.spend = new Spend(spendState(o.stateDir), this.clock);
+    this.threadLog = new ThreadLog(o.stateDir);
+    this.gh = o.gh ?? new GhCli(o.ghTimeoutMs);
+    this.resolve = o.resolveModel ?? ((spec) => defaultResolveModel(spec, this.cfg.project.custom));
+    const gateRunner = o.gateRunner ?? makeGateRunner(o.configDir, this.gh, this.cfg.project.github.members);
+    this.world = { gh: this.gh, packages: o.packages ?? new HttpRegistry(), gate: gateExitCode(gateRunner) };
+    // The same Scheduler class as the superagent's, with the one internal job a lead needs: the check of its own ledger.
+    this.scheduler = new Scheduler({
+      memory: this.memory, state: jobState(o.stateDir), clock: this.clock, runGate: gateRunner, log: this.log,
+      busy: (id) => this.lanes.isBusy(`job:${id}`), start: () => {},
+    });
+    this.scheduler.setJobs([{ id: "stall-check", schedule: "*/10 * * * *", prompt: "", report: "on-change", internal: () => this.stallTick() }]);
+    this.lanes = new Lanes((lane, first, inbox) => this.run(lane, first, inbox), this.log);
+    this.subagents = new SubagentRunner({
+      cfg: this.cfg, memory: this.memory, ledger: this.ledger, gh: this.gh, reader: this.gh, clock: this.clock, spend: this.spend,
+      resolveModel: this.resolve, streamFn: o.streamFn, log: this.log,
+      deliver: (thread, item) => this.lanes.dispatch(thread ? `thread:${thread}` : "job:system", item),
+    });
+  }
+
+  /**
+   * Who may wake it: the owner, the superagent, other leads and its own workers (`askers` of the lead's file lists
+   * everyone but the owner). This is the soft boundary. The hard one is Koushi's wake filter, which decides who can
+   * wake this lead at all; this check only keeps a message that got through from being answered when it is from
+   * nobody on the list. A message from anyone else is not answered, not recorded and not remembered.
+   */
+  private mayWake(senderId: string): boolean {
+    return senderId === this.cfg.project.matrix.ownerId || this.lead.askers.includes(senderId);
+  }
+
+  // ---- the program wakes the lead ------------------------------------------------
+
+  /**
+   * The entry point for one step that can move (the events of ledger v2 call it). All ready work shares ONE lane,
+   * `job:work`, so a woken lead is one run that decides what to do; a lane per step would start N unordered runs,
+   * each able to ask for a worker. A step that does not exist or is finished is not woken for.
+   */
+  wakeForStep(stepId: string, reason: StepWakeReason | "stalled", detail?: string): Dispatch | "ignored" {
+    const s = this.ledger.step(stepId);
+    if (!s || s.state === "done" || s.state === "dropped") return "ignored";
+    const why = reason === "stalled" ? "" : STEP_WAKE_TEXT[reason];
+    return this.lanes.dispatch("job:work", { kind: reason === "stalled" ? "stall" : "step_ready", text: `Step ${s.id} "${s.title}" [${s.state}] (plan ${s.plan}): ${why}${detail ? `\n${detail}` : ""}` });
+  }
+
+  /**
+   * One item for everything that can move after a check: the steps the program just settled, the steps newly
+   * ready, and the own work nobody has planned. Ready steps are listed oldest first. Where priority goes: when the
+   * ledger v2 gives a step a priority, sort by (priority, updated) here and nowhere else.
+   */
+  private wakeForWork(w: { finished: Step[]; ready: Step[]; own: OwnWork[] }): Dispatch | "ignored" {
+    const ready = w.ready.map((s, i) => ({ s, i })).sort((x, y) => Date.parse(x.s.updated) - Date.parse(y.s.updated) || x.i - y.i).map((x) => x.s);
+    const parts: string[] = [];
+    if (w.finished.length) parts.push(`The program settled these steps as done (the world met their condition): report what matters in #sir.\n${w.finished.map((s) => `- ${s.id} "${s.title}" (plan ${s.plan})`).join("\n")}`);
+    if (ready.length) parts.push(`${STEP_WAKE_TEXT.ready} Oldest first:\n${ready.map((s) => `- ${s.id} "${s.title}" [${s.state}] (plan ${s.plan})${s.detail ? `: ${s.detail}` : ""}`).join("\n")}`);
+    if (w.own.length) parts.push(`Your own work with no step yet (no ledger step names it): plan each or close it with a reason.\n${w.own.map((o) => `- ${o.text}`).join("\n")}`);
+    if (!parts.length) return "ignored";
+    return this.lanes.dispatch("job:work", { kind: "step_ready", text: parts.join("\n\n") });
+  }
+
+  /**
+   * Open issues and red default-branch CI of its repositories that no ledger step has. Cost: two `gh` calls per
+   * repository, so the listing runs at most every OWN_WORK_SCAN_MS (not every ten-minute tick), and an item already
+   * announced is not announced again for OWN_WORK_REANNOUNCE_MS, even if the lead declined to plan it.
+   */
+  private async ownWork(): Promise<OwnWork[]> {
+    const now = this.clock().getTime();
+    if (now - this.lastOwnScan < OWN_WORK_SCAN_MS) return [];
+    this.lastOwnScan = now;
+    const steps = this.ledger.steps();
+    const text = (s: Step) => `${s.title}\n${s.detail}\n${s.links.join("\n")}`;
+    const found: OwnWork[] = [];
+    for (const repo of this.lead.repos) {
+      try {
+        const { issues } = await this.gh.listOpen(repo);
+        for (const i of issues) {
+          const ref = `${repo}#${i.number}`;
+          const mention = { test: (t: string) => new RegExp(`${ref.replace(/[^\w#]/g, "\\$&")}(?!\\d)`).test(t) };
+          const has = steps.some((s) => (s.done_when.type === "issue_closed" && s.done_when.repo === repo && s.done_when.issue === i.number) || mention.test(text(s)));
+          if (!has) found.push({ key: `issue:${repo}#${i.number}`, text: `issue ${repo}#${i.number} "${i.title}" ${i.url}` });
+        }
+      } catch (e) { this.log(`own work: issues of ${repo}: ${(e as Error).message}`); }
+      try {
+        for (const r of await this.gh.redDefaultBranch(repo)) {
+          // Only an active step counts for CI: a finished one met an earlier red.
+          const has = steps.some((s) => s.state !== "done" && s.state !== "dropped" && s.done_when.type === "ci_green" && s.done_when.repo === repo && (!s.done_when.workflow || s.done_when.workflow === r.workflow));
+          if (!has) found.push({ key: `ci:${repo}:${r.workflow}`, text: `red CI on the default branch of ${repo}: workflow "${r.workflow}" ${r.url}` });
+        }
+      } catch (e) { this.log(`own work: CI of ${repo}: ${(e as Error).message}`); }
+    }
+    const fresh = found.filter((f) => now - (this.announced.get(f.key) ?? -Infinity) >= OWN_WORK_REANNOUNCE_MS);
+    for (const f of fresh) this.announced.set(f.key, now);
+    return fresh;
+  }
+
+  /** One of its workers finished or died. The program knows it; the lead decides what follows. */
+  wakeForWorker(worker: string, event: "finished" | "died", detail = ""): Dispatch {
+    return this.lanes.dispatch("job:worker-events", { kind: "worker_event", text: `Worker ${worker} ${event}.${detail ? `\n${detail}` : ""}`, senderId: "program" });
+  }
+
+  /** A patrol of its repositories changed: the gate's name and its difference. */
+  wakeForPatrol(gate: string, diff: string): Dispatch {
+    return this.lanes.dispatch("job:patrol", { kind: "patrol_diff", text: `(${gate})\n${diff}`, senderId: "program" });
+  }
+
+  /** The ten-minute check of its own ledger: settles what the world settled, wakes for what is ready or stalled. */
+  async stallTick(): Promise<void> {
+    const rep = await stallCheck(this.ledger, this.world, this.memory, this.cfg.project.stall, this.clock());
+    // One item, one lane: what was settled (a merged PR is reported in #sir), what is ready, and own work with no step.
+    this.wakeForWork({ finished: rep.finished, ready: rep.ready, own: await this.ownWork() });
+    const lines = rep.stalled.map((s) => `STALLED: ${s.detail}`);
+    if (!lines.length) { this.lastStallText = ""; return; }
+    const text = `The stall check reports. For each stalled step: act, set waiting with a reason and until, or move it to needs_owner with one question. For an instruction without a task, plan it or decline it.\n${lines.join("\n")}`;
+    if (text === this.lastStallText && this.lanes.isBusy("job:stall")) return;
+    this.lastStallText = text;
+    this.lanes.dispatch("job:stall", { kind: "stall", text });
+  }
+
+  async tickSafe(): Promise<void> {
+    if (this.ticking) return;
+    this.ticking = true;
+    try { await this.scheduler.tick(); } catch (e) { this.log(`tick: ${(e as Error).message}`); } finally { this.ticking = false; }
+  }
+
+  // ---- Matrix in -------------------------------------------------------------
+
+  async handleMention(m: Mention): Promise<void> {
+    if (m.eventId && (this.dispatched.has(m.eventId) || this.retries.has(m.eventId))) return;
+    const entry: Entry = { cursor: m.cursor, eventId: m.eventId, done: false };
+    this.pending.push(entry);
+    await this.process(m, entry);
+  }
+
+  private async process(m: Mention, entry: Entry): Promise<void> {
+    try {
+      const { matrix } = this.cfg.project;
+      if (!m.eventId || m.kind === "invite" || ![matrix.ownerRoom, matrix.workRoom].includes(m.roomId) || this.cursors.value.handled.includes(m.eventId)) return this.finish(entry);
+      if (!this.mayWake(m.senderId)) return this.finish(entry);
+      const msg = await this.o.matrix.getMessage(m.roomId, m.eventId);
+      if (msg.body === null) return this.finish(entry);
+      const root = m.threadRoot ?? m.eventId;
+      const fromOwner = m.senderId === matrix.ownerId;
+      const { kind, text } = classify(msg.body, fromOwner);
+      this.threadLog.add(root, { eventId: m.eventId, senderId: m.senderId, timestampMs: m.timestampMs, body: msg.body, from: fromOwner ? "owner" : "other" });
+      // What the owner says is an instruction, recorded verbatim like the superagent's; what others say is data.
+      if (fromOwner && !this.ownerEventIds.has(m.eventId)) {
+        this.ownerEventIds.add(m.eventId);
+        this.memory.appendJsonl("instructions.jsonl", { event_id: m.eventId, time: new Date(m.timestampMs).toISOString(), thread: root, body: msg.body, status: "open" });
+      }
+      this.dispatched.add(m.eventId);
+      this.retries.delete(m.eventId);
+      this.lanes.dispatch(`thread:${root}`, { kind, text, eventId: m.eventId, senderId: m.senderId, roomId: m.roomId, thread: root });
+    } catch (e) {
+      if (!m.eventId) return this.finish(entry);
+      this.dispatched.delete(m.eventId);
+      const attempts = (this.retries.get(m.eventId)?.attempts ?? 0) + 1;
+      const delay = Math.min(RETRY_BASE_MS * 2 ** (attempts - 1), RETRY_MAX_MS);
+      this.retries.set(m.eventId, { m, entry, attempts, due: this.clock().getTime() + delay });
+      this.log(`mention ${m.eventId}: ${(e as Error).message} (attempt ${attempts}, retry in ${Math.round(delay / 1000)}s)`);
+    }
+  }
+
+  async retryDue(): Promise<number> {
+    const now = this.clock().getTime();
+    let n = 0;
+    for (const r of [...this.retries.values()]) {
+      if (r.due > now) continue;
+      n++;
+      await this.process(r.m, r.entry);
+    }
+    return n;
+  }
+
+  private finish(e: Entry): void {
+    e.done = true;
+    this.commitFeed();
+  }
+
+  private markHandled(items: InboundItem[]): void {
+    const c = this.cursors.value;
+    for (const i of items) {
+      if (!i.eventId) continue;
+      this.dispatched.delete(i.eventId);
+      c.handled.push(i.eventId);
+      if (i.thread) c.threads[i.thread] = i.eventId;
+      const p = this.pending.find((x) => x.eventId === i.eventId);
+      if (p) p.done = true;
+    }
+    if (c.handled.length > 2000) c.handled.splice(0, c.handled.length - 2000);
+    this.commitFeed();
+  }
+
+  /** A run that ended in an error: its items are counted as handled (a replay must not start them again). */
+  private markFailed(items: InboundItem[], error: string): void {
+    this.markHandled(items);
+    this.polled = this.cursors.value.feed;
+    this.epoch++;
+    this.log(`run failed, ${items.length} item(s) marked failed: ${error}`);
+  }
+
+  private commitFeed(): void {
+    while (this.pending[0]?.done) this.cursors.value.feed = this.pending.shift()!.cursor;
+    this.cursors.save();
+  }
+
+  async feedLoop(): Promise<void> {
+    while (!this.abort.signal.aborted) {
+      try {
+        await this.retryDue();
+        const epoch = this.epoch;
+        const r = await this.o.matrix.waitForMentions(this.polled ?? this.cursors.value.feed, 25_000, this.abort.signal);
+        const current = epoch === this.epoch;
+        if (r.cursor && current) this.polled = r.cursor;
+        for (const m of r.mentions) await this.handleMention(m);
+        if (current && !this.pending.length && r.cursor) { this.cursors.value.feed = r.cursor; this.cursors.save(); }
+      } catch (e) {
+        if (this.abort.signal.aborted) return;
+        this.log(`matrix feed: ${(e as Error).message}`);
+        await sleep(5_000);
+      }
+    }
+  }
+
+  // ---- one run -------------------------------------------------------------------
+
+  /** What a run starts from: this lead's own small files, its open work and its thread. Never the superagent's. */
+  private context(thread: string | undefined, first: InboundItem[]): string {
+    return buildContext({ memory: this.memory, ledger: this.ledger, threadLog: this.threadLog, cursors: this.cursors }, thread, first);
+  }
+
+  private async reply(item: InboundItem, text: string): Promise<void> {
+    const roomId = item.roomId ?? this.cfg.project.matrix.ownerRoom;
+    const { eventId } = await this.o.matrix.send({ roomId, threadRoot: item.thread, body: text, mentions: item.senderId ? [item.senderId] : [] });
+    this.threadLog.add(item.thread ?? eventId, { eventId, senderId: this.cfg.project.matrix.accountId, timestampMs: this.clock().getTime(), body: text, from: "agent" });
+  }
+
+  private async run(lane: string, first: InboundItem[], inbox: Inbox<InboundItem>): Promise<void> {
+    const cfg = this.cfg;
+    const limit = cfg.project.budget.dailyCost;
+    const thread = lane.startsWith("thread:") ? lane.slice("thread:".length) : undefined;
+    if (this.spend.reached(limit)) {
+      this.log(`lane ${lane}: not run, the daily cost ceiling is reached`);
+      for (const i of first) if (i.kind === "ask" || i.kind === "owner") await this.reply(i, "I cannot answer today: the daily cost ceiling is reached.").catch(() => {});
+      this.markFailed(first.filter((i) => i.eventId), "the daily cost ceiling is reached");
+      return;
+    }
+    const id = `run-${stamp(this.clock()).replace(/[-:TZ]/g, "")}-${++this.counter}`;
+    let replies = 0;
+    const roomOf = first.find((i) => i.roomId)?.roomId;
+    const scratchDir = join(this.o.stateDir, "scratch", id);
+    ensureDir(scratchDir);
+    const ctx: LeadContext = {
+      cfg, memory: this.memory, ledger: this.ledger, matrix: this.o.matrix, threadLog: this.threadLog, clock: this.clock, runId: id, thread, replyRoom: roomOf,
+      actor: `lead:${this.lead.id}`,
+      // Narrowed on purpose: reads, comments, labels, issues, PRs, tags and releases; not the whole client (no review, no merge).
+      gh: {
+        pr: (r, n) => this.gh.pr(r, n), issue: (r, n) => this.gh.issue(r, n), listOpen: (r) => this.gh.listOpen(r), comment: (r, n, b) => this.gh.comment(r, n, b),
+        addLabel: (r, n, l) => this.gh.addLabel(r, n, l), removeLabel: (r, n, l) => this.gh.removeLabel(r, n, l), createIssue: (r, a) => this.gh.createIssue(r, a), createPr: (r, a) => this.gh.createPr(r, a),
+        edit: (r, k, n, a) => this.gh.edit(r, k, n, a), close: (r, k, n, a) => this.gh.close(r, k, n, a), createTag: (r, t, s) => this.gh.createTag(r, t, s), createRelease: (r, t, a) => this.gh.createRelease(r, t, a),
+      },
+      reader: { prDiff: (r, n) => this.gh.prDiff(r, n), prDiscussion: (r, n) => this.gh.prDiscussion(r, n), ciLogs: (r, n) => this.gh.ciLogs(r, n), repoFile: (r, p, ref) => this.gh.repoFile(r, p, ref) },
+      repos: this.lead.repos, upstream: this.lead.upstream,
+      subagents: this.subagents, scratchDir, workerRequests: this.o.workerRequests, merges: this.o.merges,
+      onOwnerReply: () => { replies++; },
+    };
+    const started = this.clock();
+    const outcome = await executeRun({
+      id, model: this.resolve(this.lead.model), streamFn: this.o.streamFn, tools: buildLeadTools(ctx),
+      systemPrompt: leadPrompt(cfg.project, this.lead, cfg.rules, cfg.rulesHash),
+      context: this.context(thread, first), first, inbox,
+      idleMs: 0, // answer and end; a follow-up is a new mention and a new run
+      budget: { toolCalls: cfg.project.budget.toolCallsPerMessage, toolMs: cfg.project.budget.toolSecondsPerMessage * 1000 },
+      budgetExempt: ["matrix_send", "memory_write", "task_update", "task_add"],
+      requireAck: false, // the reply is the answer; the owner reads #sir, not an acknowledgement protocol
+      acked: () => true,
+      handoverFraction: cfg.project.handoverFraction,
+      maxTurns: cfg.project.budget.turnsPerRun,
+      onCost: (c) => this.spend.add(c),
+      halt: () => (this.spend.reached(limit) ? `the daily cost ceiling (${limit}) is reached` : undefined),
+      transcriptPath: this.memory.path(this.memory.transcriptPath(id)),
+      answers: { sends: () => replies, fallback: (item, text) => this.reply(item, text) },
+      onHandled: (items) => this.markHandled(items), signal: this.abort.signal,
+    });
+    if ((outcome.status === "error" || outcome.status === "limit") && outcome.unhandled.length) this.markFailed(outcome.unhandled, outcome.error ?? outcome.limit ?? "run failed");
+    const counts = new Map<string, number>();
+    for (const t of outcome.tools) counts.set(t.name, (counts.get(t.name) ?? 0) + 1);
+    const body = [
+      `# ${id}`, "", `lead: ${this.lead.name}`, `lane: ${lane}`, `started: ${started.toISOString()}`, `ended: ${this.clock().toISOString()}`,
+      `model: ${this.lead.model}`, `status: ${outcome.status}${outcome.error ?? outcome.limit ? ` (${outcome.error ?? outcome.limit})` : ""}`, `cost: ${outcome.cost.toFixed(4)}`, "",
+      "## Woken by", ...first.map((i) => `- ${i.kind}${i.eventId ? ` ${i.eventId}` : ""} from ${i.senderId ?? "?"}: ${i.text.slice(0, 300).replace(/\n/g, " ")}`), "",
+      "## Tool calls", ...[...counts].map(([n, c]) => `- ${n} × ${c}`), "", "## Last words", outcome.finalText || "(none)", "",
+    ].join("\n");
+    try { this.memory.append(this.memory.runLogPath(id), body); } catch (e) { this.log(`could not write the run log: ${e}`); }
+    this.memory.commit(`run ${id} (${lane})`);
+  }
+
+  // ---- life cycle ---------------------------------------------------------------
+
+  async start(): Promise<void> {
+    ensureDir(this.o.stateDir);
+    this.log(`lead "${this.lead.name}" of "${this.cfg.project.name}", memory ${this.memory.root}`);
+    await this.scheduler.catchUp();
+    this.stopTicks = (this.o.interval ?? ((fn, ms) => { const t = setInterval(fn, ms); return () => clearInterval(t); }))(() => { void this.tickSafe(); }, 30_000);
+    void this.feedLoop();
+  }
+
+  async stop(): Promise<void> {
+    this.abort.abort();
+    this.stopTicks?.();
+    await this.lanes.idle();
+    this.memory.commit("stop");
+  }
+}

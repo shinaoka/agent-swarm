@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxText, fauxToolCall, registerFauxProvider } from "@mariozechner/pi-ai";
-import { GithubApi, GithubReader, IssueMeta, PrMeta } from "../src/github.js";
+import { GithubApi, GithubReader, GithubWriter, IssueMeta, PrMeta } from "../src/github.js";
 import { MatrixMessage, MatrixPort, Mention, SendRequest } from "../src/matrix/types.js";
 
 export const tmp = (): string => mkdtempSync(join(tmpdir(), "swarm-"));
@@ -43,7 +43,7 @@ export const issue = (o: Partial<IssueMeta> = {}): IssueMeta => ({
   repo: "org/repo", number: 2, title: "I", url: "u", state: "open", completed: false, author: "b", labels: [], comments: 0, updatedAt: "2026-01-01T00:00:00Z", ...o,
 });
 
-export class FakeGh implements GithubApi, GithubReader {
+export class FakeGh implements GithubApi, GithubReader, GithubWriter {
   prs = new Map<number, PrMeta>();
   issues = new Map<number, IssueMeta>();
   tags = new Set<string>();
@@ -57,11 +57,21 @@ export class FakeGh implements GithubApi, GithubReader {
   async tagExists(_r: string, t: string) { return this.tags.has(t); }
   async releasePublished() { return false; }
   async latestRun() { return undefined; }
+  red: Array<{ workflow: string; url: string }> = [];
+  async redDefaultBranch() { return this.red; }
   async comment(_r: string, n: number, b: string) { this.posted.push(`comment ${n}: ${b}`); }
   async addLabel(_r: string, n: number, l: string) { this.posted.push(`label ${n}: ${l}`); }
   async prDiff() { return "diff --git a/x b/x"; }
+  async prDiscussion() { return "## Reviews\n- r: [CHANGES_REQUESTED] fix it"; }
   async ciLogs() { return "log"; }
   async repoFile() { return "file"; }
+  async createIssue(r: string, a: { title: string }) { this.posted.push(`create-issue ${r}: ${a.title}`); return `https://example.test/${r}/issues/1`; }
+  async createPr(r: string, a: { title: string; head: string }) { this.posted.push(`create-pr ${r}: ${a.title} from ${a.head}`); return `https://example.test/${r}/pull/1`; }
+  async edit(r: string, k: string, n: number, a: { title?: string }) { this.posted.push(`edit-${k} ${r}#${n}: ${a.title ?? "(body)"}`); }
+  async close(r: string, k: string, n: number, a: { reason?: string }) { this.posted.push(`close-${k} ${r}#${n}: ${a.reason ?? ""}`); }
+  async removeLabel(r: string, n: number, l: string) { this.posted.push(`unlabel ${r}#${n}: ${l}`); }
+  async createTag(r: string, t: string, sha: string) { this.posted.push(`tag ${r} ${t} ${sha}`); }
+  async createRelease(r: string, t: string) { this.posted.push(`release ${r} ${t}`); return `https://example.test/${r}/releases/${t}`; }
   async postReview(_r: string, n: number, b: string, e: string) { this.posted.push(`review ${n} ${e}: ${b}`); }
 }
 

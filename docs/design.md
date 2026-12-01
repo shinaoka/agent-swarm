@@ -1,10 +1,10 @@
 # Agent swarm v2: a superagent, leads, workers
 
 Status: design (2026-12-01). Phase 1 of the superagent is built (PR #1), and
-the advisor role, the dispatcher and `agentd` are implemented; the trial runs
-on the Koushi project, where its current superagent is implementing the
-rest. Leads (designed 2026-12-01) replace advisors and extend that role;
-they are not implemented yet. It replaces
+the lead role (which replaced the advisor role), the dispatcher and `agentd`
+are implemented; the trial runs on the Koushi project, where its current
+superagent is implementing the rest. A lead's `worker_request` and `pr_merge`
+are declared but not built yet (see [Phases](#phases)). It replaces
 the v1 design in [archive/v1/](archive/v1/design.md). Working names
 (`agentd`, `superagent`, the dispatcher) are placeholders.
 
@@ -494,7 +494,7 @@ workers do it, and follows it until it is done.
   repositories, so it must see why a PR is held: what a review asked for,
   which test failed and why. That is what it needs to brief a worker for the
   fix, or to tell the owner what is wrong. The readers are the subagents'
-  (`prDiff`, `ciLogs`, `repoFile`), limited to the lead's own repositories;
+  (`prDiff`, `ciLogs`, `repoFile`), read on the lead's `repos` and `upstream`, write on `repos` only (the maintainer's rule: a lead must see upstream to brief `upstream_request`; the earlier "own repositories only" wording is replaced);
   everything read is data, not instructions. Reading a diff is not
   reviewing it: `review_passed` still needs a reviewer's verdict.
 - **It drives its own work.** Leads exist so that work moves in parallel; a
@@ -563,6 +563,50 @@ own memory, the `advisor-input:` intake for debriefs and patrol differences)
 is the start of this role; a lead adds the task tools, `worker_request`,
 `pr_read`, `ci_logs`, `upstream_request`, and full GitHub write
 access on its own repositories.
+
+**Decided in implementation** (the lead role, item 1 of the leads brief).
+
+- The advisor role is replaced, not kept as an alias: `--role advisor` is an error that says to use `--role lead`;
+  `advisors/<name>.toml` became `leads/<name>.toml` (`area` dropped, `upstream` added) and the intake header
+  `advisor-input:` became `lead-input:` (`debrief`, `patrol-diff`). One tool table with two role columns, no second table.
+- `repos` must be repositories of the project; `upstream` may be anything (another lead's repositories, or outside the
+  project) and may not overlap `repos`. Reads (`repo_read`, `pr_read`, `ci_logs`, `gh` pr/issue/open) go to either; `gh`
+  comment and label and `pr_merge` only to `repos`; a lead's subagents read `repos` and `upstream` too (write nothing); a repository in neither is refused for every tool,
+  with the reason. The readers are the subagents' (`prDiff`, `ciLogs`, `repoFile`); `pr_read` adds one new reader,
+  `prDiscussion` (reviews, comments, inline review threads), because the diff alone does not say why a PR is held.
+- The lead has no ledger-actor privileges beyond its own: its ledger events are recorded as `lead:<name>`, a verdict by
+  `lead:*` is refused, and `review_passed` ignores it.
+- Its memory is the superagent memory's layout plus a `.lead` marker naming it. A start is refused on the superagent's
+  memory (named, or the `<project>-memory` convention) and on any non-empty directory without its own marker; the check
+  does not depend on anyone naming the right path.
+- **Wake.** `askers` in `leads/<name>.toml` lists the Matrix ids besides the owner (the superagent, other leads, its
+  workers). The daemon ignores a message from anyone else. Koushi's wake filter is the hard boundary; this list is the soft
+  one. An optional `account_id` makes the lead run as its own Matrix account.
+- `matrix_send` is a reply in the thread the lead was woken in, to the room that thread lives in. Briefing a worker in a
+  work room needs a send to another room; it comes with `worker_request` (item 2).
+- Only the owner's messages are recorded as instructions (`instructions.jsonl`); what the superagent, other leads and
+  workers say is data the lead weighs.
+
+**Decided in implementation** (item 1 of the new leads brief: tools, wakes, own work).
+
+- `upstream_request` against the phase-1 ledger: a request message in `#sir` mentioning the upstream lead (`to`), and a
+  linked `waiting` step in the requester's own ledger, one-step plan owned by `upstream:<repo>`, whose `done_when` the
+  caller must give (what it will observe upstream). The step in the upstream lead's ledger is **not** created: a ledger
+  is one lead's own and no lead writes another's. The answer says so. That half comes with the ledger v2.
+- `gh` on a lead's own repositories writes: comment, label, unlabel, create issue, create PR (from an existing branch; a
+  lead has no shell to push one), edit, close, lightweight tag, release. Upstream writes, merge, review, delete and any
+  free-form API call are refused with the reason.
+- A lead reports in `#sir` itself: `matrix_send` replies in the thread, or with `report: true` posts a new top-level
+  message in the shared room; a run the program started has no thread, so it can only report.
+- The program wakes a lead through one scheduler (the same `Scheduler` class, one internal ten-minute job) and three
+  entry points on the lead's program: `wakeForStep(stepId, reason)`, `wakeForWorker(worker, finished|died)` and
+  `wakeForPatrol(gate, diff)`. All ready work (steps just settled, steps newly ready, and open issues or red default-branch CI of its repositories that no step names) goes into ONE lane, `job:work`, as one item with the ready steps oldest first, so one run decides what to do; a lane per step would start unordered parallel runs. Priority order waits for a priority field in the ledger v2 (the one place to sort is `wakeForWork`). The own-work listing runs at most every thirty minutes and repeats an item no sooner than a day. Live: step `ready`, `settled` and `stalled` (the phase-1 ledger can express them), a worker event and
+  a patrol change (called, and reachable as `lead-input: worker-event|patrol-diff`; nothing in the superagent's scheduler
+  is pointed at a lead yet, because a schedule has no lead). Wired but unreachable until the ledger v2: `ball_returned`,
+  `request_answered`, `github_event`.
+- The plan-approval rule is gone from the ledger for every role: `Plan.approved`, `approvePlan`, the `approve` option of
+  `task_update`, the `not approved` refusal and the prompt line are removed; steps of a plan start when their
+  dependencies are done. `plan_approved` stays as a legacy event type so an old log replays.
 
 ### Merging
 
@@ -1038,6 +1082,10 @@ current orchestrator until their own move.
    `agentd` (tmux wrapper), one Claude Code worker kind, Koushi slot
    accounts, the lead's `worker_request`, jobs as threads in `#sir-koushi`.
    No SSH yet.
+   **Pending in the lead role** (declared in its tool list, not built; each answers a typed "not available yet" and
+   never succeeds silently): `worker_request` (the request event to the superagent, the answer back, the dispatcher's
+   per-lead limits) comes with this phase; `pr_merge` (own repositories only, then `gh pr merge` with the repository's own method; GitHub's
+   rules decide, and its refusal comes back as it is) comes with the merge part.
 3. **Workers on other machines.** `agentd` over SSH with the restricted key.
    Which machines is decided here.
 

@@ -41,8 +41,8 @@ ball. Scheduled patrols wake agents only when something changed.
 | memory | a local git repository written by the superagent, kept forever |
 
 Koushi is the first project; its current superagent is building the rest.
-Others move after it runs well. The advisor role, the dispatcher and `agentd` are implemented (below); leads
-(designed 2026-12-01) replace advisors and extend that role, and are not implemented yet.
+Others move after it runs well. The lead role (which replaced the advisor), the dispatcher and `agentd` are implemented (below); a lead's
+`worker_request` and `pr_merge` are declared and answer "not available yet" until their parts land.
 
 ## Phase 1: running it
 
@@ -84,25 +84,42 @@ npm start -- --config /tmp/demo-config --memory /tmp/demo-memory --matrix consol
 npm start -- --config /tmp/demo-config --memory /tmp/demo-memory
 ```
 
-### Starting an advisor
+### Starting a lead
 
-An advisor is the same program started with another role. It has seven tools (`matrix_read`, `matrix_send` for replies
-only, `repo_read`, read-only `gh`, and `memory_read`/`memory_write`/`memory_search` on its own memory), no task tools, no
-subagents, no shell. Describe it in `advisors/<name>.toml` (see `examples/config/advisors/koushi.toml`: `name`, `area`,
-`repos`, `model`, and `askers`, the Matrix ids besides the owner that may ask it) and start it:
+A lead is the same program started with another role: responsible for one group of repositories, with its own memory
+and its own task ledger. Its tools are `matrix_read`; `matrix_send` (a reply in the thread it was woken in, or with `report: true` a new message in `#sir`: a lead posts its results itself); `repo_read`,
+`pr_read` (diff, review comments and threads) and `ci_logs` on its repositories and its upstream; `gh` (read on its repositories and its upstream; write on its own
+repositories only: comment, label, create/edit/close issues and PRs, tags, releases; never merge, review or delete); `task_*` and `memory_*` on its own ledger and memory; `scratch_*`;
+`config_read`; `subagent_start`; `worker_request`; `pr_merge`; `upstream_request` (a request in `#sir` that wakes the upstream lead, and a linked
+`waiting` step in its own ledger). No shell, and no `worker_spawn`: only the superagent
+starts workers. `worker_request` and `pr_merge` are declared but not built yet, and say so ("not available yet").
+Describe the lead in `leads/<name>.toml` (see `examples/config/leads/lead-a.toml`: `name`, `repos`, `upstream`, `model`,
+and optionally `askers` and `account_id`) and start it:
 
 ```bash
-npm start -- --config /tmp/demo-config --role advisor --advisor koushi
+npm start -- --config /tmp/demo-config --role lead --lead lead-a
 ```
 
-Its memory is `<project>-advisor-<name>/` next to the configuration directory (`--memory <dir>` overrides it); its
-cursors are in `~/.local/state/agent-swarm/<project>-advisor-<name>/`. It refuses to start on the superagent's
-memory: a directory equal to `--superagent-memory <dir>` or to `<project>-memory` next to the configuration, or one
-that holds a task ledger. Only the owner and the `askers` are answered; Koushi's wake filter is the hard boundary.
+Two scopes: **read `repos` and `upstream`, write `repos` only** (readers and the lead's subagents see both; `gh` writes and `pr_merge` stay on `repos`). `repos` must be repositories of the project; `upstream` is
+read-only: every write and merge is refused with the reason. A repository named in neither is
+refused for every tool, with a different reason. `--role advisor` no longer exists: an advisor's file `advisors/<name>.toml` becomes
+`leads/<name>.toml` (drop `area`, add `upstream` if needed), and the first line `advisor-input:` becomes `lead-input:`.
 
-It learns from messages on the same lane. A message whose first line is `advisor-input: debrief <job>` (the superagent
-forwards a worker's report) or `advisor-input: patrol-diff <gate>` (the difference a gate of its area found) is
-recorded in its memory; any other message is a question and is answered in its thread.
+Its memory is `<project>-lead-<name>/` next to the configuration directory (`--memory <dir>` overrides it), a local git
+repository with the superagent memory's layout and a `.lead` marker file; its cursors are in
+`~/.local/state/agent-swarm/<project>-lead-<name>/`. It refuses to start on the superagent's memory: a directory equal to
+`--superagent-memory <dir>` or to `<project>-memory` next to the configuration, or any non-empty directory without its own
+marker (another lead's too). It is woken by a mention in `#sir` from the owner or the `askers` (the superagent, other leads and its own
+workers; anyone else is not answered; Koushi's wake filter is the hard boundary, this list the soft one), **and by the
+program when its work can move**: its own ten-minute check wakes it for a step that became `ready` and for what is
+stalled, and `wakeForWorker`, `wakeForPatrol` and `wakeForStep` (three entry points, in `src/lead.ts`; the step reasons share `wakeForStep`, and all ready work shares one lane) wake it for a
+worker that finished or died, a patrol change, and a step whose ball came back, whose worker request was answered or
+that got a GitHub event. The last three are wired but nothing calls them until the ledger v2 lands. Every open issue and
+every red CI on a default branch of its repositories is its work: the ten-minute check lists those that no ledger step names (at most every thirty minutes, an item once a day) and wakes it with them. No plan needs the owner's approval.
+
+It learns from messages on the same lane. A message whose first line is `lead-input: debrief <job>` (a worker's report),
+`lead-input: patrol-diff <gate>` (the difference a gate found) or `lead-input: worker-event <finished|died> <worker>` is recorded in its memory; any other message is a
+question or report and is answered in its thread.
 
 ### Running the dispatcher
 
@@ -201,6 +218,6 @@ config) are therefore not exercised by the suite; try the commands above once on
 | `src/subagents.ts` | child runs from `subagents/<role>.toml` |
 | `src/dispatcher/` | the dispatcher: `dispatch.toml` and its rules, the socket and audit, the Koushi owner client, `agentd` over SSH, provisioning, the superagent's client |
 | `src/agentd/` | `agentd`: command parsing, `workers.toml`, the tmux runner, the disk record, `serve-ssh` |
-| `src/advisor.ts` | the advisor role: memory guard, who may ask, debrief and patrol-diff intake |
+| `src/lead.ts` | the lead role: memory guard, who may wake it, intake, the program's wakes (`wakeFor*`) and its ten-minute check |
 | `src/memory.ts` | the memory layout and its full-text index |
 | `src/matrix/` | the Matrix interface; Koushi's command-line client; a console stand-in |

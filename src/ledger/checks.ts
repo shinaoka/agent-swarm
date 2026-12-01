@@ -38,7 +38,7 @@ export async function checkCondition(d: DoneWhen, world: World, ledger: Ledger):
         if (d.pr === undefined) return { met: false, note: "PR number not filled in yet" };
         const head = (await world.gh.pr(d.repo, d.pr)).headSha;
         // Only a verdict recorded by a subagent or a worker for the PR's current head commit counts.
-        const v = ledger.verdicts(d.repo, d.pr).find((x) => x.head === head && x.verdict === "approve" && x.by !== "superagent");
+        const v = ledger.verdicts(d.repo, d.pr).find((x) => x.head === head && x.verdict === "approve" && x.by !== "superagent" && !x.by.startsWith("lead:"));
         return v ? { met: true, evidence: `approved by ${v.by} at ${head.slice(0, 12)}` } : { met: false, note: "no approval for the current head commit" };
       }
       case "gate": {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { Ledger, LedgerError } from "../src/ledger/ledger.js";
 import { tmp } from "./helpers.js";
 
@@ -8,16 +8,23 @@ const mk = (clock = () => T0) => new Ledger(tmp(), clock);
 const merged = (pr?: number) => ({ type: "pr_merged" as const, repo: "org/repo", pr });
 
 describe("ledger rules", () => {
-  it("a one-step plan needs no approval; a multi-step plan does, and its steps wait for it", () => {
+  it("no plan needs the owner's approval: a multi-step plan starts at once, and its later steps wait only for their dependencies", () => {
     const l = mk();
-    const one = l.createPlan({ title: "one", steps: [{ title: "a", done_when: { type: "owner_confirms" } }] }, "superagent");
-    expect(one.plan.approved).toBe(true);
-    const many = l.createPlan({ title: "many", steps: [{ title: "A", done_when: merged() }, { title: "B", after: ["1"], done_when: merged() }] }, "superagent");
-    expect(many.plan.approved).toBe(false);
-    expect(() => l.setState("p2.1", "active", { actor: "superagent" })).toThrow("not approved");
-    l.approvePlan("p2", "$ok", "superagent");
-    expect(l.setState("p2.1", "active", { actor: "superagent" }).state).toBe("active");
-    expect(() => l.setState("p2.2", "active", { actor: "superagent" })).toThrow("waits for p2.1");
+    const many = l.createPlan({ title: "many", steps: [{ title: "A", done_when: merged() }, { title: "B", after: ["1"], done_when: merged() }] }, "lead:x");
+    expect(many.plan).not.toHaveProperty("approved");
+    expect((l as any).approvePlan).toBeUndefined();
+    expect(l.isStartable(l.step("p1.1")!)).toBe(true);
+    expect(l.setState("p1.1", "active", { actor: "lead:x" }).state).toBe("active");
+    expect(() => l.setState("p1.2", "active", { actor: "lead:x" })).toThrow("waits for p1.1");
+  });
+  it("a log written under the old approval rule still replays", () => {
+    const l = mk();
+    l.createPlan({ title: "x", steps: [{ title: "A", done_when: merged() }] }, "superagent");
+    const f = (l as any).eventsPath as string;
+    appendFileSync(f, JSON.stringify({ seq: 99, time: "2026-01-01T00:00:00.000Z", actor: "superagent", type: "plan_approved", plan: "p1" }) + "\n");
+    l.rebuild();
+    expect(l.plan("p1")).toBeDefined();
+    expect(l.steps().map((x) => x.id)).toEqual(["p1.1"]);
   });
 
   it("only the program sets a checkable step done, and done needs evidence", () => {
@@ -54,7 +61,6 @@ describe("ledger rules", () => {
   it("dropping a step others depend on flags the plan for the owner", () => {
     const l = mk();
     l.createPlan({ title: "x", steps: [{ title: "A", done_when: merged() }, { title: "B", after: ["1"], done_when: merged() }] }, "superagent");
-    l.approvePlan("p1", "$ok", "superagent");
     l.setState("p1.1", "dropped", { actor: "superagent", reason: "obsolete" });
     expect(l.plan("p1")!.needs_owner).toContain("p1.2 depend on it");
     expect(l.isStartable(l.step("p1.2")!)).toBe(false);
@@ -63,7 +69,6 @@ describe("ledger rules", () => {
   it("dependents become ready once, only when their dependencies are done", () => {
     const l = mk();
     l.createPlan({ title: "x", steps: [{ title: "A", done_when: merged(1) }, { title: "B", after: ["1"], done_when: merged() }] }, "superagent");
-    l.approvePlan("p1", "$ok", "superagent");
     expect(l.readySteps().map((s) => s.id)).toEqual(["p1.1"]);
     l.markReady("p1.1");
     l.setState("p1.1", "active", { actor: "superagent" });
