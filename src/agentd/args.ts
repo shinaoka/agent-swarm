@@ -6,7 +6,7 @@ export type Command =
   | { cmd: "tail"; name: string; lines: number }
   | { cmd: "send"; name: string; text: string }
   | { cmd: "kill"; name: string }
-  | { cmd: "prepare"; slot: string; repos: string[]; facts?: string; job?: string }
+  | { cmd: "prepare"; slot: string; repos: string[]; facts?: string; job?: string; runnerConfig?: string }
   | { cmd: "serve-ssh" }
   | { cmd: "check" };
 
@@ -18,7 +18,7 @@ agentd list [--json]
 agentd tail <n> [--lines N]
 agentd send <n> <text>
 agentd kill <n>
-agentd prepare <slot> --repos a/b,c/d [--facts <abs-dir>] [--job <id>]
+agentd prepare <slot> --repos a/b,c/d [--facts <abs-dir>] [--job <id>] [--runner-config <abs-file>]
 agentd serve-ssh      run the command in SSH_ORIGINAL_COMMAND (an authorized_keys forced command)
 agentd check          validate workers.toml
 
@@ -105,13 +105,15 @@ export function parseCommand(argv: string[]): Command {
     }
     case "prepare": {
       // The slot is parsed loosely on purpose: prepare refuses a bad one with a reason, before it deletes anything.
-      const f = flags(rest, ["--repos", "--facts", "--job"]);
-      exactly(f.pos, 1, "prepare <slot> --repos a/b,c/d [--facts <abs-dir>] [--job <id>]");
+      const f = flags(rest, ["--repos", "--facts", "--job", "--runner-config"]);
+      exactly(f.pos, 1, "prepare <slot> --repos a/b,c/d [--facts <abs-dir>] [--job <id>] [--runner-config <abs-file>]");
       if (f.val["--repos"] === undefined) throw new UsageError("prepare needs --repos");
       const facts = f.val["--facts"];
       if (facts !== undefined && !facts.startsWith("/")) throw new UsageError(`--facts must be an absolute path: ${JSON.stringify(facts)}`);
-      for (const v of [f.pos[0], f.val["--repos"], facts ?? "", f.val["--job"] ?? ""]) if (v.includes("\0")) throw new UsageError("a NUL in the arguments");
-      return { cmd: "prepare", slot: f.pos[0], repos: f.val["--repos"].split(",").filter((r) => r !== ""), ...(facts !== undefined ? { facts } : {}), ...(f.val["--job"] !== undefined ? { job: f.val["--job"] } : {}) };
+      const runnerConfig = f.val["--runner-config"];
+      if (runnerConfig !== undefined && !runnerConfig.startsWith("/")) throw new UsageError(`--runner-config must be an absolute path: ${JSON.stringify(runnerConfig)}`);
+      for (const v of [f.pos[0], f.val["--repos"], facts ?? "", f.val["--job"] ?? "", runnerConfig ?? ""]) if (v.includes("\0")) throw new UsageError("a NUL in the arguments");
+      return { cmd: "prepare", slot: f.pos[0], repos: f.val["--repos"].split(",").filter((r) => r !== ""), ...(facts !== undefined ? { facts } : {}), ...(f.val["--job"] !== undefined ? { job: f.val["--job"] } : {}), ...(runnerConfig !== undefined ? { runnerConfig } : {}) };
     }
     case "serve-ssh":
     case "check": {

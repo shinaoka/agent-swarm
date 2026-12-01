@@ -2,6 +2,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync,
 import { randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { dirname, join, resolve, sep } from "node:path";
+import { parseRunnerConfig } from "../runner/config.js";
 
 /** Refused (exit 2) with a reason that names what was wrong. Nothing has been deleted when this is thrown by a path check. */
 export class PrepareRefused extends Error {
@@ -23,6 +24,11 @@ export interface PrepareInput {
   /** The configuration's `rules/facts/shared/` as this machine sees it. */
   facts?: string;
   job?: string;
+  /**
+   * The worker runner's configuration as JSON text (homeserver, the slot's token, room, thread, lead, senders, wake budget).
+   * Checked before anything is touched, then written to `<slot>/.agent/runner.json`, readable by the slot's account only.
+   */
+  runner?: string;
   git?: Git;
   now?: Date;
   /** Where a mirror comes from the first time. Default: GitHub. */
@@ -49,7 +55,7 @@ const SLOT_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const JOB_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 const REPO_RE = /^([A-Za-z0-9][A-Za-z0-9_.-]*)\/([A-Za-z0-9][A-Za-z0-9_.-]*)$/;
 /** What `prepare` itself writes into `<slot>/.agent`. */
-const AGENT_OWN = new Set(["facts", "env.json", "job.json"]);
+const AGENT_OWN = new Set(["facts", "env.json", "job.json", "runner.json"]);
 /** Ignored paths that are build products, not work. */
 const IGNORED_OK = /^(target|node_modules)\//;
 
@@ -144,6 +150,9 @@ export function prepareSlot(i: PrepareInput): PrepareResult {
     return { full: r, owner: m[1], name: m[2].replace(/\.git$/, "") };
   });
   if (!repos.length) throw new PrepareRefused("no_repos", "no repositories given");
+  if (i.runner !== undefined) {
+    try { parseRunnerConfig(i.runner); } catch (e) { throw new PrepareRefused("bad_runner_config", (e as Error).message); }
+  }
   const names = repos.map((r) => r.name);
   if (new Set(names).size !== names.length) throw new PrepareRefused("bad_repo", "two repositories would be cloned to the same directory name");
   const urlFor = i.urlFor ?? ((r: string) => `https://github.com/${r}.git`);
@@ -222,6 +231,11 @@ export function prepareSlot(i: PrepareInput): PrepareResult {
 
   const factsDir = copyFacts(i.facts, join(dir, ".agent", "facts"));
   writeFileSync(join(dir, ".agent", "env.json"), JSON.stringify(env, null, 2) + "\n");
+  if (i.runner !== undefined) {
+    const f = join(dir, ".agent", "runner.json");
+    writeFileSync(f, i.runner.endsWith("\n") ? i.runner : i.runner + "\n", { mode: 0o600 });
+    chmodSync(f, 0o600); // the file holds a token
+  }
   writeFileSync(join(dir, "CLAUDE.md"), instructions(factsDir));
   const result: PrepareResult = { slot: i.slot, dir, job, ...(archived ? { archived } : {}), clones, factsDir, env };
   writeFileSync(join(dir, ".agent", "job.json"), JSON.stringify({ job, preparedAt: now.toISOString(), clones, factsDir }, null, 2) + "\n");
@@ -260,6 +274,7 @@ function instructions(factsDir: string | null): string {
       : "No cluster facts were provided for this slot (`.agent/facts/` does not exist). Ask your lead if you need to know about the cluster.",
     "",
     "What this job needs is in your lead's brief, not here.",
+    "You run headless: the final answer of every turn is posted to your lead for you, so make it complete (what you did, what is left, any question). There is no terminal to answer on and nobody to approve a permission; if something you need is not allowed, say so in that answer.",
     "The build cache is outside this directory (`CARGO_TARGET_DIR`); do not move it here.",
     "",
   ].join("\n");

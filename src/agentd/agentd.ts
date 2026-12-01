@@ -62,8 +62,12 @@ export class Agentd {
   private prepare(c: Extract<Command, { cmd: "prepare" }>): string {
     const root = join(this.d.home ?? homedir(), "projects", "workers");
     const base = (this.d.gitBase ?? "https://github.com/").replace(/\/?$/, "/");
+    let runner: string | undefined;
+    if (c.runnerConfig !== undefined) {
+      try { runner = readFileSync(c.runnerConfig, "utf8"); } catch (e) { throw new Refused(`bad_runner_config: cannot read ${c.runnerConfig} (${(e as Error).message})`); }
+    }
     try {
-      const r = prepareSlot({ root, slot: c.slot, repos: c.repos, facts: c.facts, job: c.job, git: this.d.git ?? execGit, now: this.d.now?.(), urlFor: (repo) => `${base}${repo}.git` });
+      const r = prepareSlot({ root, slot: c.slot, repos: c.repos, facts: c.facts, job: c.job, runner, git: this.d.git ?? execGit, now: this.d.now?.(), urlFor: (repo) => `${base}${repo}.git` });
       return JSON.stringify(r) + "\n";
     } catch (e) {
       if (e instanceof PrepareRefused) throw new Refused(`${e.reason}: ${e.message}`);

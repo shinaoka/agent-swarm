@@ -5,10 +5,18 @@
 # and the directory is created. `agentd spawn --cwd <dir>` overrides it, and that directory must exist.
 # env: added to the environment of the worker only.
 
+# A Claude Code worker runs headless under the worker runner (`worker-runner`, from `npm link` or by its path to
+# dist/runner/cli.js), which reads <cwd>/.agent/runner.json (written by `agentd prepare --runner-config`), feeds mentions from
+# the job thread to `claude -p` as turns, and posts every turn's answer to the thread. Permissions are fixed here, because a
+# headless session has nobody to ask: --permission-mode and one --allowed-tools rule per flag (permission-rule syntax).
+# Anything after `--` goes to claude as it is. --turn-timeout-seconds (default 1800) cuts off a stuck turn.
 [kind.claude]
-command = ["claude"]
-cwd     = "~/work/koushi/{name}"
+command = ["worker-runner", "--cli", "claude", "--permission-mode", "acceptEdits",
+           "--allowed-tools", "Read", "--allowed-tools", "Bash(git *)", "--allowed-tools", "Bash(cargo *)",
+           "--turn-timeout-seconds", "1800"]
+cwd     = "~/projects/workers/{name}"
 
+# Codex and pi have no runner adapter yet; they still start as they are.
 [kind.codex]
 command = ["codex"]
 cwd     = "~/work/koushi/{name}"

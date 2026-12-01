@@ -233,34 +233,44 @@ Tests: `npm test` runs `agentd` against a fake tmux (`test/agentd/fake-tmux.ts`)
 no test needs `tmux` and none is skipped when it is absent. The real tmux calls (`-t =name:` targets, `list-panes -F`, the
 config) are therefore not exercised by the suite; try the commands above once on each machine.
 
-### The worker channel plugin
+### The worker runner
 
-`worker-channel` (`dist/channel/cli.js`, built by `npm run build`) is an MCP server that a Claude Code worker starts. It long-polls
-the project's Matrix server with the slot's token, delivers messages from the job's lead or the superagent that mention the slot
-and are in the job's thread into the running session (Claude Code
-[channels](https://code.claude.com/docs/en/channels-reference): the `claude/channel` capability and
-`notifications/claude/channel`), and gives the worker two tools, `matrix_send` (into the thread; `mentions` is a required
-argument) and `matrix_read`. Events from anyone else are dropped, and each sender may wake the worker at most `wake_budget.max`
-times per `wake_budget.window_seconds`; further wakes are dropped and logged to stderr (`matrix_read` still shows them).
+`worker-runner` (`dist/runner/cli.js`) is what `agentd` starts for a Claude Code worker, in the slot's directory. A worker in an
+interactive terminal answers on its screen and reaches Matrix only if it remembers to call a send tool, so the worker runs
+headless and the runner reports for it:
 
-Its configuration is one JSON file, written when the slot is prepared (it holds the slot's token, so make it readable by the slot's
-account only): see `examples/channel/worker-channel.json`, placeholders only. In the slot's directory, `.mcp.json` names the
-server `matrix` (the name becomes the `source` of the channel tag):
+- It starts `claude -p --input-format stream-json --output-format stream-json --verbose` as a child process (the `claude`
+  command itself, not an SDK) and keeps that one session across turns: each user turn is one JSON line on stdin
+  (`{"type":"user","message":{"role":"user","content":"..."}}`), and each turn ends with a `result` message on stdout
+  (`subtype`, `is_error`, `result`, `permission_denials`). Flags and message types:
+  [headless](https://code.claude.com/docs/en/headless), [CLI reference](https://code.claude.com/docs/en/cli-reference),
+  [Agent SDK TypeScript reference](https://code.claude.com/docs/en/agent-sdk/typescript).
+- **In:** it long-polls the classic `/sync` with the slot's token, filtered to the job's room. A message in the job thread that
+  mentions the slot (`m.mentions`), from an allowed sender and within that sender's wake budget (`wake_budget`), becomes the
+  next turn. Messages that arrive during a turn are queued, in order, and go into the next turn together. The first sync
+  delivers the thread's opening message.
+- **Out:** at the end of every turn the final answer is posted to the thread, mentioning the lead. An answer over the limit
+  (30000 bytes by default) is split into numbered parts; only the last one mentions the lead. A tool the CLI was denied is named
+  at the end of the post; the session goes on.
+- **Failures:** a non-zero exit or crash of the CLI, a turn that ends in an error, a turn over the timeout
+  (`--turn-timeout-seconds`, default 1800), or the token being refused: the runner posts "The worker stopped: ..." with the
+  last lines of stderr, mentioning the lead, and exits 1 so `agentd list` shows `exited 1`. A clean exit of the CLI, or a
+  SIGTERM/SIGHUP/SIGINT to the runner, posts that the worker stopped and exits 0.
+- **Log:** everything (messages in, turns, tool calls and results, stderr of the CLI, the posts) goes to the runner's stdout,
+  which is the slot's log that `agentd tail` reads. Long tool output is cut at 4000 characters per line.
+- **No prompts:** permissions come from the kind in `workers.toml` (`--permission-mode`, `--allowed-tools`, and anything after
+  `--` goes to `claude`); see `examples/agentd/workers.toml`. A call that is not allowed is denied, not asked.
+- The CLI is behind a small interface (`src/runner/adapter.ts`); only Claude Code is implemented. Codex (`codex exec --json`,
+  `resume`) and pi (RPC) are to be added as adapters.
 
-```json
-{ "mcpServers": { "matrix": { "command": "node", "args": ["/path/to/agent-swarm/dist/channel/cli.js", "/path/to/slot/.agent/channel.json"] } } }
-```
+Its configuration is one JSON file in the slot, `.agent/runner.json` (the default for `--config`), with the slot's token: see
+`examples/channel/runner.json`, placeholders only. `agentd prepare <slot> --repos ... --runner-config <file>` checks a file on the
+worker machine and copies it into the slot with mode 0600.
 
-and the worker is started interactively with
-
-```bash
-claude --dangerously-load-development-channels server:matrix
-```
-
-(Custom channels are not on Anthropic's allowlist during the research preview; the flag skips only that, shows a confirmation
-once at start, and is ignored with `-p`, so the worker must be an interactive session, which `agentd` provides. Team and
-Enterprise organizations must also enable channels. The first start in a directory asks to approve the `.mcp.json` server.)
-It uses the classic `/sync` with a filter limited to the job's room rather than sliding sync: every homeserver serves it with the same long-poll behaviour, and the filter keeps the response to one room.
+The worker may also post on its own: the runner gives `claude` an MCP server (`matrix-tools`, `dist/channel/cli.js`, the same
+config file) with `matrix_send` (into the thread; `mentions` is a required argument) and `matrix_read`. It is optional (turn it
+off with `--no-matrix-tools`); nothing depends on the worker calling it. The Channels approach (`claude/channel`
+notifications, `--dangerously-load-development-channels`) is gone.
 
 ### Where things are
 

@@ -318,6 +318,36 @@ describe("shared facts", () => {
   });
 });
 
+describe("runner config", () => {
+  const good = JSON.stringify({ homeserver: "https://h.example", user_id: "@w1:test", access_token: "secret", room_id: "!r:test", thread_root: "$t", lead: "@lead:test", allowed_senders: ["@lead:test"] });
+
+  it("is written to <slot>/.agent/runner.json with mode 0600, and a re-prepare does not count it as work", () => {
+    prep({ runner: good });
+    const f = join(root, "s1", ".agent", "runner.json");
+    expect(readFileSync(f, "utf8")).toBe(good + "\n");
+    expect(statSync(f).mode & 0o777).toBe(0o600);
+    expect(readFileSync(join(root, "s1", "CLAUDE.md"), "utf8")).toContain("final answer of every turn is posted to your lead");
+    expect(prep({ runner: good }).archived).toBeUndefined();
+  });
+
+  it("a config without a lead is refused before anything is touched", () => {
+    mkdirSync(join(root, "s1"));
+    writeFileSync(join(root, "s1", "mine"), "x");
+    expect(() => prep({ runner: good.replace('"lead"', '"lead_"') })).toThrow(/lead/);
+    expect(readFileSync(join(root, "s1", "mine"), "utf8")).toBe("x");
+  });
+
+  it("agentd prepare --runner-config reads the file", async () => {
+    const src = join(tmp, "runner-src.json");
+    writeFileSync(src, good);
+    const r = await main(["prepare", "s1", "--repos", "org/repo-a", "--runner-config", src], { HOME: home, AGENTD_STATE: join(tmp, "st"), AGENTD_GIT_BASE: origins }, { workers: () => ({}) });
+    expect(r.code).toBe(0);
+    expect(statSync(join(root, "s1", ".agent", "runner.json")).mode & 0o777).toBe(0o600);
+    const bad = await main(["prepare", "s2", "--repos", "org/repo-a", "--runner-config", join(tmp, "missing.json")], { HOME: home, AGENTD_STATE: join(tmp, "st"), AGENTD_GIT_BASE: origins }, { workers: () => ({}) });
+    expect(bad.code).toBe(2);
+  });
+});
+
 describe("agentd prepare command", () => {
   it("prints the result as JSON and honours AGENTD_GIT_BASE", async () => {
     const r = await main(["prepare", "s1", "--repos", "org/repo-a", "--job", "job-9"], { HOME: home, AGENTD_STATE: join(tmp, "st"), AGENTD_GIT_BASE: origins }, { workers: () => ({}) });

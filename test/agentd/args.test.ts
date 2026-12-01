@@ -14,6 +14,8 @@ describe("agentd arguments", () => {
     expect(parseCommand(["send", "j", "-1; y"])).toEqual({ cmd: "send", name: "j", text: "-1; y" });
     expect(parseCommand(["kill", "j"])).toEqual({ cmd: "kill", name: "j" });
     expect(parseCommand(["serve-ssh"])).toEqual({ cmd: "serve-ssh" });
+    expect(parseCommand(["prepare", "s1", "--repos", "o/r", "--runner-config", "/tmp/r.json"])).toEqual({ cmd: "prepare", slot: "s1", repos: ["o/r"], runnerConfig: "/tmp/r.json" });
+    expect(() => parseCommand(["prepare", "s1", "--repos", "o/r", "--runner-config", "r.json"])).toThrow(UsageError);
   });
 
   it.each([
@@ -54,6 +56,7 @@ describe("workers.toml", () => {
   it("ships an example that validates", () => {
     const w = parseWorkers(readFileSync("examples/agentd/workers.toml", "utf8"));
     expect(Object.keys(w).sort()).toEqual(["claude", "codex", "pi"]);
+    expect(w.claude.command.slice(0, 3)).toEqual(["worker-runner", "--cli", "claude"]);
   });
 
   it.each([
