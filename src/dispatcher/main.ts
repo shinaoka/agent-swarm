@@ -33,7 +33,7 @@ export function buildOwner(cfg: DispatchConfig, stateDir: string, env: NodeJS.Pr
   });
   const slots = new AppserviceSlots({ as, homeserverUrl: m.homeserverUrl, superagentId: m.userId });
   mkdirSync(join(stateDir, "runner"), { recursive: true, mode: 0o700 });
-  return { owner: slots, runner: { homeserverUrl: m.homeserverUrl, superagent: m.userId, openJob: (room, body, mentions) => slots.openJob(room, body, mentions), wake: m.wake, dir: join(stateDir, "runner") } };
+  return { owner: slots, runner: { homeserverUrl: m.homeserverUrl, superagent: m.userId, openJob: (room, body, mentions) => slots.openJob(room, body, mentions), noteInThread: (room, root, body, mentions) => slots.noteInThread(room, root, body, mentions), wake: m.wake, dir: join(stateDir, "runner") } };
 }
 
 /** `superagent --dispatcher --config <dir> [--state <dir>] [--approve kind:name | --check]`. */

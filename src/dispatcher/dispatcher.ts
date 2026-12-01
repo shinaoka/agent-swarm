@@ -27,6 +27,8 @@ export interface RunnerSetup {
   superagent: string;
   /** Posts the job's first message in the lead's work room as the superagent, mentioning the slot; returns its event id (the thread root). */
   openJob(roomId: string, body: string, mentions: string[]): Promise<string>;
+  /** Posts a note in the job's thread as the superagent, mentioning `mentions` (the lead): the thread of a job that did not start says so. */
+  noteInThread(roomId: string, threadRoot: string, body: string, mentions: string[]): Promise<void>;
   wake: { max: number; windowSeconds: number };
   /** Where the runner's config file is written (mode 0600) for the moment `agentd prepare` copies it into the slot. */
   dir: string;
@@ -184,7 +186,7 @@ export class Dispatcher {
         chmodSync(runnerConfig, 0o600);
       } catch (e) {
         if (runnerDir) rmSync(runnerDir, { recursive: true, force: true });
-        return asVerdict(refuse("runner_setup_failed", `could not set up the runner for ${slot} (${errText(e)}); ${await this.undoProfile(profileId)}`), "failed");
+        return asVerdict(refuse("runner_setup_failed", `could not set up the runner for ${slot} (${errText(e)}); ${await this.undoProfile(profileId)}${await this.abandonThread(runner, leadRules?.room, threadRoot, leadRules?.user, job, "the runner could not be set up")}`), "failed");
       }
     }
 
@@ -198,7 +200,7 @@ export class Dispatcher {
         prepared = await this.d.agentd.prepare(k.machine, { slot, repos, job, ...(this.d.cfg.factsDir ? { facts: this.d.cfg.factsDir } : {}), ...(runnerConfig ? { runnerConfig } : {}) });
       } catch (e) {
         if (runnerDir) rmSync(runnerDir, { recursive: true, force: true });
-        return asVerdict(refuse("prepare_failed", `agentd on ${k.machine} could not prepare slot ${slot} (${errText(e)}); ${await this.undoProfile(profileId)}`), "failed");
+        return asVerdict(refuse("prepare_failed", `agentd on ${k.machine} could not prepare slot ${slot} (${errText(e)}); ${await this.undoProfile(profileId)}${await this.abandonThread(runner, leadRules?.room, threadRoot, leadRules?.user, job, `slot ${slot} could not be prepared (${errText(e)})`)}`), "failed");
       }
       if (runnerDir) rmSync(runnerDir, { recursive: true, force: true });
       if (prepared.archived) leftover = { ...prepared.archived, notify: ["superagent", ...(previous?.lead ? [`lead:${previous.lead}`] : [])], message: `slot ${slot} held unpushed work from job ${prepared.archived.previousJob}; moved to ${prepared.archived.path}` };
@@ -211,16 +213,30 @@ export class Dispatcher {
       this.d.book.remove(name); // a slot is reused: the record of its previous (ended) worker gives way
       this.d.book.add(rec);
     } catch (e) {
-      return asVerdict(refuse("state_unwritable", `could not record the worker (${errText(e)}); ${await this.undoProfile(profileId)}`), "failed");
+      return asVerdict(refuse("state_unwritable", `could not record the worker (${errText(e)}); ${await this.undoProfile(profileId)}${await this.abandonThread(runner, leadRules?.room, threadRoot, leadRules?.user, job, "the dispatcher could not record the worker")}`), "failed");
     }
     try {
       await this.d.agentd.spawn(k.machine, { kind, name, cwd });
     } catch (e) {
       this.d.book.remove(name);
-      return asVerdict(refuse("agentd_failed", `agentd on ${k.machine} did not start the worker (${errText(e)}); ${await this.undoProfile(profileId)}`), "failed");
+      return asVerdict(refuse("agentd_failed", `agentd on ${k.machine} did not start the worker (${errText(e)}); ${await this.undoProfile(profileId)}${await this.abandonThread(runner, leadRules?.room, threadRoot, leadRules?.user, job, `agentd on ${k.machine} did not start the worker`)}`), "failed");
     }
     if (decision.needsOwner && approval) this.d.approvals.consume(approval);
     return granted({ name, kind, machine: k.machine, slot, account: decision.account, cwd, repos, read_only: decision.readOnly, profile_id: profileId, ...(threadRoot ? { room: leadRules!.room, thread_root: threadRoot } : {}), ...(prepared ? { clones: prepared.clones, facts_dir: prepared.factsDir, env: prepared.env } : {}), ...(leftover ? { leftover } : {}) });
+  }
+
+  /**
+   * The job thread was opened (the brief, mentioning the slot) but the worker will not start: say so in that thread,
+   * mentioning the lead, so nothing there looks like a live job and the lead is woken to see it. Best effort; says what happened.
+   */
+  private async abandonThread(runner: RunnerSetup | undefined, room: string | undefined, threadRoot: string | undefined, leadUser: string | undefined, job: string, why: string): Promise<string> {
+    if (!runner || !room || !threadRoot) return "";
+    try {
+      await runner.noteInThread(room, threadRoot, `Job ${job} did NOT start and no worker runs for it: ${why}. Nothing in this thread is live; ask the superagent again if the work is still wanted.`, leadUser ? [leadUser] : []);
+      return "; the job thread says it did not start";
+    } catch (e) {
+      return `; the job thread could NOT be told that the job did not start (${errText(e)})`;
+    }
   }
 
   /** Revoke a profile made by a spawn that did not complete. Says what happened, so the reason the caller reads is true. */

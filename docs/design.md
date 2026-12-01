@@ -1196,6 +1196,10 @@ superagent can see where capacity is, and it moves it to where the work is.
   profile is involved.
 - The agent is stopped before its access token is revoked, and its record is written before it is started, so a crash
   leaves a record the dispatcher can reconcile. It relies on `agentd list --json`.
+- **A job thread that did not start says so.** The thread is opened (the brief, mentioning the slot) before the slot is
+  prepared. If preparing the slot, recording the worker or starting the agent then fails, the dispatcher posts a note in
+  that thread as the superagent, mentioning the lead (so the lead is told and nothing there looks like a live job); the
+  opening message itself stays (it is not redacted). The failed spawn's verdict says whether the note was posted.
 - **Slot tokens are revoked.** With the appservice, revoking a slot's profile logs the slot's account out of every device
   (`POST /logout/all`, as that user), so a worker that is dead, killed, replaced or whose spawn failed cannot keep talking
   with its old token. It happens when the dispatcher sees the worker gone (`reconcile`, run by `worker_list`,

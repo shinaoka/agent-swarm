@@ -56,4 +56,9 @@ export class AppserviceSlots implements OwnerPort {
   async openJob(roomId: string, body: string, mentions: string[]): Promise<string> {
     return (await this.o.as.send({ roomId, body, mentions, sender: this.o.superagentId })).eventId;
   }
+
+  /** A note in the job's thread as the superagent (the job did not start). */
+  async noteInThread(roomId: string, threadRoot: string, body: string, mentions: string[]): Promise<void> {
+    await this.o.as.send({ roomId, threadRoot, body, mentions, sender: this.o.superagentId });
+  }
 }

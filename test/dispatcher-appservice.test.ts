@@ -63,7 +63,7 @@ describe("dispatch.toml [matrix]", () => {
 });
 
 describe("a worker under the runner", () => {
-  let dir: string, owner: FakeOwner, agentd: FakeAgentd, opened: Array<{ room: string; body: string; mentions: string[] }>, d: Dispatcher, runner: RunnerSetup;
+  let dir: string, owner: FakeOwner, agentd: FakeAgentd, opened: Array<{ room: string; body: string; mentions: string[] }>, notes: Array<{ room: string; root: string; body: string; mentions: string[] }>, d: Dispatcher, runner: RunnerSetup;
   beforeEach(() => {
     resetProcessRole();
     declareProcess("dispatcher");
@@ -72,7 +72,8 @@ describe("a worker under the runner", () => {
     owner.token = "syt_slot";
     agentd = new FakeAgentd();
     opened = [];
-    runner = { homeserverUrl: "http://hs.test", superagent: "@superagent:x", wake: { max: 5, windowSeconds: 600 }, dir, openJob: async (room, body, mentions) => { opened.push({ room, body, mentions }); return "$root"; } };
+    notes = [];
+    runner = { homeserverUrl: "http://hs.test", superagent: "@superagent:x", wake: { max: 5, windowSeconds: 600 }, dir, openJob: async (room, body, mentions) => { opened.push({ room, body, mentions }); return "$root"; }, noteInThread: async (room, root, body, mentions) => { notes.push({ room, root, body, mentions }); } };
     d = new Dispatcher({ cfg: parseDispatch(MATRIX, { home: HOME }), owner, runner, agentd, book: new WorkerBook(dir), approvals: new Approvals(dir), home: HOME });
   });
   const spawn = (a: object) => d.handle("superagent", "worker_spawn", { kind: "claude", slot: "here-w1", lead: "a", repos: ["org/repo"], ...a });
@@ -116,6 +117,27 @@ describe("a worker under the runner", () => {
     expect([v.outcome, v.reason]).toEqual(["failed", "prepare_failed"]);
     expect(readdirSync(dir).filter((n) => n.startsWith("runner-"))).toEqual([]);
     expect(owner.revokes).toHaveLength(1);
+  });
+
+  it("a failed prepare after the thread was opened leaves a note in that thread, mentioning the lead and not the slot", async () => {
+    agentd.prepareFails = new Error("disk full");
+    const v: any = await spawn({ step: "p1.1" });
+    expect(v.reason).toBe("prepare_failed");
+    expect(v.message).toMatch(/the job thread says it did not start/);
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toMatchObject({ room: "!w:x", root: "$root", mentions: ["@lead-a:x"] });
+    expect(notes[0].body).toMatch(/Job here-w1 did NOT start and no worker runs for it: slot here-w1 could not be prepared \(disk full\)\. Nothing in this thread is live/);
+  });
+
+  it("an agent that does not start after prepare leaves the same note; a successful spawn leaves none", async () => {
+    agentd.fail = new Error("no tmux");
+    expect(((await spawn({})) as any).reason).toBe("agentd_failed");
+    expect(notes).toHaveLength(1);
+    expect(notes[0].body).toMatch(/did not start the worker/);
+    agentd.fail = undefined;
+    notes.length = 0;
+    expect(((await spawn({})) as any).outcome).toBe("granted");
+    expect(notes).toEqual([]);
   });
 
   it("an owner port that issues no token is a failed setup, rolled back", async () => {
