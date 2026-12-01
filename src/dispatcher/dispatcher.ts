@@ -132,6 +132,11 @@ export class Dispatcher {
     decision = check();
     if (!decision.ok) return asVerdict(decision);
     const k = this.d.cfg.kinds[kind];
+    // One step, one live worker: a second worker for the same lead's step would work on the same branch twice.
+    if (lead && step) {
+      const other = this.d.book.list().find((w) => w.lead === lead && w.step === step && !w.endedAt && w.slot !== decision.account);
+      if (other) return asVerdict(refuse("duplicate_step", `lead ${lead} already runs ${other.name} for step ${step}: one step has one live worker. Follow that one, or kill it first.`));
+    }
     // The book can undercount (it never saw a worker started by hand): ask the machine about this slot before any
     // profile is made, so that case is a refusal and not a rollback. A machine that cannot be asked is left to `create`.
     try {
@@ -196,7 +201,7 @@ export class Dispatcher {
     }
 
     // Half two: the agent. The record is written first, so a crash after the start leaves a book that knows it.
-    const rec: WorkerRecord = { name, kind, caller, ...(lead ? { lead } : {}), machine: k.machine, cwd, ...(repos.length ? { repos, readOnly: decision.readOnly } : {}), profileId, slot: decision.account, startedAt: this.clock().toISOString(), ...(prepared ? { clones: prepared.clones, factsDir: prepared.factsDir, job } : {}) };
+    const rec: WorkerRecord = { name, kind, caller, ...(lead ? { lead } : {}), machine: k.machine, cwd, ...(repos.length ? { repos, readOnly: decision.readOnly } : {}), profileId, slot: decision.account, startedAt: this.clock().toISOString(), ...(step ? { step } : {}), ...(prepared ? { clones: prepared.clones, factsDir: prepared.factsDir, job } : {}) };
     try {
       this.d.book.remove(name); // a slot is reused: the record of its previous (ended) worker gives way
       this.d.book.add(rec);

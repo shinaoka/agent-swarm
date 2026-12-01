@@ -93,6 +93,15 @@ describe("a worker under the runner", () => {
     expect(agentd.starts).toHaveLength(1);
   });
 
+  it("refuses a second live worker for the same lead's step: one step, one worker", async () => {
+    expect((await spawn({ step: "p1.1", brief: "one" })).outcome).toBe("granted");
+    const v: any = await d.handle("superagent", "worker_spawn", { kind: "remote", slot: "evo-w1", lead: "a", repos: ["org/repo"], step: "p1.1", brief: "two" });
+    expect([v.outcome, v.reason]).toEqual(["refused", "duplicate_step"]);
+    expect(agentd.starts).toHaveLength(1);
+    const other: any = await d.handle("superagent", "worker_spawn", { kind: "remote", slot: "evo-w1", lead: "a", repos: ["org/repo"], step: "p2.1" });
+    expect(other.outcome).toBe("granted"); // another step is another worker
+  });
+
   it("a machine over SSH gets the config the same way: the prepare call carries it, the thread is opened as for a local machine", async () => {
     const v: any = await d.handle("superagent", "worker_spawn", { kind: "remote", slot: "evo-w1", lead: "a", repos: ["org/repo"] });
     expect(v.outcome).toBe("granted");
