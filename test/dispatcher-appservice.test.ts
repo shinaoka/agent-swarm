@@ -144,6 +144,7 @@ describe("the slot accounts of the appservice", () => {
     invite: async (r: string, by: string, u: string) => { calls.push(`invite ${r} ${by} ${u}`); if (o.inviteFails) throw new MatrixError(o.inviteFails, "M_FORBIDDEN"); },
     join: async (r: string, u: string) => { calls.push(`join ${r} ${u}`); },
     loginUser: async (u: string) => { calls.push(`login ${u}`); return "tok"; },
+    logoutUser: async (u: string) => { calls.push(`logout ${u}`); },
     send: async (r: { roomId: string; body: string; mentions: string[]; sender?: string }) => { calls.push(`send ${r.roomId} as ${r.sender}`); return { eventId: "$e" }; },
   }) as unknown as AppserviceMatrix;
   beforeEach(() => { calls.length = 0; resetProcessRole(); declareProcess("dispatcher"); });
@@ -152,7 +153,7 @@ describe("the slot accounts of the appservice", () => {
     const s = new AppserviceSlots({ as: fakeAs({ joined: ["!old:x", "!w:x"] }), homeserverUrl: "http://hs", superagentId: "@superagent:x" });
     const r = await s.create({ slotAccount: "@here-w1:x", template: "worker", label: "here-w1", senders: [], rooms: ["!w:x"] });
     expect(r.accessToken).toBe("tok");
-    expect(calls).toEqual(["register @here-w1:x", "joined @here-w1:x", "leave !old:x @here-w1:x", "invite !w:x @superagent:x @here-w1:x", "join !w:x @here-w1:x", "login @here-w1:x"]);
+    expect(calls).toEqual(["register @here-w1:x", "logout @here-w1:x", "joined @here-w1:x", "leave !old:x @here-w1:x", "invite !w:x @superagent:x @here-w1:x", "join !w:x @here-w1:x", "login @here-w1:x"]);
     expect(await s.openJob("!w:x", "b", [])).toBe("$e");
     expect(calls.at(-1)).toBe("send !w:x as @superagent:x");
   });
@@ -161,6 +162,15 @@ describe("the slot accounts of the appservice", () => {
     await new AppserviceSlots({ as: fakeAs({ inviteFails: 403 }), homeserverUrl: "h", superagentId: "@superagent:x" }).create({ slotAccount: "@here-w1:x", template: "worker", label: "x", senders: [], rooms: ["!w:x"] });
     expect(calls).toContain("join !w:x @here-w1:x");
     await expect(new AppserviceSlots({ as: fakeAs({ inviteFails: 500 }), homeserverUrl: "h", superagentId: "@superagent:x" }).create({ slotAccount: "@here-w1:x", template: "worker", label: "x", senders: [], rooms: ["!w:x"] })).rejects.toThrow(/500/);
+  });
+
+  it("revoking a profile logs the slot's account out of every device, so an old worker's token stops working", async () => {
+    const s = new AppserviceSlots({ as: fakeAs(), homeserverUrl: "h", superagentId: "@superagent:x" });
+    const { profileId } = await s.create({ slotAccount: "@here-w1:x", template: "worker", label: "x", senders: [], rooms: [] });
+    calls.length = 0;
+    expect(await s.revoke(profileId)).toBe(true);
+    expect(calls).toEqual(["logout @here-w1:x"]);
+    await expect(s.revoke("prof_1")).rejects.toThrow(/not a profile/);
   });
 
   it("is the dispatcher's alone", () => {
@@ -181,6 +191,10 @@ describe("the appservice's login and the headers the appservice's mention prefix
     expect(seen[0][0]).toBe("http://hs.test/_matrix/client/v3/login?user_id=%40here-w1%3Ax");
     expect(seen[0][1]).toMatchObject({ type: "m.login.application_service", identifier: { type: "m.id.user", user: "here-w1" } });
     await expect(m.loginUser("@someone:x")).rejects.toThrow(/not in the namespace/);
+    seen.length = 0;
+    await m.logoutUser("@here-w1:x");
+    expect(seen[0][0]).toBe("http://hs.test/_matrix/client/v3/logout/all?user_id=%40here-w1%3Ax");
+    await expect(m.logoutUser("@someone:x")).rejects.toThrow(/not in the namespace/);
   });
 
   it("a request, an answer and a lead-input header are found behind the ids the appservice writes at the front of a body", () => {

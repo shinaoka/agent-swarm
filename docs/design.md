@@ -1196,6 +1196,11 @@ superagent can see where capacity is, and it moves it to where the work is.
   profile is involved.
 - The agent is stopped before its access token is revoked, and its record is written before it is started, so a crash
   leaves a record the dispatcher can reconcile. It relies on `agentd list --json`.
+- **Slot tokens are revoked.** With the appservice, revoking a slot's profile logs the slot's account out of every device
+  (`POST /logout/all`, as that user), so a worker that is dead, killed, replaced or whose spawn failed cannot keep talking
+  with its old token. It happens when the dispatcher sees the worker gone (`reconcile`, run by `worker_list`,
+  `lead_workers` and every spawn), on `worker_kill` and on a failed spawn; a spawn on a reused slot logs it out again
+  before logging in anew, so a restart of the dispatcher loses nothing.
 - `[lead.<name>]` is `repos` (required: the repositories that may be cloned for that lead's workers), optionally
   `upstream` (cloned for reading only), `room` (the lead's work room, `#sir-<lead>`) and `user` (the lead's Matrix
   account). A spawn that names a `lead` is checked against that lead's lists: any other repository is refused with

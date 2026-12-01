@@ -24,6 +24,8 @@ export class AppserviceSlots implements OwnerPort {
   async create(p: CreateProfile): Promise<{ profileId: string; accessToken: string }> {
     const as = this.o.as;
     await as.registerUser(p.slotAccount);
+    // A reused slot's old token must not keep working (whether or not the previous job's revoke ran, e.g. across a restart).
+    await as.logoutUser(p.slotAccount);
     // A reused slot must not stay in the previous job's rooms.
     for (const room of await as.joinedRooms(p.slotAccount)) if (!p.rooms.includes(room)) await as.leave(room, p.slotAccount);
     for (const room of p.rooms) {
@@ -38,8 +40,17 @@ export class AppserviceSlots implements OwnerPort {
   async setSenders() {}
   async setRooms() {}
   async setWake() {}
-  /** Nothing to revoke: the account stays registered. A reused slot gets a new token, and leaves the old rooms, at its next job. */
-  async revoke() { return true; }
+  /**
+   * The account stays registered, but every access token it holds is logged out, so an old worker cannot keep talking
+   * (the job ended, the worker was killed, or a spawn failed). A reused slot gets a new token, and leaves the old rooms, at its next job.
+   * The profile id is `as:<slot account>:<n>`.
+   */
+  async revoke(profileId: string) {
+    const m = /^as:(@.+):\d+$/.exec(profileId);
+    if (!m) throw new Error(`not a profile of the appservice slots: ${profileId}`);
+    await this.o.as.logoutUser(m[1]);
+    return true;
+  }
 
   /** The first message of a job, as the superagent: the thread root the worker's runner follows. Returns its event id. */
   async openJob(roomId: string, body: string, mentions: string[]): Promise<string> {

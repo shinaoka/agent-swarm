@@ -59,6 +59,9 @@ describe.skipIf(!hasTmux || !hasTuwunel)("the swarm against a real Tuwunel", () 
   const AS = { sa: { as: "sa-as-token", hs: "sa-hs-token" }, lead: { as: "lead-as-token", hs: "lead-hs-token" } };
   let agentdOut: string[] = [];
 
+  const tokenOf = (slot: string) => JSON.parse(readFileSync(join(home, "projects", "workers", slot, ".agent", "runner.json"), "utf8")).access_token as string;
+  const whoamiStatus = async (token: string) => (await fetch(`${tw.url}/_matrix/client/v3/account/whoami`, { headers: { authorization: `Bearer ${token}` } })).status;
+  let oldW2Token = "";
   const sirBodies = () => owner.messages(SIR);
   const shape = (e: { sender: string; body: string; mentions?: string[]; thread?: string }) => ({ from: e.sender, to: e.mentions, thread: e.thread, body: e.body });
   const settle = async () => { await sa.lanes.idle(); await lead.lanes.idle(); };
@@ -315,6 +318,8 @@ user = "${LEAD}"
   describe("2. the CLI crashes mid-turn; the runner says so and the ball is with the lead", () => {
     beforeAll(async () => {
       await owner.say(SIR, ASK2, { mentions: [SA] });
+      await until("the second worker's config", () => existsSync(join(home, "projects", "workers", "here-w2", ".agent", "runner.json")));
+      oldW2Token = tokenOf("here-w2");
       try { await waitFor("the lead's report of the crash", () => SIR, /Report: the worker for the crash crashed/); await settle(); } catch (e) { await diagnose(e); }
     });
 
@@ -401,6 +406,12 @@ user = "${LEAD}"
       try { await waitFor("the lead's note of the archive", () => SIR, /Noted: I will look at the archived work/); await waitFor("the retry's report", () => SIR, /Report: here-w2 finished step p2.1/); await settle(); } catch (e) { await diagnose(e); }
     });
 
+    it("the retry's new token works and the dead worker's old token of the same slot does not", async () => {
+      expect(oldW2Token).not.toBe("");
+      expect(await whoamiStatus(tokenOf("here-w2"))).toBe(200);
+      expect(await whoamiStatus(oldW2Token)).toBe(401);
+    });
+
     it("the dead worker's directory moved to .archive/ with its uncommitted file, and the slot was cloned afresh", () => {
       const workers = join(home, "projects", "workers");
       const archived = readdirSync(join(workers, ".archive"));
@@ -482,9 +493,11 @@ user = "${LEAD}"
   // ---- 6 ---------------------------------------------------------------------------------------------------------------------
 
   describe("6. the runner itself is killed: no post comes, and the lead's program still learns that its worker is gone", () => {
-    let step: string, postsBefore: number;
+    let step: string, postsBefore: number, w1Token: string;
     beforeAll(async () => {
       try {
+        w1Token = tokenOf("here-w1");
+        expect(await whoamiStatus(w1Token)).toBe(200);
         // only the step of this scenario is open work: the other steps of the lead's ledger would wake it for other reasons
         for (const s of lead.ledger.steps()) if (s.state === "todo") lead.ledger.setState(s.id, "dropped", { actor: "lead:a", reason: "not part of this scenario" });
         step = lead.ledger.createPlan({ title: "Watch the long job", steps: [{ title: "Run the long job", kind: "job", owner: "lead:a", handle: { worker: "here-w1" }, done_when: { type: "owner_confirms" } }] }, "lead:a").steps[0].id;
@@ -506,6 +519,10 @@ user = "${LEAD}"
       expect(calls.filter((c) => c === "lead-gone")).toHaveLength(1);
       expect(lead.ledger.observed.get(step)?.workerAlive).toBe(false);
       expect(readJsonl<any>(join(dispatcherDir, "dispatch.jsonl")).some((l) => l.caller === "lead-a" && l.request === "lead_workers" && l.outcome === "granted")).toBe(true);
+    });
+
+    it("the dispatcher revoked the dead worker's token when it saw it gone: the old runner could not talk again", async () => {
+      expect(await whoamiStatus(w1Token)).toBe(401);
     });
 
     it("the ball is with the lead, not with the dead worker", () => {

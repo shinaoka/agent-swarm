@@ -317,6 +317,12 @@ export class AppserviceMatrix implements MatrixPort {
     return r.access_token;
   }
 
+  /** Log a user of the namespace out of every device: each access token it holds stops working (`POST /logout/all`, as that user). */
+  async logoutUser(userId: string): Promise<void> {
+    if (!this.inNamespace(userId)) throw new Error(`appservice: ${userId} is not in the namespace of this registration`);
+    await this.request("POST", "/_matrix/client/v3/logout/all", { as: userId, body: {}, retry: true });
+  }
+
   /** The rooms a user of the namespace has joined. */
   async joinedRooms(userId: string): Promise<string[]> {
     const r = await this.request("GET", "/_matrix/client/v3/joined_rooms", { as: userId });
