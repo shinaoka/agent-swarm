@@ -18,6 +18,14 @@ export interface CustomModel {
   cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
 }
 
+/** The budget fields a lead may override; the others (turns per run) are the project's. */
+export interface LeadBudget {
+  dailyCost?: number;
+  subagentsPerThreadPerDay?: number;
+  toolCallsPerMessage?: number;
+  toolSecondsPerMessage?: number;
+}
+
 export interface ProjectConfig {
   name: string;
   purpose: string;
@@ -42,6 +50,10 @@ export interface ProjectConfig {
     dailyCost: number;
     /** Subagents one thread may start per day. */
     subagentsPerThreadPerDay: number;
+    /** Ceiling over the sum of every agent's cost per day. Absent: no project ceiling (not zero). */
+    projectDailyCost?: number;
+    /** `[budget.lead.<id>]`: what a lead sets differently from the values above. Absent fields fall back to them. */
+    lead: Record<string, LeadBudget>;
   };
   /** Hand over when the context reaches this fraction of the model's window. */
   handoverFraction: number;
@@ -138,6 +150,36 @@ function parseMembers(v: unknown): string[] {
   return v;
 }
 
+function budgetNumber(v: unknown, what: string): number | undefined {
+  if (v === undefined) return undefined;
+  if (typeof v !== "number" || !Number.isFinite(v) || v < 0) throw new Error(`config: ${what} must be a non-negative number`);
+  return v;
+}
+
+function parseLeadBudgets(v: unknown): Record<string, LeadBudget> {
+  if (v === undefined) return {};
+  if (typeof v !== "object" || v === null || Array.isArray(v)) throw new Error("config: budget.lead must be a table of [budget.lead.<name>]");
+  const out: Record<string, LeadBudget> = {};
+  for (const [id, b] of Object.entries(v as Record<string, any>)) {
+    const w = `budget.lead.${id}`;
+    const known = ["daily_cost", "subagents_per_thread_per_day", "tool_calls_per_message", "tool_seconds_per_message"];
+    for (const k of Object.keys(b ?? {})) if (!known.includes(k)) throw new Error(`config: ${w}.${k} is not a per-lead budget (allowed: ${known.join(", ")})`);
+    const o: LeadBudget = {};
+    const set = <K extends keyof LeadBudget>(k: K, x: number | undefined) => { if (x !== undefined) o[k] = x; };
+    set("dailyCost", budgetNumber(b.daily_cost, `${w}.daily_cost`));
+    set("subagentsPerThreadPerDay", budgetNumber(b.subagents_per_thread_per_day, `${w}.subagents_per_thread_per_day`));
+    set("toolCallsPerMessage", budgetNumber(b.tool_calls_per_message, `${w}.tool_calls_per_message`));
+    set("toolSecondsPerMessage", budgetNumber(b.tool_seconds_per_message, `${w}.tool_seconds_per_message`));
+    out[id] = o;
+  }
+  return out;
+}
+
+/** The budget one lead runs under: the global values, with that lead's own fields on top. */
+export function leadBudget(project: ProjectConfig, id: string): ProjectConfig["budget"] {
+  return { ...project.budget, ...project.budget.lead[id] };
+}
+
 export function parseProject(text: string): ProjectConfig {
   const t = parse(text) as any;
   const m = req(t.matrix, "[matrix]");
@@ -161,6 +203,8 @@ export function parseProject(text: string): ProjectConfig {
       turnsPerRun: t.budget?.turns_per_run ?? 40,
       dailyCost: t.budget?.daily_cost ?? 20,
       subagentsPerThreadPerDay: t.budget?.subagents_per_thread_per_day ?? 5,
+      ...(t.budget?.project_daily_cost !== undefined ? { projectDailyCost: budgetNumber(t.budget.project_daily_cost, "budget.project_daily_cost") } : {}),
+      lead: parseLeadBudgets(t.budget?.lead),
     },
     handoverFraction: t.handover_fraction ?? 0.5,
     idleMinutes: t.idle_minutes ?? 60,

@@ -337,7 +337,11 @@ The rules for a thread:
      refused with a reason. Subagents started with no thread share one count.
    - These limits apply per agent: the superagent and each lead have their
      own `daily_cost` and subagent counts (`[budget.lead.<name>]` may set
-     them), and `[budget] project_daily_cost` caps the sum.
+     them and the per-message tool budget), and `[budget] project_daily_cost`
+     caps the sum. Each agent writes its day's cost to
+     `<project state>/spend/<agent>.json`; the project total is the sum of
+     today's files. At the project ceiling no agent starts a model run and
+     the owner is told once. A refusal names the budget it hit.
 7. **It acknowledges at once.** The first reply to a new request comes within
    seconds ("received, starting a worker on it"); results follow.
 

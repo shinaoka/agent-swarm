@@ -159,6 +159,18 @@ recorded. `agentd list --json` (an array of `{name, kind, state}`) is what the d
 
 State that is not memory (cursors, scheduler bookkeeping, scratch directories) goes to
 `~/.local/state/agent-swarm/<project>/`, or to `--state <dir>`. `--reindex` rebuilds the memory's full-text index.
+
+**Budgets.** `[budget]` in `project.toml` holds the limits, and they apply **per agent**: the superagent and each lead
+count their own `daily_cost` (USD, UTC day) and subagents per thread per day, so a lead that spends its day does not stop
+the others. `[budget.lead.<name>]` (the file name of `leads/<name>.toml`) may set `daily_cost`,
+`subagents_per_thread_per_day`, `tool_calls_per_message` and `tool_seconds_per_message` for that lead; an absent field
+falls back to the `[budget]` value. `[budget] project_daily_cost` caps the sum over every agent: when it is reached no
+agent starts a new model run, the owner is told once, and the day rolls over at UTC midnight. Without it there is no
+project ceiling. A refusal names the budget it hit ("this agent's daily cost ceiling (20)" or "the project's daily cost
+ceiling (60)"). Each agent publishes its day's cost to `<project state>/spend/<agent>.json` so the sum can be formed:
+the superagent and every lead must use the same `--project-state <dir>` (default
+`~/.local/state/agent-swarm/<project>`); without a shared directory an agent counts only itself.
+
 In `console` mode the GitHub tools and gates call the `gh` command-line client, so use a repository you can read,
 or remove the schedule files from the copy.
 

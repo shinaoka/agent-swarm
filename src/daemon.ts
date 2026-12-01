@@ -27,6 +27,8 @@ export interface DaemonOptions {
   configDir: string;
   memoryDir: string;
   stateDir: string;
+  /** The project's state directory, shared with the leads: where each agent publishes its spend for `project_daily_cost`. Absent: the project ceiling counts the superagent alone. */
+  projectStateDir?: string;
   matrix: MatrixPort;
   gh?: GithubApi & GithubReader;
   packages?: PackageRegistry;
@@ -102,7 +104,7 @@ export class Daemon {
     this.memory.init();
     this.ledger = new Ledger(o.memoryDir, this.clock);
     this.cursors = cursorState(o.stateDir);
-    this.spend = new Spend(spendState(o.stateDir), this.clock);
+    this.spend = new Spend(spendState(o.stateDir), this.clock, o.projectStateDir ? { dir: o.projectStateDir, agent: "superagent" } : undefined);
     this.threadLog = new ThreadLog(o.stateDir);
     this.gh = o.gh ?? new GhCli(o.ghTimeoutMs);
     for (const i of this.memory.instructions()) this.ownerEventIds.add(i.event_id);

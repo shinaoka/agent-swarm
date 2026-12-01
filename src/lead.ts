@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } fr
 import { dirname, join, resolve } from "node:path";
 import { StreamFn } from "@mariozechner/pi-agent-core";
 import { Model } from "@mariozechner/pi-ai";
-import { LeadConfig, LoadedConfig, loadConfig, loadLead } from "./config.js";
+import { LeadConfig, LoadedConfig, leadBudget, loadConfig, loadLead } from "./config.js";
 import { GateRunner, gateExitCode, makeGateRunner } from "./gates/run.js";
 import { OwnRepoMerger } from "./merge.js";
 import { GhCli, GithubApi, GithubMerger, GithubReader, GithubWriter, HttpRegistry, PackageRegistry } from "./github.js";
@@ -69,6 +69,8 @@ export interface LeadOptions {
   lead: string;
   memoryDir: string;
   stateDir: string;
+  /** The project's state directory, shared with the superagent and the other leads: where each publishes its spend for `project_daily_cost`. Absent: the project ceiling counts this lead alone. */
+  projectStateDir?: string;
   /** Directories known to be the superagent's memory; the lead refuses to start on any of them. */
   superagentMemory?: string[];
   matrix: MatrixPort;
@@ -170,7 +172,9 @@ export class LeadDaemon {
     const base = loadConfig(o.configDir);
     this.lead = loadLead(o.configDir, o.lead, base.project);
     // A lead may run as its own Matrix account; everything that signs its messages reads it from the project's block.
-    this.cfg = this.lead.accountId ? { ...base, project: { ...base.project, matrix: { ...base.project.matrix, accountId: this.lead.accountId } } } : base;
+    // Its budget is its own: the global values with `[budget.lead.<id>]` on top.
+    const project = { ...base.project, budget: leadBudget(base.project, this.lead.id) };
+    this.cfg = { ...base, project: this.lead.accountId ? { ...project, matrix: { ...project.matrix, accountId: this.lead.accountId } } : project };
     // Before anything is created or opened: a refused start leaves the superagent's memory untouched.
     assertOwnMemory(o.memoryDir, [...(o.superagentMemory ?? []), join(dirname(resolve(o.configDir)), `${this.cfg.project.name}-memory`)], o.lead);
     claimMemory(o.memoryDir, o.lead);
@@ -180,7 +184,7 @@ export class LeadDaemon {
     for (const i of this.memory.instructions()) this.ownerEventIds.add(i.event_id);
     this.ledger.ownerEvents = (id) => this.ownerEventIds.has(id);
     this.cursors = cursorState(o.stateDir);
-    this.spend = new Spend(spendState(o.stateDir), this.clock);
+    this.spend = new Spend(spendState(o.stateDir), this.clock, o.projectStateDir ? { dir: o.projectStateDir, agent: `lead-${o.lead}` } : undefined);
     this.threadLog = new ThreadLog(o.stateDir);
     this.gh = o.gh ?? new GhCli(o.ghTimeoutMs);
     this.resolve = o.resolveModel ?? ((spec) => defaultResolveModel(spec, this.cfg.project.custom));
@@ -415,14 +419,23 @@ export class LeadDaemon {
     this.threadLog.add(item.thread ?? eventId, { eventId, senderId: this.cfg.project.matrix.accountId, timestampMs: this.clock().getTime(), body: text, from: "agent" });
   }
 
+  /** The owner hears once a day, from whichever agent meets the project ceiling first. */
+  private async noticeProjectCeiling(message: string): Promise<void> {
+    if (!this.spend.firstProjectNotice()) return;
+    const m = this.cfg.project.matrix;
+    await this.o.matrix.send({ roomId: m.ownerRoom, body: `${message[0].toUpperCase()}${message.slice(1)} (spent ${this.spend.projectCost.toFixed(2)}). No agent starts more model runs today; messages sent until tomorrow are not answered.`, mentions: [m.ownerId] }).catch((e) => this.log(`could not tell the owner about the project ceiling: ${e}`));
+  }
+
   private async run(lane: string, first: InboundItem[], inbox: Inbox<InboundItem>): Promise<void> {
     const cfg = this.cfg;
-    const limit = cfg.project.budget.dailyCost;
+    const { dailyCost, projectDailyCost } = cfg.project.budget;
     const thread = lane.startsWith("thread:") ? lane.slice("thread:".length) : undefined;
-    if (this.spend.reached(limit)) {
-      this.log(`lane ${lane}: not run, the daily cost ceiling is reached`);
-      for (const i of first) if (i.kind === "ask" || i.kind === "owner") await this.reply(i, "I cannot answer today: the daily cost ceiling is reached.").catch(() => {});
-      this.markFailed(first.filter((i) => i.eventId), "the daily cost ceiling is reached");
+    const refused = this.spend.refusal(dailyCost, projectDailyCost);
+    if (refused) {
+      this.log(`lane ${lane}: not run, ${refused.message}`);
+      for (const i of first) if (i.kind === "ask" || i.kind === "owner") await this.reply(i, `I cannot answer today: ${refused.message}.`).catch(() => {});
+      this.markFailed(first.filter((i) => i.eventId), refused.message);
+      if (refused.scope === "project") await this.noticeProjectCeiling(refused.message);
       return;
     }
     const id = `run-${stamp(this.clock()).replace(/[-:TZ]/g, "")}-${++this.counter}`;
@@ -457,7 +470,7 @@ export class LeadDaemon {
       handoverFraction: cfg.project.handoverFraction,
       maxTurns: cfg.project.budget.turnsPerRun,
       onCost: (c) => this.spend.add(c),
-      halt: () => (this.spend.reached(limit) ? `the daily cost ceiling (${limit}) is reached` : undefined),
+      halt: () => this.spend.refusal(dailyCost, projectDailyCost)?.message,
       transcriptPath: this.memory.path(this.memory.transcriptPath(id)),
       answers: { sends: () => replies, fallback: (item, text) => this.reply(item, text) },
       onHandled: (items) => this.markHandled(items), signal: this.abort.signal,

@@ -19,6 +19,8 @@ const USAGE = `superagent --config <dir> --memory <dir> [--state <dir>] [--matri
   --config   project configuration directory (private git repository)
   --memory   memory directory (local git repository, no remote)
   --state    scratch, cursors, scheduler bookkeeping (default ~/.local/state/agent-swarm/<project>)
+  --project-state  the project's state directory, shared by the superagent and every lead: where each publishes its spend,
+             so [budget] project_daily_cost can add it up (default ~/.local/state/agent-swarm/<project>)
   --matrix   koushi (default): the Koushi command-line client; console: type messages on the terminal
   --check    load the configuration, print what was found, exit
   --reindex  rebuild the memory's full-text index, exit
@@ -38,7 +40,7 @@ const USAGE = `superagent --config <dir> --memory <dir> [--state <dir>] [--matri
 async function main() {
   const { values: v } = parseArgs({
     options: {
-      config: { type: "string" }, memory: { type: "string" }, state: { type: "string" }, matrix: { type: "string", default: "koushi" },
+      config: { type: "string" }, memory: { type: "string" }, state: { type: "string" }, "project-state": { type: "string" }, matrix: { type: "string", default: "koushi" },
       role: { type: "string", default: "superagent" }, lead: { type: "string" }, "superagent-memory": { type: "string" },
       dispatcher: { type: "boolean" }, approve: { type: "string" }, "dispatcher-dir": { type: "string" },
       check: { type: "boolean" }, reindex: { type: "boolean" }, "workers-stub": { type: "boolean" }, help: { type: "boolean", short: "h" },
@@ -81,14 +83,14 @@ async function main() {
   const matrix = v.matrix === "console"
     ? new ConsoleMatrix({ roomId: m.ownerRoom, ownerId: m.ownerId })
     : new KoushiCli({ command: m.command, accountId: m.accountId });
-  const d = new Daemon({ configDir: v.config, memoryDir: v.memory, stateDir, matrix, workers: v["workers-stub"] ? stubWorkers : v["dispatcher-dir"] ? new DispatcherClient({ dir: v["dispatcher-dir"] }) : undefined, ghTimeoutMs: process.env.SUPERAGENT_GH_TIMEOUT_S ? Number(process.env.SUPERAGENT_GH_TIMEOUT_S) * 1000 : undefined });
+  const d = new Daemon({ configDir: v.config, memoryDir: v.memory, stateDir, projectStateDir: v["project-state"] ?? join(homedir(), ".local", "state", "agent-swarm", cfg.project.name), matrix, workers: v["workers-stub"] ? stubWorkers : v["dispatcher-dir"] ? new DispatcherClient({ dir: v["dispatcher-dir"] }) : undefined, ghTimeoutMs: process.env.SUPERAGENT_GH_TIMEOUT_S ? Number(process.env.SUPERAGENT_GH_TIMEOUT_S) * 1000 : undefined });
   const quit = async () => { await d.stop(); process.exit(0); };
   process.on("SIGTERM", quit);
   process.on("SIGINT", quit);
   await d.start();
 }
 
-async function leadMain(v: { config: string; memory?: string; state?: string; matrix?: string; lead: string; check?: boolean; reindex?: boolean; "superagent-memory"?: string }, cfg: ReturnType<typeof loadConfig>) {
+async function leadMain(v: { config: string; memory?: string; state?: string; "project-state"?: string; matrix?: string; lead: string; check?: boolean; reindex?: boolean; "superagent-memory"?: string }, cfg: ReturnType<typeof loadConfig>) {
   const lead = loadLead(v.config, v.lead, cfg.project);
   const memoryDir = v.memory ?? leadMemoryDir(v.config, cfg.project.name, v.lead);
   const superagentMemory = [...(v["superagent-memory"] ? [v["superagent-memory"]] : []), resolve(dirname(resolve(v.config)), `${cfg.project.name}-memory`)];
@@ -114,6 +116,7 @@ async function leadMain(v: { config: string; memory?: string; state?: string; ma
   const d = new LeadDaemon({
     configDir: v.config, lead: v.lead, memoryDir, superagentMemory, matrix,
     stateDir: v.state ?? leadStateDir(homedir(), cfg.project.name, v.lead),
+    projectStateDir: v["project-state"] ?? join(homedir(), ".local", "state", "agent-swarm", cfg.project.name),
     ghTimeoutMs: process.env.SUPERAGENT_GH_TIMEOUT_S ? Number(process.env.SUPERAGENT_GH_TIMEOUT_S) * 1000 : undefined,
   });
   const quit = async () => { await d.stop(); process.exit(0); };
