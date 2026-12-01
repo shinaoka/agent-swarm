@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync } from 
 import { dirname, join, resolve, sep } from "node:path";
 import { AgentTool } from "@mariozechner/pi-agent-core";
 import { Static, TSchema, Type } from "@mariozechner/pi-ai";
+import { workRoomFor } from "../config.js";
 import { dateOf, ensureDir } from "../util.js";
 import { DoneWhen, Step } from "../ledger/types.js";
 import { GithubApi, checkTag } from "../github.js";
@@ -46,15 +47,12 @@ const StepSchema = Type.Object({
 
 const text = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v, null, 1));
 
-export function roomId(ctx: ToolContext, room: string): string {
+export function roomId(ctx: Pick<ToolContext, "cfg" | "replyRoom">, room: string, lead?: string): string {
   const m = ctx.cfg.project.matrix;
   // In a run that began in a DM, "owner" is that DM: the owner is answered where they asked. "sir" is always the shared room.
   if (room === "owner") return ctx.replyRoom ?? m.ownerRoom;
   if (room === "sir") return m.ownerRoom;
-  if (room === "work") {
-    if (!m.workRoom) throw new Error("this project has no work room");
-    return m.workRoom;
-  }
+  if (room === "work") return workRoomFor(ctx.cfg, lead);
   throw new Error(`room must be "owner", "sir" or "work"`);
 }
 
@@ -407,9 +405,9 @@ function matrixAndGh(ctx: ToolContext): AgentTool<any>[] {
   const tools: AgentTool<any>[] = [];
   tools.push(
     mk("matrix_send", "Send a message. `mentions` is required: the Matrix ids to wake, [] for nobody. Without `thread` in the owner room it replies in this run's thread; in the work room it starts a new thread.",
-      Type.Object({ room: Type.String({ description: '"owner" (the owner\'s conversation: #sir, or the DM this run began in), "sir" (the shared room, whatever this run began in) or "work"' }), thread: opt(Type.String()), body: Type.String(), mentions: Type.Array(Type.String(), { description: "Matrix user ids this message wakes; [] for nobody" }) }),
+      Type.Object({ room: Type.String({ description: '"owner" (the owner\'s conversation: #sir, or the DM this run began in), "sir" (the shared room, whatever this run began in) or "work" (a lead\'s work room, where its job threads are; name `lead` when there are several)' }), lead: opt(Type.String({ description: "with room work: the lead's name (a, or lead:a)" })), thread: opt(Type.String()), body: Type.String(), mentions: Type.Array(Type.String(), { description: "Matrix user ids this message wakes; [] for nobody" }) }),
       async (a) => {
-        const room = roomId(ctx, a.room);
+        const room = roomId(ctx, a.room, a.lead);
         const thread = a.thread ?? (a.room === "owner" ? ctx.thread : undefined);
         const { eventId } = await ctx.matrix.send({ roomId: room, threadRoot: thread, body: a.body, mentions: a.mentions });
         ctx.threadLog.add(thread ?? eventId, { eventId, senderId: ctx.cfg.project.matrix.accountId, timestampMs: ctx.clock().getTime(), body: a.body, from: "agent" });
@@ -461,16 +459,19 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
   const ownedBy = (s: any) => ({ ...s, owner: s.owner ?? s.owner_of_step ?? actor });
 
   // ---- task ledger --------------------------------------------------------------
+  // An owner's message is an instruction; a colleague's hand-off (a lead recorded it when it arrived) is a delegation: a step
+  // carries it as `delegated_by`, never as the owner's `instruction`.
+  const delegation = (id?: string) => (id ? memory.delegations().find((d) => d.event_id === id) : undefined);
   const setInstruction = (event: string, status: string, extra: object = {}) =>
-    memory.appendJsonl("instructions.jsonl", { event_id: event, status, time: ctx.clock().toISOString(), ...extra });
+    memory.appendJsonl(delegation(event) ? "delegations.jsonl" : "instructions.jsonl", { event_id: event, status, time: ctx.clock().toISOString(), ...extra });
   const knownInstruction = (id?: string) => {
-    if (id && !memory.instructions().some((i) => i.event_id === id)) throw new LedgerError(`not an owner instruction: ${id}`);
+    if (id && !memory.instructions().some((i) => i.event_id === id) && !delegation(id)) throw new LedgerError(`not an owner instruction or a hand-off recorded by the program: ${id}`);
   };
 
   tools.push(
     mk("task_plan", "Record what the owner asked for as a plan with steps (a single request is a plan with one step), or record that it was declined or only a question.",
       Type.Object({
-        instruction: opt(Type.String({ description: "event id of the owner's message" })),
+        instruction: opt(Type.String({ description: "event id of the owner's message, or (a lead) of the superagent's hand-off that the program recorded" })),
         title: opt(Type.String()), steps: opt(Type.Array(StepSchema)),
         declined: opt(Type.String({ description: "reason, when the instruction is declined" })),
         answered_only: opt(Type.Boolean({ description: "the message was a question, not an instruction" })),
@@ -483,7 +484,8 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
           return a.declined ? "recorded as declined" : "recorded as answered";
         }
         if (!a.title || !a.steps?.length) throw new LedgerError("title and steps are required");
-        const { plan, steps } = ledger.createPlan({ title: a.title, thread: ctx.thread, instruction: a.instruction, steps: a.steps.map((s: any) => ownedBy(s)) }, actor);
+        const hand = delegation(a.instruction);
+        const { plan, steps } = ledger.createPlan({ title: a.title, thread: ctx.thread, ...(hand ? { delegated_by: { from: hand.from, event: hand.event_id } } : { instruction: a.instruction }), steps: a.steps.map((s: any) => ownedBy(s)) }, actor);
         if (a.instruction) setInstruction(a.instruction, "planned", { plan: plan.id });
         return text({ plan, steps: steps.map((s) => ({ id: s.id, title: s.title, kind: s.kind, after: s.after, state: ledger.derive(s).state })) });
       }),

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { StreamFn } from "@mariozechner/pi-agent-core";
 import { Model } from "@mariozechner/pi-ai";
 import { resolveModel } from "./model.js";
-import { CustomModel, LoadedConfig, ScheduleJob, leadUserId, loadConfig, scheduleProblems } from "./config.js";
+import { CustomModel, LoadedConfig, ScheduleJob, leadUserId, loadConfig, scheduleProblems, workRoomsOf } from "./config.js";
 import { ScheduleBook } from "./agent-schedules.js";
 import { GateRunner, gateExitCode, makeGateRunner } from "./gates/run.js";
 import { GhCli, GithubApi, GithubReader, HttpRegistry, PackageRegistry } from "./github.js";
@@ -214,7 +214,7 @@ export class Daemon {
   private async process(m: Mention, entry: { cursor: string; eventId: string | null; done: boolean }): Promise<void> {
     try {
       const { matrix } = this.cfg.project;
-      const rooms = [matrix.ownerRoom, matrix.workRoom];
+      const rooms = [matrix.ownerRoom, ...workRoomsOf(this.cfg)];
       // A DM (a room of the owner and the superagent alone, decided by the transport from its members): every owner message wakes it, and only the owner is heard.
       const dm = m.kind === "dm";
       if (!m.eventId || m.kind === "invite" || (!dm && !rooms.includes(m.roomId)) || this.cursors.value.handled.includes(m.eventId)) return this.finish(entry);

@@ -26,6 +26,7 @@ export interface StepInput {
   lane?: string;
   extra?: Record<string, unknown>;
   requested_by?: { from: string; event: string };
+  delegated_by?: { from: string; event: string };
   planned_start?: string;
   planned_end?: string;
 }
@@ -282,7 +283,7 @@ export class Ledger extends LedgerView {
     const step: Partial<Step> & Pick<Step, "id" | "plan" | "title" | "after" | "done_when"> = {
       id, plan, title: s.title, notes: s.notes ?? s.detail ?? "", after, done_when, owner: s.owner ?? s.owner_of_step ?? "", artifacts: s.artifacts ?? [],
     };
-    for (const k of ["kind", "handle", "parent", "lane", "extra", "requested_by", "planned_start", "planned_end"] as const) if (s[k] !== undefined) (step as any)[k] = s[k];
+    for (const k of ["kind", "handle", "parent", "lane", "extra", "requested_by", "delegated_by", "planned_start", "planned_end"] as const) if (s[k] !== undefined) (step as any)[k] = s[k];
     if (instruction) step.instruction = instruction;
     return { type: "step_added", step, actor: "" } as NewEvent;
   }
@@ -303,7 +304,7 @@ export class Ledger extends LedgerView {
   }
 
   /** Create a plan with steps. Its steps may start at once: the owner is asked only what the rules reserve. */
-  createPlan(input: { title: string; thread?: string; instruction?: string; steps: StepInput[] }, actor: Actor): { plan: Plan; steps: Step[] } {
+  createPlan(input: { title: string; thread?: string; instruction?: string; delegated_by?: { from: string; event: string }; steps: StepInput[] }, actor: Actor): { plan: Plan; steps: Step[] } {
     if (!input.steps.length) throw new LedgerError("a plan needs at least one step");
     const planId = `p${this.plans().length + 1}`;
     const keyToId = new Map<string, string>();
@@ -319,7 +320,7 @@ export class Ledger extends LedgerView {
     this.emit({ type: "plan_created", plan, actor });
     const steps = input.steps.map((s, i) => {
       const id = `${planId}.${i + 1}`;
-      const ev = this.newStep({ ...s, owner: s.owner ?? s.owner_of_step ?? "superagent" }, id, planId, afters[i], prepared[i].done_when, input.instruction);
+      const ev = this.newStep({ ...s, ...(input.delegated_by && !s.delegated_by ? { delegated_by: input.delegated_by } : {}), owner: s.owner ?? s.owner_of_step ?? "superagent" }, id, planId, afters[i], prepared[i].done_when, input.instruction);
       this.emit({ ...ev, actor } as NewEvent);
       return this.step(id)!;
     });

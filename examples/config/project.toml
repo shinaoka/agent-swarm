@@ -34,7 +34,7 @@ command    = "koushi"                      # the Koushi command-line client
 account_id = "ACCOUNT_ID_OF_THE_SUPERAGENT" # from `koushi list_accounts`; not needed with the appservice
 owner      = "@owner:example.org"          # the only person who can instruct
 owner_room = "!ownerroom:example.org"
-work_room  = "!workroom:example.org"       # phase 2
+work_room  = "!workroom:example.org"       # the lead's work room (the superagent posts into its job threads); a lead's own file may set it instead
 
 # With backend = "appservice" (deploy/matrix/): the homeserver pushes events to this program.
 # [matrix.appservice]

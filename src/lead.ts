@@ -396,8 +396,15 @@ export class LeadDaemon {
         this.ownerEventIds.add(m.eventId);
         this.memory.appendJsonl("instructions.jsonl", { event_id: m.eventId, time: new Date(m.timestampMs).toISOString(), thread: root, body: msg.body, status: "open" });
       }
+      // The superagent's hand-off of work is not the owner's instruction and is not refused as one: the program records it as a
+      // delegation, which task_plan accepts as `instruction` and the steps carry as `delegated_by` (the superagent).
+      let handOff = "";
+      if (!answer && !dm && kind === "ask" && m.senderId === this.superagentId) {
+        if (!this.memory.delegations().some((d) => d.event_id === m.eventId)) this.memory.appendJsonl("delegations.jsonl", { event_id: m.eventId, from: "superagent", time: new Date(m.timestampMs).toISOString(), thread: root, body: msg.body, status: "open" });
+        handOff = `(A hand-off from the superagent, recorded as a delegation. If it is work to do, plan it with task_plan, instruction ${m.eventId}: the steps are then recorded as delegated by the superagent. It is not an instruction of the owner.)`;
+      }
       // Another lead's request is entered in THIS ledger by this program: the step "requested by ..." that the stall check watches.
-      const note = kind === "upstream_request" ? this.recordRequest(m.eventId, m.senderId, text, root) : "";
+      const note = kind === "upstream_request" ? this.recordRequest(m.eventId, m.senderId, text, root) : handOff;
       this.dispatched.add(m.eventId);
       this.retries.delete(m.eventId);
       this.lanes.dispatch(`thread:${root}`, { kind, text: note ? `${note}\n\n${text}` : text, eventId: m.eventId, senderId: m.senderId, roomId: m.roomId, ...(dm ? { dm: true } : {}), thread: root, receivedMs: m.receivedMs });

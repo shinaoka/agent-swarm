@@ -137,6 +137,13 @@ export class Memory {
     return `runs/${runId}.jsonl`;
   }
 
+  /** What a colleague (today: the superagent) handed over, as the lead recorded it. Not an owner instruction; kept apart from `instructions()`. */
+  delegations(): Array<{ event_id: string; from: string; time: string; thread?: string; body: string; status: string }> {
+    const latest = new Map<string, any>();
+    for (const r of readJsonl(this.path("delegations.jsonl"))) latest.set(r.event_id, { ...latest.get(r.event_id), ...r });
+    return [...latest.values()];
+  }
+
   instructions(): Array<{ event_id: string; time: string; thread?: string; body: string; status: string; note?: string }> {
     const latest = new Map<string, any>();
     for (const r of readJsonl(this.path("instructions.jsonl"))) latest.set(r.event_id, { ...latest.get(r.event_id), ...r });

@@ -422,6 +422,28 @@ export function loadLead(dir: string, id: string, project: ProjectConfig): LeadC
   return parseLead(id, readFileSync(file, "utf8"), project);
 }
 
+/**
+ * The work room the superagent writes job threads into. The project's `matrix.work_room`, if set; else the room of the
+ * lead named, else the work room of the only lead that has one. With several leads and no project room, the lead must be named.
+ */
+export function workRoomFor(cfg: Pick<LoadedConfig, "project" | "leads">, lead?: string): string {
+  if (lead) {
+    const l = cfg.leads[lead.replace(/^lead:/, "")];
+    if (!l) throw new Error(`no such lead: ${lead}`);
+    const r = l.workRoom ?? cfg.project.matrix.workRoom;
+    if (!r) throw new Error(`lead ${l.id} has no work room (work_room in leads/${l.id}.toml)`);
+    return r;
+  }
+  if (cfg.project.matrix.workRoom) return cfg.project.matrix.workRoom;
+  const rooms = [...new Set(Object.values(cfg.leads).flatMap((l) => (l.workRoom ? [l.workRoom] : [])))];
+  if (rooms.length === 1) return rooms[0];
+  throw new Error(rooms.length ? `this project has several work rooms: name the lead (${Object.values(cfg.leads).filter((l) => l.workRoom).map((l) => l.id).join(", ")})` : "this project has no work room (work_room in project.toml or in a lead's file)");
+}
+
+/** Every room the superagent listens in besides the owner's: the project's work room and the leads' own. */
+export const workRoomsOf = (cfg: Pick<LoadedConfig, "project" | "leads">): string[] =>
+  [...new Set([cfg.project.matrix.workRoom, ...Object.values(cfg.leads).map((l) => l.workRoom)].filter((r): r is string => !!r))];
+
 /** A lead's Matrix user id with the appservice backend: its own `user_id`, else `@<name>:<the server of matrix.appservice.user_id>`. */
 export function leadUserId(project: ProjectConfig, lead: LeadConfig): string | undefined {
   const a = project.matrix.appservice;

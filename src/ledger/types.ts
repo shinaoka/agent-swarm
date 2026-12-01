@@ -47,6 +47,8 @@ export interface Step {
   lane?: string;
   /** Set by the program when a step was added because another lead asked (`upstream_request`). */
   requested_by?: { from: string; event: string };
+  /** Set when the step carries out a hand-off from a colleague (the superagent): who handed it over and in which message. The owner's instruction, if any, is `instruction`. */
+  delegated_by?: { from: string; event: string };
   /** Any other field the model wants to keep. */
   extra?: Record<string, unknown>;
   links: string[];

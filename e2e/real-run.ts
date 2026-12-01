@@ -173,6 +173,7 @@ cache_write = 0
 backend = "appservice"
 owner = "${OWNER}"
 owner_room = "${SIR}"
+work_room = "${WORK}"
 [matrix.appservice]
 homeserver_url = "${tw.url}"
 user_id = "${SA}"

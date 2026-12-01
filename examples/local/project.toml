@@ -12,6 +12,7 @@ superagent = "anthropic/claude-sonnet-4-5"      # the API key comes from the env
 backend    = "appservice"
 owner      = "@owner:localhost"                 # the only person who can instruct
 owner_room = "!SIR_ROOM_ID:localhost"           # #sir: the owner, the superagent and every lead
+work_room  = "!WORK_ROOM_ID:localhost"          # #sir-lead-a, the same room as work_room in leads/lead-a.toml: the superagent posts into its job threads (optional with one lead)
 
 [matrix.appservice]
 homeserver_url = "http://127.0.0.1:8008"
