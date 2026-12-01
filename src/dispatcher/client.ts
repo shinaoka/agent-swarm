@@ -71,6 +71,11 @@ export class DispatcherClient implements WorkerPort {
     const r = (await this.call("worker_list")) as any[];
     return r.length ? r.map((w) => `${w.name}\t${w.kind}\t${w.state}\t${w.machine}\t${w.cwd ?? ""}\tstarted ${w.started_at}${w.ended_at ? `, ended ${w.ended_at}` : ""}`).join("\n") : "no workers";
   }
+  /** A lead's program: the table of the workers that work for it (`name kind state machine`, state `running` or `ended`). Only the caller `lead-<lead>` may ask. */
+  async leadWorkers(): Promise<string> {
+    const r = (await this.call("lead_workers")) as any[];
+    return r.map((w) => `${w.name}\t${w.kind}\t${w.state}\t${w.machine}`).join("\n");
+  }
   async tail(a: { name: string; lines?: number }) { return String(await this.call("worker_tail", a)); }
   async send(a: { name: string; text: string }) { return String(await this.call("worker_send", a)); }
   async kill(a: { name: string }) { return String(await this.call("worker_kill", a)); }

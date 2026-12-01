@@ -30,7 +30,9 @@ const USAGE = `superagent --config <dir> --memory <dir> [--state <dir>] [--matri
   --superagent-memory  with --role lead: the superagent's memory, so the lead can refuse to start on it
   --workers-stub  register the worker_* tools as stubs (they only report that workers do not exist yet)
   --dispatcher-dir  register the worker_* tools against the dispatcher whose state directory this is (its socket and
-             callers/superagent.secret); a request it refuses comes back as the tool's error, with its reason
+             callers/superagent.secret); a request it refuses comes back as the tool's error, with its reason.
+             With --role lead: the lead's program asks it (caller lead-<name>, needs [caller.lead-<name>] with no may_start and a [lead.<name>])
+             which of its workers still run, so a dead worker passes the ball back to the lead
 
   superagent --dispatcher --config <dir> [--state <dir>] [--check | --approve <kind:slot>]
              run the dispatcher instead: the only process that holds the agentd keys and the Koushi owner credential.
@@ -92,7 +94,7 @@ async function main() {
   await d.start();
 }
 
-async function leadMain(v: { config: string; memory?: string; state?: string; "project-state"?: string; matrix?: string; lead: string; check?: boolean; reindex?: boolean; "superagent-memory"?: string }, cfg: ReturnType<typeof loadConfig>) {
+async function leadMain(v: { config: string; memory?: string; state?: string; "project-state"?: string; matrix?: string; lead: string; check?: boolean; reindex?: boolean; "superagent-memory"?: string; "dispatcher-dir"?: string }, cfg: ReturnType<typeof loadConfig>) {
   const lead = loadLead(v.config, v.lead, cfg.project);
   const memoryDir = v.memory ?? leadMemoryDir(v.config, cfg.project.name, v.lead);
   const superagentMemory = [...(v["superagent-memory"] ? [v["superagent-memory"]] : []), resolve(dirname(resolve(v.config)), `${cfg.project.name}-memory`)];
@@ -122,6 +124,7 @@ async function leadMain(v: { config: string; memory?: string; state?: string; "p
   const d = new LeadDaemon({
     configDir: v.config, lead: v.lead, memoryDir, superagentMemory, matrix, stateDir,
     projectStateDir: v["project-state"] ?? join(homedir(), ".local", "state", "agent-swarm", cfg.project.name),
+    ...(v["dispatcher-dir"] ? { workers: new DispatcherClient({ dir: v["dispatcher-dir"], caller: `lead-${v.lead}` }) } : {}),
     ghTimeoutMs: process.env.SUPERAGENT_GH_TIMEOUT_S ? Number(process.env.SUPERAGENT_GH_TIMEOUT_S) * 1000 : undefined,
   });
   const quit = async () => { await d.stop(); await matrix.stop?.(); process.exit(0); };

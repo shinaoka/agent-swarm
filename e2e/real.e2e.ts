@@ -197,6 +197,8 @@ senders = ["${SA}"]
 [caller.superagent]
 may_start = ["claude"]
 max_concurrent = { claude = 2 }
+[caller.lead-a]
+may_start = []
 [lead.a]
 repos = ["org/repo"]
 room = "${WORK}"
@@ -220,7 +222,7 @@ user = "${LEAD}"
     const project = loadConfig(config).project;
     leadMatrix = makeMatrix({ project, stateDir: leadState, env: { SA_AS: AS.lead.as, SA_HS: AS.lead.hs }, lead: loadLead(config, "a", project), log: (m) => log.push(`[lead as] ${m}`) }) as AppserviceMatrix;
     await leadMatrix.start!();
-    lead = new LeadDaemon({ configDir: config, lead: "a", memoryDir: leadMemory, stateDir: leadState, matrix: leadMatrix, gh: new FakeGh(), resolveModel: () => f.reg.getModel(), interval: () => () => {}, log: (m) => log.push(`[lead] ${m}`) });
+    lead = new LeadDaemon({ configDir: config, lead: "a", memoryDir: leadMemory, stateDir: leadState, matrix: leadMatrix, workers: new DispatcherClient({ dir: dispatcherDir, caller: "lead-a" }), gh: new FakeGh(), resolveModel: () => f.reg.getModel(), interval: () => () => {}, log: (m) => log.push(`[lead] ${m}`) });
     await lead.start();
     cleanup.push(async () => { await lead?.stop(); await leadMatrix?.stop(); });
   }, 120_000);
@@ -474,6 +476,41 @@ user = "${LEAD}"
       expect(rows()).toHaveLength(6);
       expect(stored.filter((r) => r.t === "m" && sent.includes(r.eventId)).map((r) => r.eventId)).toEqual(sent);
       expect((await sirBodies()).filter((m) => /^Noted: Note [ABC]\.$/.test(m.body))).toHaveLength(3);
+    });
+  });
+
+  // ---- 6 ---------------------------------------------------------------------------------------------------------------------
+
+  describe("6. the runner itself is killed: no post comes, and the lead's program still learns that its worker is gone", () => {
+    let step: string, postsBefore: number;
+    beforeAll(async () => {
+      try {
+        // only the step of this scenario is open work: the other steps of the lead's ledger would wake it for other reasons
+        for (const s of lead.ledger.steps()) if (s.state === "todo") lead.ledger.setState(s.id, "dropped", { actor: "lead:a", reason: "not part of this scenario" });
+        step = lead.ledger.createPlan({ title: "Watch the long job", steps: [{ title: "Run the long job", kind: "job", owner: "lead:a", handle: { worker: "here-w1" }, done_when: { type: "owner_confirms" } }] }, "lead:a").steps[0].id;
+        lead.ledger.setState(step, "active", { actor: "lead:a" });
+        postsBefore = (await owner.messages(WORK)).filter((m) => m.sender === SLOT1).length;
+        const panes = spawnSync("tmux", ["-L", sock, "list-panes", "-a", "-F", "#{session_name} #{pane_pid}"], { encoding: "utf8" }).stdout.split("\n").map((l) => l.split(" "));
+        const pid = Number(panes.find((p) => p[0] === "here-w1")![1]);
+        spawnSync("pkill", ["-9", "-P", String(pid)]); // the runner's children first (the CLI), then the pane's own process: the runner is killed, it says nothing
+        process.kill(pid, "SIGKILL");
+        await until("agentd to show here-w1 gone", () => !JSON.stringify(JSON.parse(execFileSync(process.execPath, [join(root, "bin", "agentd.mjs"), "list", "--json"], { env: { PATH: process.env.PATH!, HOME: home, AGENTD_STATE: join(home, "state"), AGENTD_CONFIG: join(root, "workers.toml"), AGENTD_TMUX_SOCKET: sock }, encoding: "utf8" }))).includes('"here-w1","kind":"claude","state":"running"'));
+        await lead.stallTick();
+        await waitFor("the lead's report", () => SIR, /Report: the program says here-w1 is gone/);
+        await settle();
+      } catch (e) { await diagnose(e); }
+    });
+
+    it("the runner posted nothing; the lead was woken by the stall check, which read the dispatcher's table of its workers", async () => {
+      expect((await owner.messages(WORK)).filter((m) => m.sender === SLOT1)).toHaveLength(postsBefore);
+      expect(calls.filter((c) => c === "lead-gone")).toHaveLength(1);
+      expect(lead.ledger.observed.get(step)?.workerAlive).toBe(false);
+      expect(readJsonl<any>(join(dispatcherDir, "dispatch.jsonl")).some((l) => l.caller === "lead-a" && l.request === "lead_workers" && l.outcome === "granted")).toBe(true);
+    });
+
+    it("the ball is with the lead, not with the dead worker", () => {
+      expect(lead.ledger.derive(lead.ledger.step(step)!).ball).toBe("lead:a");
+      expect(lead.ledger.step(step)!.notes).toBe("The program saw that worker here-w1 no longer runs; the ball is with this lead.");
     });
   });
 

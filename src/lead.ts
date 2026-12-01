@@ -8,7 +8,7 @@ import { GateRunner, gateExitCode, makeGateRunner } from "./gates/run.js";
 import { OwnRepoMerger } from "./merge.js";
 import { GhCli, GithubApi, GithubMerger, GithubReader, GithubWriter, HttpRegistry, PackageRegistry } from "./github.js";
 import { Dispatch, Lanes } from "./lanes.js";
-import { World } from "./ledger/checks.js";
+import { World, workerAliveFrom } from "./ledger/checks.js";
 import { stallCheck } from "./ledger/stall.js";
 import { Scheduler } from "./scheduler.js";
 import { loadKinds } from "./ledger/kinds.js";
@@ -89,8 +89,10 @@ export interface LeadOptions {
   clock?: Clock;
   /** Absent: `pr_merge` uses the lead's own-repository merger. */
   merges?: MergePort;
-  /** Whether one of the lead's workers still runs. Absent (it is, until `worker_request` lands): the dead-worker rows of the ledger are not live for a lead. */
+  /** Whether one of the lead's workers still runs. Absent (and no `workers`): the dead-worker rows of the ledger are not live for a lead. */
   workerAlive?: World["workerAlive"];
+  /** The table of the workers that work for this lead (`name kind state ...` per line; the dispatcher's `lead_workers`): `workerAlive` reads it, at most every ten seconds. */
+  workers?: { leadWorkers(): Promise<string> };
   log?: (m: string) => void;
 }
 
@@ -217,7 +219,7 @@ export class LeadDaemon {
       limits: () => ({ timeoutMs: this.cfg.project.schedules.scriptTimeoutSeconds * 1000, maxBytes: this.cfg.project.schedules.scriptOutputBytes }),
       log: (line) => this.memory.append(`log/${dateOf(this.clock())}/scripts.md`, line + "\n"),
     });
-    this.world = { gh: this.gh, packages: o.packages ?? new HttpRegistry(), gate: gateExitCode(gateRunner), ...(o.workerAlive ? { workerAlive: o.workerAlive } : {}) };
+    this.world = { gh: this.gh, packages: o.packages ?? new HttpRegistry(), gate: gateExitCode(gateRunner), ...(o.workerAlive ? { workerAlive: o.workerAlive } : o.workers ? { workerAlive: workerAliveFrom({ list: () => o.workers!.leadWorkers() }, this.clock) } : {}) };
     // The same Scheduler class as the superagent's, with the one internal job a lead needs: the check of its own ledger.
     this.scheduler = new Scheduler({
       memory: this.memory, state: jobState(o.stateDir), clock: this.clock, runGate: gateRunner, log: this.log,

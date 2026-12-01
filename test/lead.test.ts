@@ -36,12 +36,12 @@ function snapshot(root: string, rel = ""): Record<string, string> {
   return out;
 }
 
-function boot(f: ReturnType<typeof faux>, o: { memoryDir?: string; superagentMemory?: string[]; gh?: FakeGh; clock?: () => Date; configDir?: string } = {}) {
+function boot(f: ReturnType<typeof faux>, o: { memoryDir?: string; superagentMemory?: string[]; gh?: FakeGh; clock?: () => Date; configDir?: string; workers?: { leadWorkers(): Promise<string> } } = {}) {
   const matrix = new FakeMatrix();
   const memoryDir = o.memoryDir ?? tmp();
   const d = new LeadDaemon({
     configDir: o.configDir ?? configWithLead(), lead: "demo", memoryDir, stateDir: tmp(), superagentMemory: o.superagentMemory, matrix,
-    gh: o.gh ?? new FakeGh(), resolveModel: () => f.reg.getModel(), log: () => {}, clock: o.clock,
+    gh: o.gh ?? new FakeGh(), resolveModel: () => f.reg.getModel(), log: () => {}, clock: o.clock, ...(o.workers ? { workers: o.workers } : {}),
   });
   return { d, matrix, memoryDir };
 }
@@ -533,5 +533,30 @@ describe("leads/<name>.toml", () => {
     expect(() => parseLead("a", `name="n"\nrepos=["org/other"]\nmodel="m"\n`, project)).toThrow(/not in the project's repositories/);
     expect(() => parseLead("a", `name="n"\nrepos=["org/repo"]\nupstream=["org/repo"]\nmodel="m"\n`, project)).toThrow(/both its own and upstream/);
     expect(() => parseLead("a", `repos=[]\nmodel="m"\n`, project)).toThrow(/missing/);
+  });
+});
+
+describe("a lead learns from the program that its worker is gone", () => {
+  it("the dispatcher's table of its workers: running keeps the ball with the worker; once the worker is not running the ball is the lead's, and the lead is woken with the stalled step", async () => {
+    const f = faux();
+    let table = "w1\tclaude\trunning\there";
+    let now = new Date("2026-03-01T00:00:00Z");
+    const { d } = boot(f, { clock: () => now, workers: { leadWorkers: async () => table } });
+    d.ledger.createPlan({ title: "x", steps: [{ title: "job", kind: "job", owner: "lead:demo", handle: { worker: "w1" }, done_when: { type: "owner_confirms" } }] }, "lead:demo");
+    d.ledger.setState("p1.1", "active", { actor: "lead:demo" });
+    const seen: string[] = [];
+    router(f, { parent: Array.from({ length: 4 }, () => (ctx: any) => { seen.push(JSON.stringify(ctx.messages)); return f.say("ok"); }) });
+    await d.stallTick();
+    await d.lanes.idle();
+    expect(d.ledger.derive(d.ledger.step("p1.1")!)).toMatchObject({ ball: "worker:w1" });
+    expect(seen).toHaveLength(0);
+    table = "w1\tclaude\tended\there";
+    now = new Date(now.getTime() + 60_000); // past the table's cache
+    await d.stallTick();
+    await d.lanes.idle();
+    expect(d.ledger.derive(d.ledger.step("p1.1")!)).toMatchObject({ ball: "lead:demo" });
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toContain("worker w1 no longer runs");
+    f.reg.unregister();
   });
 });

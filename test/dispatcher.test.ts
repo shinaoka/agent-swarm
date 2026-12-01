@@ -287,3 +287,21 @@ describe("worker_spawn: preparing the slot", () => {
     expect(seen[0]).toEqual(["prepare", "w1", "--repos", "org/repo-a,org/repo-b", "--facts", "/f", "--job", "j"]);
   });
 });
+
+describe("lead_workers: a lead's program asks which of its workers run", () => {
+  const CFG = BASE + '\n[caller.lead-lead-a]\nmay_start = []\n\n[lead.lead-a]\nrepos = ["org/repo-a"]\n\n[lead.lead-b]\nrepos = ["org/repo-b"]\n';
+  beforeEach(() => { d = new Dispatcher({ cfg: parseDispatch(CFG, { home: HOME }), owner, agentd, book: new WorkerBook(stateDir), approvals, home: HOME }); });
+
+  it("lists the workers of that lead, whoever started them, running or ended after agentd stops one; never another lead's", async () => {
+    await spawn({ slot: "w1", lead: "lead-a", repos: ["org/repo-a"] });
+    await spawn({ slot: "w2", lead: "lead-b", repos: ["org/repo-b"] });
+    const ask = async () => ((await d.handle("lead-lead-a", "lead_workers", {})) as any).result.map((w: any) => [w.name, w.state]);
+    expect(await ask()).toEqual([["w1", "running"]]);
+    agentd.running.delete("w1"); // the runner died; agentd no longer runs it
+    expect(await ask()).toEqual([["w1", "ended"]]);
+  });
+
+  it("a caller that is not a configured lead's is refused", async () => {
+    expect(await d.handle("superagent", "lead_workers", {})).toMatchObject({ outcome: "refused", reason: "not_a_lead" });
+  });
+});

@@ -59,6 +59,7 @@ export class Dispatcher {
     switch (request) {
       case "worker_spawn": return this.spawn(caller, a);
       case "worker_list": return this.list(caller);
+      case "lead_workers": return this.leadWorkers(caller);
       case "worker_tail": return this.tail(caller, a);
       case "worker_send": return this.send(caller, a);
       case "worker_kill": return this.kill(caller, a);
@@ -248,6 +249,17 @@ export class Dispatcher {
   private async list(caller: string): Promise<Verdict> {
     await this.reconcile();
     return granted(this.mine(caller).map((w) => ({ name: w.name, kind: w.kind, machine: w.machine, state: w.endedAt ? "ended" : "running", cwd: w.cwd, started_at: w.startedAt, ...(w.endedAt ? { ended_at: w.endedAt } : {}) })));
+  }
+
+  /**
+   * What a lead's program asks: which workers work for it, whoever started them. The caller is the lead's own, named
+   * `lead-<lead>` after a `[lead.<lead>]` (with its own secret and no right to start anything), and it sees the workers of that lead only.
+   */
+  private async leadWorkers(caller: string): Promise<Verdict> {
+    const lead = caller.startsWith("lead-") ? caller.slice(5) : undefined;
+    if (!lead || !this.d.cfg.leads[lead]) return asVerdict(refuse("not_a_lead", `${caller} is not the caller of a configured lead (lead-<name>)`));
+    await this.reconcile();
+    return granted(this.d.book.list().filter((w) => w.lead === lead).map((w) => ({ name: w.name, kind: w.kind, machine: w.machine, state: w.endedAt ? "ended" : "running", started_at: w.startedAt, ...(w.endedAt ? { ended_at: w.endedAt } : {}) })));
   }
 
   private owned(caller: string, a: Record<string, unknown>): WorkerRecord | Verdict {

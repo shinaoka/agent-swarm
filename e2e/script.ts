@@ -65,6 +65,15 @@ export function script(f: Faux, calls: string[]): void {
         f.call("task_plan", { instruction: id(/\[owner, event (\$\S+)\]/), title: crash ? "Look into the crash" : "Fix the flaky test", steps: [{ title: crash ? "Look into the crash in org/repo" : "Fix the flaky test in org/repo", owner: "lead:a", done_when: { type: "owner_confirms" } }] }),
         f.call("matrix_send", { room: "owner", body: `Lead a: please take ${crash ? "the crash CRASH" : "the flaky test"} in org/repo (step sa:p${n}.1).`, mentions: [LEAD] }),
       ];
+    } else if (lead && users.includes("no longer runs")) {
+      // the stall check of the lead's own program: its worker is gone and nobody posted
+      const w = id(/worker (\S+) no longer runs/);
+      const step = id(/STALLED: (\S+) /);
+      kind = "lead-gone";
+      steps = [
+        f.call("task_update", { step, notes: `The program saw that worker ${w} no longer runs; the ball is with this lead.` }),
+        f.call("matrix_send", { report: true, body: `Report: the program says ${w} is gone; I have the ball.`, mentions: [OWNER] }),
+      ];
     } else if (lead && users.includes("The worker stopped:")) {
       kind = "lead-crashed";
       steps = [

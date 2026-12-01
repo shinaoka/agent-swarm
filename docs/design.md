@@ -1629,8 +1629,12 @@ Koushi's decision.
 - A stored `waiting`, `parked` or `needs_owner` is overridden by the PR when its CI is red or changes are requested: the
   author holds the ball, and the stall check reports `ci_red` or `changes_requested`.
 - `workerAlive` is live for the superagent: it reads `worker_list` (the dispatcher's table; a worker that is not listed or
-  is not `running` is gone), at most once per ten seconds. **It is not live for a lead**: a lead has no worker table until
-  `worker_request` lands (item 2), so the dead-worker row and the `worker_gone` stall do not fire in a lead's ledger yet.
-  `LeadOptions.workerAlive` is the hook for it.
+  is not `running` is gone), at most once per ten seconds. **It is live for a lead too, from the program, not from the
+  runner's post**: the lead's program (`--dispatcher-dir`) asks the dispatcher's `lead_workers` as its own caller
+  `lead-<lead>` (a `[caller.lead-<lead>]` with no `may_start`, next to the `[lead.<lead>]`; own secret). The dispatcher
+  reconciles with `agentd` and answers with the workers whose record names that lead, whoever started them, and nothing
+  of another lead's. A step whose `handle.worker` is not `running` there has the ball with its owner, and the lead's
+  stall check reports `worker_gone` and wakes it. A killed runner (no post) is found this way at the next ten-minute check.
+  `LeadOptions.workers` (the table) or `LeadOptions.workerAlive` (the answer) is the hook.
 - An upstream request's asker is the sender: a lead's own `account_id` gives `lead:<id>`, anyone else is recorded by
   Matrix id. `owner_confirms`, `gate` and `children_done` are refused as a request's completion.
