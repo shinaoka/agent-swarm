@@ -423,7 +423,7 @@ export function buildLeadTools(ctx: LeadContext): AgentTool<any>[] {
  * The worker list, written by the program and posted in the owner's room: one bullet per worker, exact and short. The
  * model does not retype it (that is where a table or a run of prose came from).
  */
-export const workerReportTool = (ctx: Pick<ToolContext, "cfg" | "matrix" | "workers" | "replyRoom">) =>
+export const workerReportTool = (ctx: Pick<ToolContext, "cfg" | "matrix" | "workers" | "replyRoom" | "onOwnerReply">) =>
   mk("worker_report", "Send the worker list to the owner: one bullet per worker (name, kind, state, machine, started/ended), posted at the top level of the owner's room. Use it when the owner asks for the workers; the program writes the list, so it is exact and short.",
     Type.Object({}), async () => {
       if (!ctx.workers) throw new NotAvailableYet("worker_report", "there is no dispatcher: no workers to report");
@@ -434,6 +434,8 @@ export const workerReportTool = (ctx: Pick<ToolContext, "cfg" | "matrix" | "work
         : "Workers: none.";
       const room = ctx.replyRoom ?? ctx.cfg.project.matrix.ownerRoom;
       const { eventId } = await ctx.matrix.send({ roomId: room, body, mentions: [] });
+      // This is the answer to the owner: the run's answer guarantee must see it as one.
+      if (room === ctx.cfg.project.matrix.ownerRoom || (ctx.replyRoom !== undefined && room === ctx.replyRoom)) ctx.onOwnerReply();
       return `sent ${eventId} (${lines.length} worker${lines.length === 1 ? "" : "s"})`;
     });
 

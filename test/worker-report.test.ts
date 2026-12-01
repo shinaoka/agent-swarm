@@ -6,20 +6,22 @@ import { FakeMatrix, makeConfigDir } from "./helpers.js";
 const port = (list: string) => ({ spawn: async () => "", list: async () => list, tail: async () => "", send: async () => "", kill: async () => "" });
 const tool = (list: string, matrix = new FakeMatrix()) => {
   const cfg = loadConfig(makeConfigDir());
-  const t = workerReportTool({ cfg, matrix, workers: port(list) } as any);
-  return { t, matrix };
+  let answered = 0;
+  const t = workerReportTool({ cfg, matrix, workers: port(list), onOwnerReply: () => { answered++; } } as any);
+  return { t, matrix, answered: () => answered };
 };
 
 describe("worker_report", () => {
   it("posts the workers as one bullet each in the owner's room, at the top level and without a mention", async () => {
     const list = "evo-w1\tpi\trunning\tevo\t/home/u/x\tstarted 2026-12-02T00:00:00.000Z\nw2\tclaude\tended\tevo2\t/home/u/y\tstarted 2026-12-01T23:00:00.000Z, ended 2026-12-01T23:30:00.000Z";
-    const { t, matrix } = tool(list);
+    const { t, matrix, answered } = tool(list);
     const r: any = await t.execute("id", {} as any);
     expect(matrix.sent).toEqual([{
       roomId: "!owner:x", threadRoot: undefined, mentions: [],
       body: "Workers (2):\n- evo-w1: pi, running, evo, started 2026-12-02T00:00:00.000Z\n- w2: claude, ended, evo2, started 2026-12-01T23:00:00.000Z, ended 2026-12-01T23:30:00.000Z",
     }]);
     expect(r.content[0].text).toMatch(/^sent \S+ \(2 workers\)$/);
+    expect(answered()).toBe(1); // the answer guarantee sees the owner answered
   });
 
   it("says none when no worker runs", async () => {
