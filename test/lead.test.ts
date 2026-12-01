@@ -141,7 +141,7 @@ describe("what reaches a lead", () => {
     const f = faux();
     const { d, matrix } = boot(f);
     router(f, { parent: [
-      f.call("matrix_send", { body: "Use Xcode 16.", mentions: ["@worker1:x"] }), f.say("done"),
+      f.call("matrix_send", { body: "Use Xcode 16.", mentions: ["@worker1:x"], needs: "none" }), f.say("done"),
       f.call("matrix_send", { body: "Yes.", mentions: ["@owner:x"] }), f.say("done"),
     ] });
     await d.handleMention(matrix.incoming("$q1", "which Xcode?", { sender: "@worker1:x", room: "!work:x" }));
@@ -159,7 +159,7 @@ describe("what reaches a lead", () => {
     await d.handleMention(matrix.incoming("$q1", "which Xcode?", { sender: "@sir:x", room: "!work:x" }));
     await d.lanes.idle();
     expect(matrix.sent).toHaveLength(1);
-    expect(matrix.sent[0]).toMatchObject({ roomId: "!work:x", threadRoot: "$q1", mentions: ["@sir:x"] });
+    expect(matrix.sent[0]).toMatchObject({ roomId: "!work:x", threadRoot: "$q1", mentions: [] }); // a colleague is not woken by the program's fallback
     expect(matrix.sent[0].body).toContain("could not answer $q1");
     f.reg.unregister();
   });

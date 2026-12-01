@@ -62,14 +62,11 @@ function script(f: ReturnType<typeof faux>, calls: string[]) {
       steps = [
         f.call("matrix_send", { room: "owner", body: "On it: lead a takes the flaky test.", mentions: [] }),
         f.call("task_plan", { instruction: id(/\[owner, event (\$\S+)\]/), title: "Fix the flaky test", steps: [{ title: "Fix the flaky test in org/repo", owner: "lead:a", done_when: { type: "owner_confirms" } }] }),
-        f.call("matrix_send", { room: "owner", body: "Lead a: please take the flaky test in org/repo (step sa:p1.1).", mentions: [LEAD] }),
+        f.call("matrix_send", { room: "owner", body: "Lead a: please take the flaky test in org/repo (step sa:p1.1).", mentions: [LEAD], needs: "action" }),
       ];
     } else if (lead && users.includes("done 1:")) {
       kind = "lead-report";
       steps = [f.call("matrix_send", { report: true, body: "Report: the worker finished the flaky-test job in org/repo.", mentions: [OWNER] })];
-    } else if (lead && users.includes("worker here-w1 started")) {
-      kind = "lead-answered";
-      steps = [f.call("matrix_send", { body: "Thanks: here-w1 has the brief.", mentions: [] })];
     } else if (lead && users.includes(`[${SA}, event`)) {
       kind = "lead-ask";
       steps = [
@@ -256,19 +253,18 @@ user = "${LEAD}"
 
   it("#sir carries the whole conversation: the owner's ask, the plan's hand-off, the request, the answer, the report; every send names its mentions", () => {
     const sir = hs.messages(SIR);
-    const [ask, ack, handoff, request, answerAck, answer, answered, report] = (() => {
+    const [ask, ack, handoff, request, answerAck, answer, report] = (() => {
       // arrival order of the lead's two replies and the superagent's answer is not fixed; the roles are
       const by = (re: RegExp, from?: string) => sir.find((e) => re.test(e.content.body) && (!from || e.sender === from))!;
-      return [sir[0], by(/On it/), by(/please take the flaky test/), by(/dispatch-input: worker-request/), by(/Asked for a worker/), by(/lead-input: worker-answer/), by(/Thanks: here-w1/), by(/Report:/)];
+      return [sir[0], by(/On it/), by(/please take the flaky test/), by(/dispatch-input: worker-request/), by(/Asked for a worker/), by(/lead-input: worker-answer/), by(/Report:/)];
     })();
-    expect(sir).toHaveLength(8);
+    expect(sir).toHaveLength(7); // the lead does not answer "started": the program records it and makes no run for it
     expect(shape(ask)).toEqual({ from: OWNER, to: [SA], thread: undefined, body: "Please get the flaky test in org/repo fixed." });
     expect(shape(ack)).toEqual({ from: SA, to: [], thread: ask.event_id, body: "On it: lead a takes the flaky test." });
     expect(shape(handoff)).toEqual({ from: SA, to: [LEAD], thread: ask.event_id, body: `${LEAD} Lead a: please take the flaky test in org/repo (step sa:p1.1).` });
     expect(shape(request)).toEqual({ from: LEAD, to: [SA], thread: undefined, body: `${SA} dispatch-input: worker-request\nlead: a\nkind: claude\nrepo: org/repo\nstep: p1.1\npriority: 3\n\n${BRIEF}` });
     expect(shape(answerAck)).toEqual({ from: LEAD, to: [], thread: ask.event_id, body: "Asked for a worker." });
     expect(shape(answer)).toEqual({ from: SA, to: [LEAD], thread: request.event_id, body: `${LEAD} lead-input: worker-answer ${request.event_id} started\nRequest ${request.event_id} (claude for org/repo, step p1.1): worker here-w1 started. Its job thread is open in your work room with your brief: follow it there.` });
-    expect(shape(answered)).toEqual({ from: LEAD, to: [], thread: request.event_id, body: "Thanks: here-w1 has the brief." });
     expect(shape(report)).toEqual({ from: LEAD, to: [OWNER], thread: undefined, body: `${OWNER} Report: the worker finished the flaky-test job in org/repo.` });
   });
 
@@ -306,7 +302,7 @@ user = "${LEAD}"
   });
 
   it("the scripted runs are exactly these, in this order of arrival", () => {
-    expect(calls.slice().sort()).toEqual(["lead-answered", "lead-ask", "lead-report", "sa-dispatch", "sa-owner"]);
+    expect(calls.slice().sort()).toEqual(["lead-ask", "lead-report", "sa-dispatch", "sa-owner"]);
     expect(calls.indexOf("sa-owner")).toBeLessThan(calls.indexOf("lead-ask"));
     expect(calls.indexOf("lead-ask")).toBeLessThan(calls.indexOf("sa-dispatch"));
     expect(calls.indexOf("sa-dispatch")).toBeLessThan(calls.indexOf("lead-report"));

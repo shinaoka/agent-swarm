@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync } from 
 import { dirname, join, resolve, sep } from "node:path";
 import { AgentTool } from "@mariozechner/pi-agent-core";
 import { Static, TSchema, Type } from "@mariozechner/pi-ai";
+import { resolveNeeds } from "../chatter.js";
 import { workRoomFor } from "../config.js";
 import { dateOf, ensureDir } from "../util.js";
 import { DoneWhen, Step } from "../ledger/types.js";
@@ -195,16 +196,35 @@ const cap = (s: string, n = 60_000) => (s.length > n ? s.slice(0, n) + "\n[trunc
  */
 const leadReply = (ctx: LeadContext) =>
   mk("matrix_send", "Reply in the thread you were woken in, or with `report: true` post a new message in #sir (the shared room): results of your repositories, a worker request, a question to the owner. A run without a thread can only report. You cannot write anywhere else. `mentions` is required: the Matrix ids to wake (whoever must act on it), [] for nobody.",
-    Type.Object({ body: Type.String(), mentions: Type.Array(Type.String(), { description: "Matrix user ids this message wakes; [] for nobody" }), report: opt(Type.Boolean({ description: "a new top-level message in #sir instead of a thread reply" })) }),
+    Type.Object({ body: Type.String(), mentions: Type.Array(Type.String(), { description: "Matrix user ids this message wakes; [] for nobody" }), needs: NEEDS, report: opt(Type.Boolean({ description: "a new top-level message in #sir instead of a thread reply" })) }),
     async (a) => {
       const reply = !a.report && ctx.thread && ctx.replyRoom;
       const roomId = reply ? ctx.replyRoom! : ctx.cfg.project.matrix.ownerRoom;
       const threadRoot = reply ? ctx.thread : undefined;
-      const { eventId } = await ctx.matrix.send({ roomId, threadRoot, body: a.body, mentions: a.mentions });
-      ctx.threadLog.add(threadRoot ?? eventId, { eventId, senderId: ctx.cfg.project.matrix.accountId, timestampMs: ctx.clock().getTime(), body: a.body, from: "agent" });
-      ctx.onOwnerReply();
-      return `sent ${eventId}`;
+      const text = await postChecked(ctx, { roomId, threadRoot, body: a.body, mentions: a.mentions, needs: a.needs }, true);
+      if (text.startsWith("sent ")) ctx.onOwnerReply();
+      return text;
     });
+
+const NEEDS = Type.Optional(Type.String({ description: 'Required when `mentions` has a colleague (the superagent, a lead, a worker): what they must do about it. "action": they must do something; "answer": they must reply; "none": information only, they are not woken (a status, a thanks, a "noted": better not sent at all).' }));
+
+/**
+ * The one place an agent's message is posted: the program's rules against chatter apply (the colleague's mention needs a
+ * stated need; a repeated message and an acknowledgement to a colleague are not sent), then it is sent and logged.
+ * `answersOwner`: the message goes to the owner's conversation, so a refused repeat still counts as the answer given.
+ */
+async function postChecked(ctx: Pick<SharedContext, "matrix" | "guard" | "threadLog" | "clock" | "cfg" | "onOwnerReply">, m: { roomId: string; threadRoot?: string; body: string; mentions: string[]; needs?: string }, answersOwner: boolean): Promise<string> {
+  const r = resolveNeeds(m.mentions, m.needs);
+  if ("error" in r) return r.error;
+  const v = ctx.guard?.check({ roomId: m.roomId, threadRoot: m.threadRoot, body: m.body, mentions: m.mentions });
+  if (v && !v.ok) {
+    if (answersOwner && v.kind === "duplicate") ctx.onOwnerReply();
+    return v.reason;
+  }
+  const { eventId } = await ctx.matrix.send({ roomId: m.roomId, threadRoot: m.threadRoot, body: m.body, mentions: r.mentions });
+  ctx.threadLog.add(m.threadRoot ?? eventId, { eventId, senderId: ctx.cfg.project.matrix.accountId, timestampMs: ctx.clock().getTime(), body: m.body, from: "agent" });
+  return `sent ${eventId}${m.threadRoot ? "" : " (new thread)"}${r.note ?? ""}`;
+}
 
 /** Why a `gh` action is refused, for the ones a lead might reasonably try. */
 const GH_REFUSED: Record<string, string> = {
@@ -405,14 +425,13 @@ function matrixAndGh(ctx: ToolContext): AgentTool<any>[] {
   const tools: AgentTool<any>[] = [];
   tools.push(
     mk("matrix_send", "Send a message. `mentions` is required: the Matrix ids to wake, [] for nobody. Without `thread` in the owner room it replies in this run's thread; in the work room it starts a new thread.",
-      Type.Object({ room: Type.String({ description: '"owner" (the owner\'s conversation: #sir, or the DM this run began in), "sir" (the shared room, whatever this run began in) or "work" (a lead\'s work room, where its job threads are; name `lead` when there are several)' }), lead: opt(Type.String({ description: "with room work: the lead's name (a, or lead:a)" })), thread: opt(Type.String()), body: Type.String(), mentions: Type.Array(Type.String(), { description: "Matrix user ids this message wakes; [] for nobody" }) }),
+      Type.Object({ room: Type.String({ description: '"owner" (the owner\'s conversation: #sir, or the DM this run began in), "sir" (the shared room, whatever this run began in) or "work" (a lead\'s work room, where its job threads are; name `lead` when there are several)' }), lead: opt(Type.String({ description: "with room work: the lead's name (a, or lead:a)" })), thread: opt(Type.String()), body: Type.String(), mentions: Type.Array(Type.String(), { description: "Matrix user ids this message wakes; [] for nobody" }), needs: NEEDS }),
       async (a) => {
         const room = roomId(ctx, a.room, a.lead);
         const thread = a.thread ?? (a.room === "owner" ? ctx.thread : undefined);
-        const { eventId } = await ctx.matrix.send({ roomId: room, threadRoot: thread, body: a.body, mentions: a.mentions });
-        ctx.threadLog.add(thread ?? eventId, { eventId, senderId: ctx.cfg.project.matrix.accountId, timestampMs: ctx.clock().getTime(), body: a.body, from: "agent" });
-        if (a.room === "owner") ctx.onOwnerReply();
-        return `sent ${eventId}${thread ? "" : " (new thread)"}`;
+        const text = await postChecked(ctx, { roomId: room, threadRoot: thread, body: a.body, mentions: a.mentions, needs: a.needs }, a.room === "owner");
+        if (a.room === "owner" && text.startsWith("sent ")) ctx.onOwnerReply();
+        return text;
       }),
   );
 

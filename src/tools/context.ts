@@ -6,6 +6,7 @@ import { ThreadLog } from "../matrix/threadlog.js";
 import { Memory } from "../memory.js";
 import { ScheduleBook } from "../agent-schedules.js";
 import { RequestBook } from "../worker-requests.js";
+import { SendGuard } from "../chatter.js";
 import { Clock } from "../util.js";
 
 export interface WorkerPort {
@@ -45,6 +46,8 @@ export interface SharedContext {
   dmRoom?: string;
   /** This agent's own schedules and scripts. Absent: the schedule tools say they are not available. */
   schedules?: ScheduleBook;
+  /** The program's rules against chatter (a repeated message, an acknowledgement to a colleague). Absent: no such rule applies. */
+  guard?: SendGuard;
   /** Called by matrix_send when the owner's room (superagent) or the asker's thread (lead) was written to. */
   onOwnerReply: () => void;
 }

@@ -13,6 +13,8 @@ export interface PiProvider {
   api: string;
   /** The environment variable the key is read from at request time (written as `$NAME`, pi's interpolation). */
   apiKeyEnv: string;
+  /** A literal key for pi's `models.json`: with the key proxy it is the proxy's placeholder, never the real key. Takes the place of `apiKeyEnv`. */
+  apiKey?: string;
   /** The model id sent to the server (`--model`). */
   model: string;
 }
@@ -36,7 +38,7 @@ export interface PiOptions {
  * sends a request, so the key is not in this file).
  */
 export function piModelsJson(p: PiProvider): string {
-  return JSON.stringify({ providers: { [p.name]: { baseUrl: p.baseUrl, api: p.api, apiKey: `$${p.apiKeyEnv}`, models: [{ id: p.model }] } } }, null, 2) + "\n";
+  return JSON.stringify({ providers: { [p.name]: { baseUrl: p.baseUrl, api: p.api, apiKey: p.apiKey ?? `$${p.apiKeyEnv}`, models: [{ id: p.model }] } } }, null, 2) + "\n";
 }
 
 /**

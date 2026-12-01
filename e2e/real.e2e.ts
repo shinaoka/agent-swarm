@@ -259,15 +259,14 @@ user = "${LEAD}"
     it("#sir carries the whole conversation: the ask, the hand-off, the request, the answer, the report; every send names its mentions and its thread", async () => {
       const sir = await sirBodies();
       const by = (re: RegExp, from?: string) => sir.find((e) => re.test(e.body) && (!from || e.sender === from))!;
-      const [ack, handoff, request, answerAck, answer, answered, report] = [by(/On it: lead a takes the flaky/), by(/please take the flaky test/), by(/dispatch-input: worker-request[^]*flaky/), by(/Asked for a worker\./), by(/lead-input: worker-answer/), by(/Thanks: here-w1/), by(/Report: here-w1/)];
-      expect(sir).toHaveLength(8);
+      const [ack, handoff, request, answerAck, answer, report] = [by(/On it: lead a takes the flaky/), by(/please take the flaky test/), by(/dispatch-input: worker-request[^]*flaky/), by(/Asked for a worker\./), by(/lead-input: worker-answer/), by(/Report: here-w1/)];
+      expect(sir).toHaveLength(7); // the lead makes no run, and so says nothing, for the answer "started"
       expect(shape(sir[0])).toEqual({ from: OWNER, to: [SA], thread: undefined, body: ASK1 });
       expect(shape(ack)).toEqual({ from: SA, to: [], thread: ask, body: "On it: lead a takes the flaky test." });
       expect(shape(handoff)).toEqual({ from: SA, to: [LEAD], thread: ask, body: `${LEAD} Lead a: please take the flaky test in org/repo (step sa:p1.1).` });
       expect(shape(request)).toEqual({ from: LEAD, to: [SA], thread: undefined, body: `${SA} dispatch-input: worker-request\nlead: a\nkind: claude\nrepo: org/repo\nstep: p1.1\npriority: 3\n\n${BRIEF1}` });
       expect(shape(answerAck)).toEqual({ from: LEAD, to: [], thread: ask, body: "Asked for a worker." });
       expect(shape(answer)).toEqual({ from: SA, to: [LEAD], thread: request.event_id, body: `${LEAD} lead-input: worker-answer ${request.event_id} started\nRequest ${request.event_id} (claude for org/repo, step p1.1): worker here-w1 started. Its job thread is open in your work room with your brief: follow it there.` });
-      expect(shape(answered)).toEqual({ from: LEAD, to: [], thread: request.event_id, body: "Thanks: here-w1 has the brief." });
       expect(shape(report)).toEqual({ from: LEAD, to: [OWNER], thread: undefined, body: `${OWNER} Report: here-w1 finished step p1.1 in org/repo.` });
     });
 
@@ -301,7 +300,7 @@ user = "${LEAD}"
 
     it("the scripted runs are exactly these, in this order of arrival", () => {
       const mine = calls.filter((c) => !/crash|retry|leftover|dm|note/i.test(c) && c !== "sa-dispatch:here-w2");
-      expect(mine.slice().sort()).toEqual(["lead-answered", "lead-ask", "lead-report", "sa-dispatch:here-w1", "sa-owner"]);
+      expect(mine.slice().sort()).toEqual(["lead-ask", "lead-report", "sa-dispatch:here-w1", "sa-owner"]);
       expect(calls.indexOf("sa-owner")).toBeLessThan(calls.indexOf("lead-ask"));
       expect(calls.indexOf("lead-ask")).toBeLessThan(calls.indexOf("sa-dispatch:here-w1"));
       expect(calls.indexOf("sa-dispatch:here-w1")).toBeLessThan(calls.indexOf("lead-report"));

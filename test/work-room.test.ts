@@ -35,7 +35,7 @@ describe("the work room of the superagent", () => {
     const d = new Daemon({ configDir: makeConfigDir({ "project.toml": PROJECT_NO_ROOM, "leads/a.toml": lead("a", "!leadwork:x") }), memoryDir: tmp(), stateDir: tmp(), matrix, gh: new FakeGh(), resolveModel: () => f.reg.getModel(), log: () => {} });
     router(f, { parent: [
       f.call("task_plan", { instruction: "$m1", title: "t", steps: [{ title: "s", done_when: { type: "owner_confirms" } }] }),
-      f.call("matrix_send", { room: "work", thread: "$job1", body: "Also run the linter.", mentions: ["@worker-w1:x"] }),
+      f.call("matrix_send", { room: "work", thread: "$job1", body: "Also run the linter.", mentions: ["@worker-w1:x"], needs: "action" }),
       f.call("matrix_send", { room: "owner", body: "Told the worker.", mentions: ["@owner:x"] }),
       f.say("done"),
     ] });

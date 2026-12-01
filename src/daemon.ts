@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { StreamFn } from "@mariozechner/pi-agent-core";
 import { Model } from "@mariozechner/pi-ai";
 import { resolveModel } from "./model.js";
+import { SendGuard, isAcknowledgement, leadingMentions } from "./chatter.js";
 import { CustomModel, LoadedConfig, ScheduleJob, leadUserId, loadConfig, scheduleProblems, workRoomsOf } from "./config.js";
 import { ScheduleBook } from "./agent-schedules.js";
 import { GateRunner, gateExitCode, makeGateRunner } from "./gates/run.js";
@@ -157,7 +158,7 @@ export class Daemon {
     });
     const deps: SessionDeps = {
       getConfig: () => this.cfg, memory: this.memory, ledger: this.ledger, gh: this.gh, matrix: o.matrix, threadLog: this.threadLog,
-      cursors: this.cursors, subagents: this.subagents, schedules: this.book, workers: o.workers && this.recordGrants(o.workers), requests: this.requests, stateDir: o.stateDir, clock: this.clock, spend: this.spend,
+      cursors: this.cursors, subagents: this.subagents, schedules: this.book, guard: new SendGuard({ clock: this.clock }), workers: o.workers && this.recordGrants(o.workers), requests: this.requests, stateDir: o.stateDir, clock: this.clock, spend: this.spend,
       resolveModel: resolve, streamFn: o.streamFn, log: this.log, onHandled: (items) => { this.settleWake(items); this.markHandled(items); }, onFailed: (items, error) => { this.settleWake(items); this.markFailed(items, error); }, signal: this.abort.signal,
     };
     this.lanes = makeLanes(deps);
@@ -230,6 +231,16 @@ export class Daemon {
       // mentions the superagent): their messages are data on a thread lane, never an instruction. Nobody else is.
       if (m.roomId === matrix.ownerRoom && !fromOwner && !this.isLead(m.senderId)) { this.log(`dropped ${m.eventId} from ${m.senderId}: not the owner or a lead`); return this.finish(entry); }
       this.threadLog.add(root, { eventId: m.eventId, senderId: m.senderId, timestampMs: m.timestampMs, body: msg.body, from: fromOwner ? "owner" : "other" });
+      // No model run for what asks nothing of the superagent: a lead's acknowledgement, and a lead's message to the owner (a
+      // result or a question the owner reads in #sir: the superagent does not say it again). Both stay in the thread's log.
+      if (!fromOwner && this.isLead(m.senderId)) {
+        const quiet = isAcknowledgement(msg.body) ? "an acknowledgement" : leadingMentions(msg.body).includes(matrix.ownerId) ? "a message to the owner" : "";
+        if (quiet) {
+          this.log(`no run for ${m.eventId} from ${m.senderId}: ${quiet}`);
+          this.cursors.value.handled.push(m.eventId);
+          return this.finish(entry);
+        }
+      }
       if (fromOwner && (m.roomId === matrix.ownerRoom || dm)) {
         this.ownerEventIds.add(m.eventId);
         this.memory.appendJsonl("instructions.jsonl", { event_id: m.eventId, time: new Date(m.timestampMs).toISOString(), thread: root, body: msg.body, status: "open" });

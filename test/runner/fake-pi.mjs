@@ -1,6 +1,7 @@
 // A stand-in for `pi --mode rpc`: one JSON command per stdin line, JSON lines out. The record shapes are those of pi 1.5.0
 // (checked against the real program with an OpenAI-compatible endpoint, see src/runner/pi.ts); extra fields it prints are kept.
 // The prompt's text picks the behaviour.
+import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 const out = (o) => process.stdout.write(JSON.stringify(o) + "\n");
@@ -69,6 +70,16 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   if (text.includes("LONG")) { answer("line of text\n".repeat(40)); return settle(); }
   if (text.includes("SEPARATOR")) { answer(`before after ${n}`); return settle(); }
   if (text.includes("ENV")) { answer(`dir=${process.env.PI_CODING_AGENT_DIR} args=${process.argv.slice(2).join(" ")}`); return settle(); }
+  if (text.includes("KEYS")) {
+    // what a worker could find: the key in its environment, and what its own provider file says; then a call through the endpoint it was given
+    const models = JSON.parse(readFileSync(`${process.env.PI_CODING_AGENT_DIR}/models.json`, "utf8")).providers;
+    const p = Object.values(models)[0];
+    const secret = process.env.FAKE_SECRET_FILE ? readFileSync(process.env.FAKE_SECRET_FILE, "utf8") : ""; // the test keeps the key it looks for in a file outside the slot
+    const envHas = Object.entries(process.env).some(([k, v]) => k === process.env.FAKE_SECRET_NAME || (secret && String(v).includes(secret)));
+    fetch(`${p.baseUrl}/chat/completions`, { method: "POST", headers: { authorization: `Bearer ${p.apiKey}`, "content-type": "application/json" }, body: JSON.stringify({ model: "m" }) })
+      .then(async (r) => { answer(`env_has_key=${envHas} file_has_key=${secret ? JSON.stringify(p).includes(secret) : "?"} base=${p.baseUrl.startsWith("http://127.0.0.1")} status=${r.status} upstream=${await r.text()}`); settle(); });
+    return;
+  }
   const reply = () => { answer(`done ${n}: ${text}`); settle(); };
   if (text.includes("SLOW")) return void setTimeout(reply, 60);
   reply();

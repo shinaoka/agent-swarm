@@ -47,7 +47,7 @@ export function script(f: Faux, calls: string[]): void {
           const l = /held unpushed work from job (\S+); moved to (\S+?)\. Found/.exec(spawned);
           const left = l ? [l[0], l[2], l[1]] : null;
           return left
-            ? f.call("matrix_send", { room: "sir", body: `Lead a: slot ${slot} held unpushed work of job ${left[2]}; it was moved to ${left[1]}. The ball for that work is with you.`, mentions: [LEAD] })
+            ? f.call("matrix_send", { room: "sir", body: `Lead a: slot ${slot} held unpushed work of job ${left[2]}; it was moved to ${left[1]}. The ball for that work is with you.`, mentions: [LEAD], needs: "action" })
             : f.call("dispatch_answer", { id: id(/^- (\$\S+) \[priority/m), outcome: "started", worker: slot });
         },
         () => (/ATTENTION/.test(text(results[0])) ? f.call("dispatch_answer", { id: id(/^- (\$\S+) \[priority/m), outcome: "started", worker: slot }) : f.say("done")),
@@ -63,7 +63,7 @@ export function script(f: Faux, calls: string[]): void {
       steps = [
         f.call("matrix_send", { room: "owner", body: crash ? "On it: lead a takes the crash." : "On it: lead a takes the flaky test.", mentions: [] }),
         f.call("task_plan", { instruction: id(/\[owner, event (\$\S+)\]/), title: crash ? "Look into the crash" : "Fix the flaky test", steps: [{ title: crash ? "Look into the crash in org/repo" : "Fix the flaky test in org/repo", owner: "lead:a", done_when: { type: "owner_confirms" } }] }),
-        f.call("matrix_send", { room: "owner", body: `Lead a: please take ${crash ? "the crash CRASH" : "the flaky test"} in org/repo (step sa:p${n}.1).`, mentions: [LEAD] }),
+        f.call("matrix_send", { room: "owner", body: `Lead a: please take ${crash ? "the crash CRASH" : "the flaky test"} in org/repo (step sa:p${n}.1).`, mentions: [LEAD], needs: "action" }),
       ];
     } else if (lead && users.includes("no longer runs")) {
       // the stall check of the lead's own program: its worker is gone and nobody posted
@@ -87,9 +87,6 @@ export function script(f: Faux, calls: string[]): void {
     } else if (lead && users.includes("held unpushed work")) {
       kind = "lead-leftover";
       steps = [f.call("task_update", { step: "p2.1", notes: "The archived work of the crashed job is to be looked at; ball with this lead." }), f.call("matrix_send", { body: "Noted: I will look at the archived work.", mentions: [] })];
-    } else if (lead && /worker here-w\d started/.test(users)) {
-      kind = "lead-answered";
-      steps = [f.call("matrix_send", { body: `Thanks: ${/worker (here-w\d) started/.exec(users)![1]} has the brief.`, mentions: [] })];
     } else if (lead && users.includes("[owner, event") && users.includes(ASK4)) {
       kind = "lead-retry";
       steps = [

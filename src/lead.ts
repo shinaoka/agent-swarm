@@ -28,6 +28,7 @@ import { cursorState, jobState, spendState } from "./state.js";
 import { SubagentRunner } from "./subagents.js";
 import { LeadContext, MergePort } from "./tools/context.js";
 import { buildLeadTools } from "./tools/index.js";
+import { SendGuard, isAcknowledgement } from "./chatter.js";
 import { parseAnswer, withoutMentionPrefix } from "./worker-requests.js";
 import { Clock, Inbox, dateOf, ensureDir, sleep, stamp, systemClock } from "./util.js";
 
@@ -156,6 +157,7 @@ export class LeadDaemon {
   readonly spend: Spend;
   private cursors;
   private threadLog: ThreadLog;
+  private guard: SendGuard;
   private gh: GithubApi & GithubReader & GithubWriter & GithubMerger;
   private world: World;
   readonly scheduler: Scheduler;
@@ -210,6 +212,7 @@ export class LeadDaemon {
     this.cursors = cursorState(o.stateDir);
     this.spend = new Spend(spendState(o.stateDir), this.clock, o.projectStateDir ? { dir: o.projectStateDir, agent: `lead-${o.lead}` } : undefined, (m) => this.log(m), `lead-${o.lead}`);
     this.threadLog = new ThreadLog(o.stateDir);
+    this.guard = new SendGuard({ clock: this.clock });
     this.gh = o.gh ?? new GhCli(o.ghTimeoutMs);
     this.resolve = o.resolveModel ?? ((spec) => defaultResolveModel(spec, this.cfg.project.custom));
     this.fingerprint = base.fingerprint;
@@ -391,6 +394,16 @@ export class LeadDaemon {
       if (answer && answer.outcome !== "waiting") this.ledger.answerWorkerRequest(answer.id, answer.outcome, answer.text.slice(0, 500), "superagent");
       const { kind, text } = classify(answer ? answer.text : msg.body, fromOwner);
       this.threadLog.add(root, { eventId: m.eventId, senderId: m.senderId, timestampMs: m.timestampMs, body: msg.body, from: fromOwner ? "owner" : "other" });
+      // Nothing here asks the lead to do anything, so no model run is made for it (the message is kept in the thread's log):
+      // the superagent's "started" for a worker request (the program has recorded it on the ledger above), and a colleague's
+      // acknowledgement or thanks.
+      const peer = m.senderId === this.superagentId || ["superagent", "lead"].includes(agentKind(m.senderId));
+      const quiet = answer?.outcome === "started" ? "the answer to a worker request: started" : !fromOwner && peer && !answer && kind === "ask" && isAcknowledgement(msg.body) ? "an acknowledgement" : "";
+      if (quiet) {
+        this.log(`no run for ${m.eventId} from ${m.senderId}: ${quiet}`);
+        this.cursors.value.handled.push(m.eventId);
+        return this.finish(entry);
+      }
       // What the owner says is an instruction, recorded verbatim like the superagent's; what others say is data.
       if (fromOwner && !this.ownerEventIds.has(m.eventId)) {
         this.ownerEventIds.add(m.eventId);
@@ -522,7 +535,7 @@ export class LeadDaemon {
 
   private async reply(item: InboundItem, text: string): Promise<void> {
     const roomId = item.roomId ?? this.cfg.project.matrix.ownerRoom;
-    const { eventId } = await this.o.matrix.send({ roomId, threadRoot: item.thread, body: text, mentions: item.senderId ? [item.senderId] : [] });
+    const { eventId } = await this.o.matrix.send({ roomId, threadRoot: item.thread, body: text, mentions: item.senderId && item.senderId === this.cfg.project.matrix.ownerId ? [item.senderId] : [] });
     this.threadLog.add(item.thread ?? eventId, { eventId, senderId: this.cfg.project.matrix.accountId, timestampMs: this.clock().getTime(), body: text, from: "agent" });
   }
 
@@ -559,7 +572,7 @@ export class LeadDaemon {
     const scratchDir = join(this.o.stateDir, "scratch", id);
     ensureDir(scratchDir);
     const ctx: LeadContext = {
-      cfg, memory: this.memory, ledger: this.ledger, matrix: this.o.matrix, threadLog: this.threadLog, clock: this.clock, runId: id, thread, replyRoom: roomOf, dmRoom: first.find((i) => i.dm)?.roomId, schedules: this.book,
+      cfg, memory: this.memory, ledger: this.ledger, matrix: this.o.matrix, threadLog: this.threadLog, clock: this.clock, runId: id, thread, replyRoom: roomOf, dmRoom: first.find((i) => i.dm)?.roomId, schedules: this.book, guard: this.guard,
       actor: `lead:${this.lead.id}`,
       // Narrowed on purpose: reads, comments, labels, issues, PRs, tags and releases; not the whole client (no review, no merge).
       gh: {

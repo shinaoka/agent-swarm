@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { loadRunnerConfig } from "./config.js";
 import { ClaudeAdapter } from "./claude.js";
 import { PiAdapter } from "./pi.js";
+import { startKeyProxy, type KeyProxy } from "./keyproxy.js";
 import type { CliAdapter } from "./adapter.js";
 import { Runner } from "./runner.js";
 
@@ -47,14 +48,26 @@ if (!(o.timeout > 0) || (o.maxPost !== undefined && !(o.maxPost > 100))) fail("b
 let cfg;
 try { cfg = loadRunnerConfig(resolve(o.config)); } catch (e) { fail((e as Error).message); }
 
+// stdout is the slot's log: tmux pipes it to the file that `agentd tail` reads.
+const log = (line: string) => process.stdout.write(`${new Date().toISOString()} ${line.replace(/\n/g, "\n  ")}\n`);
+
 let adapter: CliAdapter;
+let proxy: KeyProxy | undefined;
 if (o.cli === "pi") {
   const need = (k: string) => o.pi[k] ?? fail(`--cli pi needs --${k}`);
+  const keyName = need("api-key-env");
+  const key = process.env[keyName];
+  if (!key) fail(`the environment variable ${keyName} (--api-key-env) is not set: the runner holds the key for the worker's proxy`);
+  // The worker never has the key: the runner calls the provider for it through a localhost proxy that adds the header; pi gets
+  // the proxy's URL and a placeholder key, and an environment without the variable. Nothing of the key is written to the slot.
+  proxy = await startKeyProxy({ upstream: need("base-url"), key, log: (l) => log(`key proxy: ${l}`) });
+  const env = { ...process.env };
+  delete env[keyName];
   adapter = new PiAdapter({
     command: [o.command ?? "pi"],
-    provider: { name: need("provider"), model: need("model"), baseUrl: need("base-url"), api: need("api"), apiKeyEnv: need("api-key-env") },
+    provider: { name: need("provider"), model: need("model"), baseUrl: proxy.url, api: need("api"), apiKeyEnv: keyName, apiKey: proxy.token },
     agentDir: resolve(o.pi["agent-dir"] ?? join(dirname(resolve(o.config)), "pi")),
-    extraArgs,
+    extraArgs, env,
   });
 } else {
   const toolsEntry = resolve(dirname(fileURLToPath(import.meta.url)), "../channel/cli.js");
@@ -62,9 +75,9 @@ if (o.cli === "pi") {
   adapter = new ClaudeAdapter({ command: [o.command ?? "claude"], permissionMode: o.mode, allowedTools: o.tools, mcpConfig, extraArgs });
 }
 
-// stdout is the slot's log: tmux pipes it to the file that `agentd tail` reads.
-const log = (line: string) => process.stdout.write(`${new Date().toISOString()} ${line.replace(/\n/g, "\n  ")}\n`);
 const ac = new AbortController();
 for (const s of ["SIGTERM", "SIGHUP", "SIGINT"] as const) process.on(s, () => ac.abort());
 const runner = new Runner(cfg, { adapter, log, turnTimeoutMs: o.timeout * 1000, ...(o.maxPost ? { maxPostBytes: o.maxPost } : {}) });
-process.exit(await runner.run(ac.signal));
+const code = await runner.run(ac.signal);
+await proxy?.stop();
+process.exit(code);

@@ -9,6 +9,7 @@ import { MatrixPort } from "./matrix/types.js";
 import { ThreadLog } from "./matrix/threadlog.js";
 import { Memory } from "./memory.js";
 import { ScheduleBook } from "./agent-schedules.js";
+import { SendGuard } from "./chatter.js";
 import { Refusal, Spend } from "./spend.js";
 import { RequestBook, describeRequest } from "./worker-requests.js";
 import { systemPrompt } from "./prompt.js";
@@ -29,6 +30,8 @@ export interface SessionDeps {
   subagents: SubagentStarter;
   /** The superagent's own schedules and scripts. */
   schedules?: ScheduleBook;
+  /** The program's rules against chatter, kept across runs (a repeated message is recognised from an earlier run too). */
+  guard?: SendGuard;
   workers?: WorkerPort;
   /** The queue of leads' worker requests; the dispatch lane (`job:dispatch`) reads and answers it. */
   requests?: RequestBook;
@@ -117,7 +120,7 @@ export function makeRunFn(d: SessionDeps): (lane: string, first: InboundItem[], 
     let ownerSends = 0;
     const tools = buildTools({
       cfg, memory: d.memory, ledger: d.ledger, gh: d.gh, matrix: d.matrix, threadLog: d.threadLog, subagents: d.subagents,
-      workers: d.workers, requests: d.requests, clock: d.clock, runId: id, thread, scratchDir, replyRoom: first.find((i) => i.dm)?.roomId, dmRoom: first.find((i) => i.dm)?.roomId, schedules: d.schedules, onOwnerReply: () => { acked = true; ownerSends++; },
+      workers: d.workers, requests: d.requests, clock: d.clock, runId: id, thread, scratchDir, replyRoom: first.find((i) => i.dm)?.roomId, dmRoom: first.find((i) => i.dm)?.roomId, schedules: d.schedules, guard: d.guard, onOwnerReply: () => { acked = true; ownerSends++; },
     });
     const started = d.clock();
     const outcome: RunOutcome = await executeRun({
