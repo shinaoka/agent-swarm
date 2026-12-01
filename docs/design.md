@@ -984,11 +984,39 @@ script decides whether the model is needed.**
 ```toml
 # schedules/repo-patrol.toml
 name     = "Koushi issue/PR patrol"
+owner    = "lead:koushi"            # who runs it and gets the result; default: superagent
 schedule = "*/10 * * * *"
 gate     = "github-patrol --repos shinaoka/koushi-matrix"
 prompt   = "Report what changed. Mark contributions from outside the org first. Do not repeat what was already reported."
 report   = "on-change"
+
+# schedules/stale-prs.toml
+name     = "PRs left waiting"
+owner    = "lead:koushi"
+schedule = "0 */3 * * *"
+gate     = "github-prs --repos shinaoka/koushi-matrix --idle-hours 24"
+subagent = "pr-triage"              # the gate's output goes to this subagent role, not to the lead
+prompt   = "For each PR: who has the ball, why it is stuck, the one next action. Nothing else."
+report   = "on-change"
 ```
+
+- **Every agent runs its own schedules.** A job's `owner` is the
+  superagent or a lead; each program runs only the jobs it owns, with its
+  own scheduler, and the result wakes it in the job's lane. Patrols of a
+  lead's repositories belong to that lead, so it hears about its own work
+  without the superagent relaying; project-wide jobs stay with the
+  superagent.
+- **Heavy reading goes to a subagent.** A job that reads a lot (every PR
+  of several repositories, long CI logs) names a `subagent` role. When the
+  gate's output changed, the program starts that subagent with the
+  difference and the prompt; it reads what it needs with its own read-only
+  tools in its own context, and returns a short structured result (for
+  stale PRs: per PR, who has the ball, why, the next action). Only that
+  result reaches the owner's run. The lead's or the superagent's context
+  carries the conclusions, not the raw listings.
+- **The owner still decides.** The subagent only reports. The owner acts on
+  the result: it adds steps to its ledger, asks for a worker, nudges in
+  `#sir`, or asks the owner of the project.
 
 - **Adding a patrol is adding a file.** The owner writes
   `schedules/<job>.toml` in the configuration and commits it. Nothing is
