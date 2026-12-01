@@ -3,6 +3,7 @@ import { dirname, join, resolve, sep } from "node:path";
 import { AgentTool } from "@mariozechner/pi-agent-core";
 import { Static, TSchema, Type } from "@mariozechner/pi-ai";
 import { isAgent, resolveNeeds } from "../chatter.js";
+import { DISPATCH_LANE } from "../session.js";
 import { workRoomFor } from "../config.js";
 import { dateOf, ensureDir } from "../util.js";
 import { DoneWhen, Step } from "../ledger/types.js";
@@ -440,9 +441,12 @@ export const workerReportTool = (ctx: Pick<ToolContext, "cfg" | "matrix" | "work
     });
 
 export function buildTools(ctx: ToolContext): AgentTool<any>[] {
-  const tools = Object.values(TOOL_TABLE).flatMap((e) => (e.superagent ? [e.superagent(ctx)] : []));
+  let tools = Object.values(TOOL_TABLE).flatMap((e) => (e.superagent ? [e.superagent(ctx)] : []));
   if (ctx.workers) tools.push(workerReportTool(ctx), ...workerTools(ctx.workers));
   if (ctx.requests) tools.push(...dispatchTools(ctx, ctx.requests));
+  // Starting a worker, killing one and answering a request belong to the dispatch lane: in a run woken by the owner (or a
+  // report) those tools are absent, so the run answers instead of disappearing into dispatch work.
+  if (ctx.lane !== DISPATCH_LANE) tools = tools.filter((t) => !["worker_spawn", "worker_kill", "dispatch_answer"].includes(t.name));
   return tools;
 }
 

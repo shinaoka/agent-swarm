@@ -1153,7 +1153,9 @@ program's. Leads must not wait on it, so it is built to be quick.
   the owner sees it; the program also records it as an event.
 - **A lane of its own.** Worker requests go to the superagent's **dispatch
   lane**, apart from the owner's threads, so a long conversation never
-  delays a worker. A run there takes every pending request at once and
+  delays a worker. Starting a worker, killing one and answering a request are
+  tools of that lane only: a run woken by the owner (or by a lead's report)
+  has no such tool, so it answers instead of disappearing into dispatch work. A run there takes every pending request at once and
   decides them together: which go first (by step priority, then age),
   which machine and `lane` are free (`machines.toml`, `agentd list` on each
   machine, the workers already running), whether one must wait. It answers
