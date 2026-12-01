@@ -8,7 +8,8 @@ import { Ledger } from "./ledger/ledger.js";
 import { MatrixPort } from "./matrix/types.js";
 import { ThreadLog } from "./matrix/threadlog.js";
 import { Memory } from "./memory.js";
-import { Spend } from "./spend.js";
+import { Refusal, Spend } from "./spend.js";
+import { RequestBook, describeRequest } from "./worker-requests.js";
 import { systemPrompt } from "./prompt.js";
 import { InboundItem, RunOutcome, executeRun } from "./run.js";
 import { CursorData, JsonState } from "./state.js";
@@ -26,6 +27,8 @@ export interface SessionDeps {
   cursors: JsonState<CursorData>;
   subagents: SubagentStarter;
   workers?: WorkerPort;
+  /** The queue of leads' worker requests; the dispatch lane (`job:dispatch`) reads and answers it. */
+  requests?: RequestBook;
   stateDir: string;
   clock: Clock;
   spend: Spend;
@@ -40,6 +43,9 @@ export interface SessionDeps {
 }
 
 let counter = 0;
+
+/** The superagent's lane for worker requests: apart from the owner's threads, so a request never queues behind a conversation. */
+export const DISPATCH_LANE = "job:dispatch";
 
 /** What a run is given to read first: small files, open work, the thread. */
 export function buildContext(d: Pick<SessionDeps, "memory" | "ledger" | "threadLog" | "cursors">, thread: string | undefined, first: InboundItem[]): string {
@@ -63,26 +69,41 @@ export function buildContext(d: Pick<SessionDeps, "memory" | "ledger" | "threadL
   return parts.join("\n\n");
 }
 
+/** What the dispatch lane reads besides the usual files: every open request, most urgent first, and the machines. */
+export function dispatchContext(machines: string, book: RequestBook): string {
+  const pending = book.pending();
+  return [`# Pending worker requests (${pending.length}; priority, then age)`, pending.map(describeRequest).join("\n") || "(none)", `# machines.toml`, machines.trim() || "(no machines.toml: use worker_list and the dispatcher's limits)"].join("\n\n");
+}
+
 /** Tell the owner, once a day, that the cost ceiling stops model runs. */
-async function noticeCeiling(d: SessionDeps, limit: number): Promise<void> {
-  if (!d.spend.firstNotice()) return;
+async function noticeCeiling(d: SessionDeps, r: Refusal): Promise<void> {
+  const project = r.scope === "project";
+  let taken = false;
   try {
+    if (!(project ? d.spend.firstProjectNotice() : d.spend.firstNotice())) return;
+    taken = true;
     const m = d.getConfig().project.matrix;
-    await d.matrix.send({ roomId: m.ownerRoom, body: `The daily cost ceiling (${limit}) is reached (spent ${d.spend.cost.toFixed(2)}). I start no more model runs today; messages sent until tomorrow are not answered.`, mentions: [m.ownerId] });
-  } catch (e) { d.log(`could not tell the owner about the cost ceiling: ${e}`); }
+    const spent = r.scope === "project" ? d.spend.projectCost : d.spend.cost;
+    await d.matrix.send({ roomId: m.ownerRoom, body: `${r.message[0].toUpperCase()}${r.message.slice(1)} (spent ${spent.toFixed(2)}). ${r.scope === "project" ? "No agent starts more" : "I start no more"} model runs today; messages sent until tomorrow are not answered.`, mentions: [m.ownerId] });
+  } catch (e) {
+    d.log(`could not tell the owner about the cost ceiling: ${e}`);
+    // Not told: give the notice back so a later refusal tries again.
+    if (taken) { try { project ? d.spend.releaseProjectNotice() : d.spend.releaseNotice(); } catch (e2) { d.log(`could not release the cost notice: ${e2}`); } }
+  }
 }
 
 /** Make the function the lanes call: one run, from context assembly to its log. */
 export function makeRunFn(d: SessionDeps): (lane: string, first: InboundItem[], inbox: Inbox<InboundItem>) => Promise<void> {
   return async (lane, first, inbox) => {
     const cfg = d.getConfig();
-    const limit = cfg.project.budget.dailyCost;
-    if (d.spend.reached(limit)) {
+    const { dailyCost, projectDailyCost } = cfg.project.budget;
+    const refused = d.spend.refusal(dailyCost, projectDailyCost);
+    if (refused) {
       // No model run today. Owner instructions are failed (recorded, not replayed); the owner hears once.
-      d.log(`lane ${lane}: not run, the daily cost ceiling is reached`);
-      await noticeCeiling(d, limit);
+      d.log(`lane ${lane}: not run, ${refused.message}`);
+      await noticeCeiling(d, refused);
       const lost = first.filter((i) => i.eventId);
-      if (lost.length) d.onFailed(lost, "the daily cost ceiling is reached");
+      if (lost.length) d.onFailed(lost, refused.message);
       return;
     }
     const thread = lane.startsWith("thread:") ? lane.slice(7) : undefined;
@@ -93,13 +114,13 @@ export function makeRunFn(d: SessionDeps): (lane: string, first: InboundItem[], 
     let ownerSends = 0;
     const tools = buildTools({
       cfg, memory: d.memory, ledger: d.ledger, gh: d.gh, matrix: d.matrix, threadLog: d.threadLog, subagents: d.subagents,
-      workers: d.workers, clock: d.clock, runId: id, thread, scratchDir, onOwnerReply: () => { acked = true; ownerSends++; },
+      workers: d.workers, requests: d.requests, clock: d.clock, runId: id, thread, scratchDir, onOwnerReply: () => { acked = true; ownerSends++; },
     });
     const started = d.clock();
     const outcome: RunOutcome = await executeRun({
       id, model: d.resolveModel(cfg.project.model), streamFn: d.streamFn, tools,
       systemPrompt: systemPrompt(cfg.project, cfg.rules, cfg.rulesHash),
-      context: buildContext(d, thread, first), first, inbox,
+      context: lane === DISPATCH_LANE && d.requests ? buildContext(d, thread, first).replace(/# Now$/, `${dispatchContext(cfg.machines, d.requests)}\n\n# Now`) : buildContext(d, thread, first), first, inbox,
       idleMs: thread ? cfg.project.idleMinutes * 60_000 : 0,
       budget: { toolCalls: cfg.project.budget.toolCallsPerMessage, toolMs: cfg.project.budget.toolSecondsPerMessage * 1000 },
       requireAck: first.some((i) => i.kind === "owner"),
@@ -107,7 +128,7 @@ export function makeRunFn(d: SessionDeps): (lane: string, first: InboundItem[], 
       handoverFraction: cfg.project.handoverFraction,
       maxTurns: cfg.project.budget.turnsPerRun,
       onCost: (c) => d.spend.add(c),
-      halt: () => (d.spend.reached(limit) ? `the daily cost ceiling (${limit}) is reached` : undefined),
+      halt: () => d.spend.refusal(dailyCost, projectDailyCost)?.message,
       transcriptPath: d.memory.path(d.memory.transcriptPath(id)),
       untasked: () => d.memory.instructions().filter((i) => i.status === "open" && (!thread || i.thread === thread)).map((i) => i.event_id),
       answers: {
@@ -121,7 +142,8 @@ export function makeRunFn(d: SessionDeps): (lane: string, first: InboundItem[], 
       onHandled: d.onHandled, signal: d.signal,
       onOwnerArrived: () => { acked = false; },
     });
-    if (outcome.status === "limit" && outcome.limit && d.spend.reached(limit)) await noticeCeiling(d, limit);
+    const over = d.spend.refusal(dailyCost, projectDailyCost);
+    if (outcome.status === "limit" && outcome.limit && over) await noticeCeiling(d, over);
     if ((outcome.status === "error" || outcome.status === "limit") && outcome.unhandled.length) d.onFailed(outcome.unhandled, outcome.error ?? outcome.limit ?? "run failed");
     const counts = new Map<string, number>();
     for (const t of outcome.tools) counts.set(t.name, (counts.get(t.name) ?? 0) + 1);

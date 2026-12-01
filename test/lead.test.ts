@@ -196,7 +196,7 @@ describe("what reaches a lead", () => {
     f.reg.unregister();
   });
 
-  it("a model that asks for a worker gets the typed refusal, a merge goes to GitHub's rules, and one that asks for worker_spawn gets 'no such tool'", async () => {
+  it("a model's worker_request is posted, a merge goes to GitHub's rules, and worker_spawn is 'no such tool'", async () => {
     const f = faux();
     const { d, matrix, memoryDir } = boot(f);
     router(f, { parent: [
@@ -209,8 +209,8 @@ describe("what reaches a lead", () => {
     await d.lanes.idle();
     const t = readdirSync(join(memoryDir, "runs")).map((n) => readFileSync(join(memoryDir, "runs", n), "utf8")).join("");
     const results = t.split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((l) => l.tool);
-    expect(results.filter((r) => ["worker_request", "pr_merge", "worker_spawn"].includes(r.tool)).map((r) => r.isError)).toEqual([true, false, true]);
-    expect(t).toContain("not available yet: worker_request");
+    expect(results.filter((r) => ["worker_request", "pr_merge", "worker_spawn"].includes(r.tool)).map((r) => r.isError)).toEqual([false, false, true]);
+    expect(matrix.sent.some((x) => x.body.startsWith("dispatch-input: worker-request"))).toBe(true);
     expect(t).not.toContain("not available yet: pr_merge");
     f.reg.unregister();
   });

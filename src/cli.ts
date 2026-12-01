@@ -2,7 +2,7 @@
 import { parseArgs } from "node:util";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { loadConfig } from "./config.js";
+import { loadConfig, leadBudgetProblems } from "./config.js";
 import { Daemon } from "./daemon.js";
 import { stubWorkers } from "./tools/index.js";
 import { declareProcess } from "./dispatcher/process.js";
@@ -19,6 +19,8 @@ const USAGE = `superagent --config <dir> --memory <dir> [--state <dir>] [--matri
   --config   project configuration directory (private git repository)
   --memory   memory directory (local git repository, no remote)
   --state    scratch, cursors, scheduler bookkeeping (default ~/.local/state/agent-swarm/<project>)
+  --project-state  the project's state directory, shared by the superagent and every lead: where each publishes its spend,
+             so [budget] project_daily_cost can add it up (default ~/.local/state/agent-swarm/<project>)
   --matrix   koushi (default): the Koushi command-line client; console: type messages on the terminal
   --check    load the configuration, print what was found, exit
   --reindex  rebuild the memory's full-text index, exit
@@ -30,7 +32,7 @@ const USAGE = `superagent --config <dir> --memory <dir> [--state <dir>] [--matri
   --dispatcher-dir  register the worker_* tools against the dispatcher whose state directory this is (its socket and
              callers/superagent.secret); a request it refuses comes back as the tool's error, with its reason
 
-  superagent --dispatcher --config <dir> [--state <dir>] [--check | --approve <kind:name>]
+  superagent --dispatcher --config <dir> [--state <dir>] [--check | --approve <kind:slot>]
              run the dispatcher instead: the only process that holds the agentd keys and the Koushi owner credential.
              Reads <config>/dispatch.toml; --state default ~/.local/state/agent-swarm/dispatcher;
              --approve prints a one-use token for a kind that needs the owner's approval`;
@@ -38,7 +40,7 @@ const USAGE = `superagent --config <dir> --memory <dir> [--state <dir>] [--matri
 async function main() {
   const { values: v } = parseArgs({
     options: {
-      config: { type: "string" }, memory: { type: "string" }, state: { type: "string" }, matrix: { type: "string", default: "koushi" },
+      config: { type: "string" }, memory: { type: "string" }, state: { type: "string" }, "project-state": { type: "string" }, matrix: { type: "string", default: "koushi" },
       role: { type: "string", default: "superagent" }, lead: { type: "string" }, "superagent-memory": { type: "string" },
       dispatcher: { type: "boolean" }, approve: { type: "string" }, "dispatcher-dir": { type: "string" },
       check: { type: "boolean" }, reindex: { type: "boolean" }, "workers-stub": { type: "boolean" }, help: { type: "boolean", short: "h" },
@@ -64,12 +66,15 @@ async function main() {
   const cfg = loadConfig(v.config);
   if (leadMode) return leadMain(v as any, cfg);
   if (!v.memory) throw new Error("--memory is required");
+  const budgetProblems = leadBudgetProblems(v.config, cfg.project);
   if (v.check) {
     console.log(`project ${cfg.project.name}; model ${cfg.project.model}; rules ${cfg.rulesHash}`);
     console.log(`schedules: ${cfg.schedules.map((s) => `${s.id} (${s.schedule})`).join(", ") || "none"}`);
     console.log(`subagent roles: ${Object.keys(cfg.subagents).join(", ") || "none"}`);
+    if (budgetProblems.length) throw new Error(budgetProblems.join("\n"));
     return;
   }
+  for (const p of budgetProblems) console.error(`[superagent] ERROR ${p}`);
   if (v.reindex) {
     const m = new Memory(v.memory);
     m.init();
@@ -81,24 +86,27 @@ async function main() {
   const matrix = v.matrix === "console"
     ? new ConsoleMatrix({ roomId: m.ownerRoom, ownerId: m.ownerId })
     : new KoushiCli({ command: m.command, accountId: m.accountId });
-  const d = new Daemon({ configDir: v.config, memoryDir: v.memory, stateDir, matrix, workers: v["workers-stub"] ? stubWorkers : v["dispatcher-dir"] ? new DispatcherClient({ dir: v["dispatcher-dir"] }) : undefined, ghTimeoutMs: process.env.SUPERAGENT_GH_TIMEOUT_S ? Number(process.env.SUPERAGENT_GH_TIMEOUT_S) * 1000 : undefined });
+  const d = new Daemon({ configDir: v.config, memoryDir: v.memory, stateDir, projectStateDir: v["project-state"] ?? join(homedir(), ".local", "state", "agent-swarm", cfg.project.name), matrix, workers: v["workers-stub"] ? stubWorkers : v["dispatcher-dir"] ? new DispatcherClient({ dir: v["dispatcher-dir"] }) : undefined, ghTimeoutMs: process.env.SUPERAGENT_GH_TIMEOUT_S ? Number(process.env.SUPERAGENT_GH_TIMEOUT_S) * 1000 : undefined });
   const quit = async () => { await d.stop(); process.exit(0); };
   process.on("SIGTERM", quit);
   process.on("SIGINT", quit);
   await d.start();
 }
 
-async function leadMain(v: { config: string; memory?: string; state?: string; matrix?: string; lead: string; check?: boolean; reindex?: boolean; "superagent-memory"?: string }, cfg: ReturnType<typeof loadConfig>) {
+async function leadMain(v: { config: string; memory?: string; state?: string; "project-state"?: string; matrix?: string; lead: string; check?: boolean; reindex?: boolean; "superagent-memory"?: string }, cfg: ReturnType<typeof loadConfig>) {
   const lead = loadLead(v.config, v.lead, cfg.project);
   const memoryDir = v.memory ?? leadMemoryDir(v.config, cfg.project.name, v.lead);
   const superagentMemory = [...(v["superagent-memory"] ? [v["superagent-memory"]] : []), resolve(dirname(resolve(v.config)), `${cfg.project.name}-memory`)];
+  const budgetProblems = leadBudgetProblems(v.config, cfg.project);
   if (v.check) {
     assertOwnMemory(memoryDir, superagentMemory, v.lead);
     console.log(`project ${cfg.project.name}; lead ${lead.name} (${lead.id}); model ${lead.model}`);
     console.log(`repositories: ${lead.repos.join(", ") || "none"}; upstream (read-only): ${lead.upstream.join(", ") || "none"}; askers besides the owner: ${lead.askers.join(", ") || "none"}`);
     console.log(`memory ${memoryDir}`);
+    if (budgetProblems.length) throw new Error(budgetProblems.join("\n"));
     return;
   }
+  for (const p of budgetProblems) console.error(`[lead ${v.lead}] ERROR ${p}`);
   if (v.reindex) {
     assertOwnMemory(memoryDir, superagentMemory, v.lead);
     claimMemory(memoryDir, v.lead);
@@ -114,6 +122,7 @@ async function leadMain(v: { config: string; memory?: string; state?: string; ma
   const d = new LeadDaemon({
     configDir: v.config, lead: v.lead, memoryDir, superagentMemory, matrix,
     stateDir: v.state ?? leadStateDir(homedir(), cfg.project.name, v.lead),
+    projectStateDir: v["project-state"] ?? join(homedir(), ".local", "state", "agent-swarm", cfg.project.name),
     ghTimeoutMs: process.env.SUPERAGENT_GH_TIMEOUT_S ? Number(process.env.SUPERAGENT_GH_TIMEOUT_S) * 1000 : undefined,
   });
   const quit = async () => { await d.stop(); process.exit(0); };

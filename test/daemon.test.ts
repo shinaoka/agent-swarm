@@ -229,7 +229,7 @@ describe("spend", () => {
     await d.lanes.idle();
     expect(matrix.sent).toHaveLength(1);
     expect(matrix.sent[0].roomId).toBe("!owner:x");
-    expect(matrix.sent[0].body).toContain("daily cost ceiling");
+    expect(matrix.sent[0].body).toContain("reached its daily cost limit");
     expect(d.memory.instructions().map((i) => i.status)).toEqual(["failed", "failed"]);
     // the program is alive: the next day starts fresh
     expect(d.spend.reached(d.cfg.project.budget.dailyCost)).toBe(true);

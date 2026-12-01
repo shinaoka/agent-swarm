@@ -42,7 +42,7 @@ ball. Scheduled patrols wake agents only when something changed.
 
 Koushi is the first project; its current superagent is building the rest.
 Others move after it runs well. The lead role (which replaced the advisor), the dispatcher and `agentd` are implemented (below); a lead's
-`worker_request` is declared and answers "not available yet" until its part lands; `pr_merge` is built (own repository, then GitHub's rules decide).
+`worker_request` and the superagent's dispatch lane (below) are built, and so is `pr_merge` (own repository, then GitHub's rules decide).
 
 ## Phase 1: running it
 
@@ -92,7 +92,7 @@ and its own task ledger. Its tools are `matrix_read`; `matrix_send` (a reply in 
 repositories only: comment, label, create/edit/close issues and PRs, tags, releases; never merge, review or delete); `task_*` and `memory_*` on its own ledger and memory; `scratch_*`;
 `config_read`; `subagent_start`; `worker_request`; `pr_merge`; `upstream_request` (a request in `#sir` that wakes the upstream lead, and a linked
 `waiting` step in its own ledger). No shell, and no `worker_spawn`: only the superagent
-starts workers. `worker_request` is declared but not built yet, and says so ("not available yet"). `pr_merge` merges a PR of its own repositories with the repository's own method; GitHub's rules decide and a refusal comes back with its reason.
+starts workers. `worker_request` (kind, repo, step, priority 1 to 9, brief) posts in `#sir` mentioning the superagent and records an event on the lead's own ledger. `pr_merge` merges a PR of its own repositories with the repository's own method; GitHub's rules decide and a refusal comes back with its reason.
 Describe the lead in `leads/<name>.toml` (see `examples/config/leads/lead-a.toml`: `name`, `repos`, `upstream`, `model`,
 and optionally `askers` and `account_id`) and start it:
 
@@ -121,11 +121,26 @@ It learns from messages on the same lane. A message whose first line is `lead-in
 `lead-input: patrol-diff <gate>` (the difference a gate found) or `lead-input: worker-event <finished|died> <worker>` is recorded in its memory; any other message is a
 question or report and is answered in its thread.
 
+### Worker requests and the dispatch lane
+
+The superagent answers leads' worker requests in a lane of its own (`job:dispatch`), apart from the owner's threads. One run takes
+every pending request, orders them by priority then age, reads `machines.toml` (optional, in the configuration directory; see
+`examples/config/machines.toml`: each machine's kinds and its slots, `<host>-wN`) and the workers running (`worker_list` shows the busy slots),
+**chooses the machine and the slot itself**, calls the dispatcher with `worker_spawn` (kind, slot, `lead`, `repos`), and answers each
+lead in `#sir` with the worker's name, or a reason and when it will look again. The dispatcher makes no choice: it refuses a slot that is
+busy, unknown, or on a machine that does not match the kind (each with its own reason), never falls back to another slot, and
+refuses any repository that is not the lead's. The spawn gate enforces the allow-list; preparing the slot (clones, mirrors, facts) is part B (#8), so nothing is cloned yet. The stall check reports a request unanswered for ten
+minutes or past its stated wait. `Daemon.workerEnded()` is the entry point for waking the lane when a worker ends; nothing calls it yet, so after a wait the stall tick is the only wake. In `dispatch.toml`, `[lead.<name>]` gives
+`repos` (the repositories that may be cloned for the lead's workers) and optionally `upstream` (cloned for reading only), `room` and `user` (the worker is invited to
+the lead's room and the lead may wake it). There is no working-directory rule: a worker's directory is its slot's,
+`~/projects/workers/<slot>/`. The dispatcher learns which slots exist from the `slots` of the `[kind.*]` blocks (the account's local part
+is the slot's name). There are no per-lead quotas.
+
 ### Running the dispatcher
 
 The dispatcher is a separate process: the only one that holds the SSH keys to `agentd` and the credential for Koushi's
 owner surface. The superagent calls it over a local socket; it checks every request against `dispatch.toml` (see
-`examples/config/dispatch.toml`: `[caller.<name>]` with `may_start`, `max_concurrent`, `cwd_under`, `needs_owner`, plus the
+`examples/config/dispatch.toml`: `[caller.<name>]` with `may_start`, `max_concurrent`, `needs_owner`, plus the
 `[kind.*]` and `[machine.*]` it refers to) and refuses to start on a file that is wrong.
 
 ```bash
@@ -159,6 +174,18 @@ recorded. `agentd list --json` (an array of `{name, kind, state}`) is what the d
 
 State that is not memory (cursors, scheduler bookkeeping, scratch directories) goes to
 `~/.local/state/agent-swarm/<project>/`, or to `--state <dir>`. `--reindex` rebuilds the memory's full-text index.
+
+**Budgets.** `[budget]` in `project.toml` holds the limits, and they apply **per agent**: the superagent and each lead
+count their own `daily_cost` (USD, UTC day) and subagents per thread per day, so a lead that spends its day does not stop
+the others. `[budget.lead.<name>]` (the file name of `leads/<name>.toml`) may set `daily_cost`,
+`subagents_per_thread_per_day`, `tool_calls_per_message` and `tool_seconds_per_message` for that lead; an absent field
+falls back to the `[budget]` value. `[budget] project_daily_cost` caps the sum over every agent: when it is reached no
+agent starts a new model run, the owner is told once, and the day rolls over at UTC midnight. Without it there is no
+project ceiling. A refusal names the budget it hit ("this agent's daily cost ceiling (20)" or "the project's daily cost
+ceiling (60)"). Each agent publishes its day's cost to `<project state>/spend/<agent>.json` so the sum can be formed:
+the superagent and every lead must use the same `--project-state <dir>` (default
+`~/.local/state/agent-swarm/<project>`); without a shared directory an agent counts only itself.
+
 In `console` mode the GitHub tools and gates call the `gh` command-line client, so use a repository you can read,
 or remove the schedule files from the copy.
 

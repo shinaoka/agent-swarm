@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } fr
 import { dirname, join, resolve } from "node:path";
 import { StreamFn } from "@mariozechner/pi-agent-core";
 import { Model } from "@mariozechner/pi-ai";
-import { LeadConfig, LoadedConfig, loadConfig, loadLead } from "./config.js";
+import { LeadConfig, LoadedConfig, leadBudget, loadConfig, loadLead } from "./config.js";
 import { GateRunner, gateExitCode, makeGateRunner } from "./gates/run.js";
 import { OwnRepoMerger } from "./merge.js";
 import { GhCli, GithubApi, GithubMerger, GithubReader, GithubWriter, HttpRegistry, PackageRegistry } from "./github.js";
@@ -22,8 +22,9 @@ import { buildContext } from "./session.js";
 import { Spend } from "./spend.js";
 import { cursorState, jobState, spendState } from "./state.js";
 import { SubagentRunner } from "./subagents.js";
-import { LeadContext, MergePort, WorkerRequestPort } from "./tools/context.js";
+import { LeadContext, MergePort } from "./tools/context.js";
 import { buildLeadTools } from "./tools/index.js";
+import { parseAnswer } from "./worker-requests.js";
 import { Clock, Inbox, ensureDir, sleep, stamp, systemClock } from "./util.js";
 
 /** Where a lead's memory lives unless `--memory` says otherwise: `<project>-lead-<name>`, next to the configuration. */
@@ -69,6 +70,8 @@ export interface LeadOptions {
   lead: string;
   memoryDir: string;
   stateDir: string;
+  /** The project's state directory, shared with the superagent and the other leads: where each publishes its spend for `project_daily_cost`. Absent: the project ceiling counts this lead alone. */
+  projectStateDir?: string;
   /** Directories known to be the superagent's memory; the lead refuses to start on any of them. */
   superagentMemory?: string[];
   matrix: MatrixPort;
@@ -81,8 +84,7 @@ export interface LeadOptions {
   resolveModel?: (spec: string) => Model<any>;
   streamFn?: StreamFn;
   clock?: Clock;
-  /** Items 2 and 3 of the leads brief. Absent: `worker_request` and `pr_merge` answer "not available yet". */
-  workerRequests?: WorkerRequestPort;
+  /** Absent: `pr_merge` uses the lead's own-repository merger. */
   merges?: MergePort;
   log?: (m: string) => void;
 }
@@ -163,14 +165,19 @@ export class LeadDaemon {
   private resolve: (spec: string) => Model<any>;
   private counter = 0;
   private ownerEventIds = new Set<string>();
+  /** The superagent's Matrix id (the project's account), before this lead's own account replaces it in `cfg`. */
+  private superagentId: string;
 
   constructor(private o: LeadOptions) {
     this.clock = o.clock ?? systemClock;
     this.log = o.log ?? ((m) => console.error(`[lead ${o.lead}] ${m}`));
     const base = loadConfig(o.configDir);
+    this.superagentId = base.project.matrix.accountId;
     this.lead = loadLead(o.configDir, o.lead, base.project);
     // A lead may run as its own Matrix account; everything that signs its messages reads it from the project's block.
-    this.cfg = this.lead.accountId ? { ...base, project: { ...base.project, matrix: { ...base.project.matrix, accountId: this.lead.accountId } } } : base;
+    // Its budget is its own: the global values with `[budget.lead.<id>]` on top.
+    const project = { ...base.project, budget: leadBudget(base.project, this.lead.id) };
+    this.cfg = { ...base, project: this.lead.accountId ? { ...project, matrix: { ...project.matrix, accountId: this.lead.accountId } } : project };
     // Before anything is created or opened: a refused start leaves the superagent's memory untouched.
     assertOwnMemory(o.memoryDir, [...(o.superagentMemory ?? []), join(dirname(resolve(o.configDir)), `${this.cfg.project.name}-memory`)], o.lead);
     claimMemory(o.memoryDir, o.lead);
@@ -180,7 +187,7 @@ export class LeadDaemon {
     for (const i of this.memory.instructions()) this.ownerEventIds.add(i.event_id);
     this.ledger.ownerEvents = (id) => this.ownerEventIds.has(id);
     this.cursors = cursorState(o.stateDir);
-    this.spend = new Spend(spendState(o.stateDir), this.clock);
+    this.spend = new Spend(spendState(o.stateDir), this.clock, o.projectStateDir ? { dir: o.projectStateDir, agent: `lead-${o.lead}` } : undefined, (m) => this.log(m), `lead-${o.lead}`);
     this.threadLog = new ThreadLog(o.stateDir);
     this.gh = o.gh ?? new GhCli(o.ghTimeoutMs);
     this.resolve = o.resolveModel ?? ((spec) => defaultResolveModel(spec, this.cfg.project.custom));
@@ -321,7 +328,10 @@ export class LeadDaemon {
       if (msg.body === null) return this.finish(entry);
       const root = m.threadRoot ?? m.eventId;
       const fromOwner = m.senderId === matrix.ownerId;
-      const { kind, text } = classify(msg.body, fromOwner);
+      // The superagent's answer to a worker request: the program records it on the ledger before the lead reads it.
+      const answer = m.senderId === this.superagentId ? parseAnswer(msg.body) : undefined;
+      if (answer && answer.outcome !== "waiting") this.ledger.answerWorkerRequest(answer.id, answer.outcome, answer.text.slice(0, 500), "superagent");
+      const { kind, text } = classify(answer ? answer.text : msg.body, fromOwner);
       this.threadLog.add(root, { eventId: m.eventId, senderId: m.senderId, timestampMs: m.timestampMs, body: msg.body, from: fromOwner ? "owner" : "other" });
       // What the owner says is an instruction, recorded verbatim like the superagent's; what others say is data.
       if (fromOwner && !this.ownerEventIds.has(m.eventId)) {
@@ -415,14 +425,31 @@ export class LeadDaemon {
     this.threadLog.add(item.thread ?? eventId, { eventId, senderId: this.cfg.project.matrix.accountId, timestampMs: this.clock().getTime(), body: text, from: "agent" });
   }
 
+  /** The owner hears once a day, from whichever agent meets the project ceiling first. */
+  private async noticeProjectCeiling(message: string): Promise<void> {
+    let taken = false;
+    try {
+      if (!this.spend.firstProjectNotice()) return;
+      taken = true;
+      const m = this.cfg.project.matrix;
+      await this.o.matrix.send({ roomId: m.ownerRoom, body: `${message[0].toUpperCase()}${message.slice(1)} (spent ${this.spend.projectCost.toFixed(2)}). No agent starts more model runs today; messages sent until tomorrow are not answered.`, mentions: [m.ownerId] });
+    } catch (e) {
+      this.log(`could not tell the owner about the project ceiling: ${e}`);
+      // Not told: give the notice back so the next refusal tries again.
+      if (taken) { try { this.spend.releaseProjectNotice(); } catch (e2) { this.log(`could not release the project notice: ${e2}`); } }
+    }
+  }
+
   private async run(lane: string, first: InboundItem[], inbox: Inbox<InboundItem>): Promise<void> {
     const cfg = this.cfg;
-    const limit = cfg.project.budget.dailyCost;
+    const { dailyCost, projectDailyCost } = cfg.project.budget;
     const thread = lane.startsWith("thread:") ? lane.slice("thread:".length) : undefined;
-    if (this.spend.reached(limit)) {
-      this.log(`lane ${lane}: not run, the daily cost ceiling is reached`);
-      for (const i of first) if (i.kind === "ask" || i.kind === "owner") await this.reply(i, "I cannot answer today: the daily cost ceiling is reached.").catch(() => {});
-      this.markFailed(first.filter((i) => i.eventId), "the daily cost ceiling is reached");
+    const refused = this.spend.refusal(dailyCost, projectDailyCost);
+    if (refused) {
+      this.log(`lane ${lane}: not run, ${refused.message}`);
+      for (const i of first) if (i.kind === "ask" || i.kind === "owner") await this.reply(i, `I cannot answer today: ${refused.message}.`).catch(() => {});
+      this.markFailed(first.filter((i) => i.eventId), refused.message);
+      if (refused.scope === "project") await this.noticeProjectCeiling(refused.message);
       return;
     }
     const id = `run-${stamp(this.clock()).replace(/[-:TZ]/g, "")}-${++this.counter}`;
@@ -441,7 +468,7 @@ export class LeadDaemon {
       },
       reader: { prDiff: (r, n) => this.gh.prDiff(r, n), prDiscussion: (r, n) => this.gh.prDiscussion(r, n), ciLogs: (r, n) => this.gh.ciLogs(r, n), repoFile: (r, p, ref) => this.gh.repoFile(r, p, ref) },
       repos: this.lead.repos, upstream: this.lead.upstream,
-      subagents: this.subagents, scratchDir, workerRequests: this.o.workerRequests, merges: this.o.merges ?? new OwnRepoMerger({ repos: this.lead.repos, gh: this.gh }),
+      subagents: this.subagents, scratchDir, superagentId: this.superagentId, merges: this.o.merges ?? new OwnRepoMerger({ repos: this.lead.repos, gh: this.gh }),
       onOwnerReply: () => { replies++; },
     };
     const started = this.clock();
@@ -457,7 +484,7 @@ export class LeadDaemon {
       handoverFraction: cfg.project.handoverFraction,
       maxTurns: cfg.project.budget.turnsPerRun,
       onCost: (c) => this.spend.add(c),
-      halt: () => (this.spend.reached(limit) ? `the daily cost ceiling (${limit}) is reached` : undefined),
+      halt: () => this.spend.refusal(dailyCost, projectDailyCost)?.message,
       transcriptPath: this.memory.path(this.memory.transcriptPath(id)),
       answers: { sends: () => replies, fallback: (item, text) => this.reply(item, text) },
       onHandled: (items) => this.markHandled(items), signal: this.abort.signal,
