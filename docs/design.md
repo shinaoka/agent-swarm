@@ -1017,6 +1017,35 @@ report   = "on-change"
 - **The owner still decides.** The subagent only reports. The owner acts on
   the result: it adds steps to its ledger, asks for a worker, nudges in
   `#sir`, or asks the owner of the project.
+- **Agents make their own schedules.** Besides the owner's files in the
+  configuration, the superagent and every lead can create, list and remove
+  schedules with `schedule_add`, `schedule_list`, `schedule_remove`, on
+  their own judgment or when the owner asks (a DM: "check the PRs left
+  waiting every three hours"). An agent's schedules live in its own memory
+  (`schedules/events.jsonl`, append-only; the active set is derived), so
+  `git log` shows who made what and the owner can revert it. The owner of
+  such a job is always the agent that made it, and a lead's jobs cover
+  only its own repositories. Every creation, change or removal is posted to
+  the owner (in the DM it came from, otherwise in `#sir`).
+- **Scripts.** A job may name a `gate` (decides whether anything changed)
+  and a `prepare` step (shapes the data before a subagent reads it). A
+  script may come from the owner (attached in a DM, or in the
+  configuration's `gates/`), from a repository (written by a worker and
+  merged by that repository's rules, referred to at a pinned commit), or
+  from the agent itself (in its memory's `scripts/`). Whatever its source:
+  - it is pinned by the hash of its content; a changed script is a new
+    script;
+  - when an agent adds or changes one, its full text is posted to the
+    owner, so nothing is swapped silently;
+  - it runs with a timeout, a cap on its output, in a scratch directory,
+    and every run is logged;
+  - the owner removes it by saying so, or by reverting the agent's memory.
+  This adds no power an agent does not already have: under today's trust
+  model a lead can already have a worker run anything. It makes that power
+  visible and repeatable instead.
+- **Limits.** At least ten minutes between runs, a maximum number of
+  schedules per agent, and every run's cost counts against the agent's own
+  budget.
 
 - **Adding a patrol is adding a file.** The owner writes
   `schedules/<job>.toml` in the configuration and commits it. Nothing is
