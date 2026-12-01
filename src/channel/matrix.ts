@@ -84,3 +84,17 @@ export class MatrixClient {
     return [root as MatrixEvent, ...replies];
   }
 }
+
+/** A message of the job's thread (the root or a reply), not an edit of one. */
+export function isMessageInThread(ev: MatrixEvent, root: string): boolean {
+  if (ev.type !== "m.room.message") return false;
+  const rel = ev.content?.["m.relates_to"];
+  if (rel?.rel_type === "m.replace") return false; // an edit is not a new message
+  return ev.event_id === root || (rel?.rel_type === "m.thread" && rel.event_id === root);
+}
+
+/** True if the event names `user` in `m.mentions.user_ids`. */
+export function mentionsUser(ev: MatrixEvent, user: string): boolean {
+  const ids = ev.content?.["m.mentions"]?.user_ids;
+  return Array.isArray(ids) && ids.includes(user);
+}

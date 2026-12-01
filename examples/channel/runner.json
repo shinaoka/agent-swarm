@@ -4,6 +4,7 @@
   "access_token": "PLACEHOLDER_ACCESS_TOKEN",
   "room_id": "!PLACEHOLDER:example.net",
   "thread_root": "$PLACEHOLDER_THREAD_ROOT_EVENT_ID",
+  "lead": "@lead-PLACEHOLDER:example.net",
   "allowed_senders": ["@lead-PLACEHOLDER:example.net", "@superagent:example.net"],
   "wake_budget": { "max": 5, "window_seconds": 600 }
 }

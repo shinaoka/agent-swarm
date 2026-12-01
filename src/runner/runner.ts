@@ -1,0 +1,143 @@
+import { WakeBudget } from "../channel/budget.js";
+import { MatrixClient, isMessageInThread, mentionsUser, type MatrixEvent } from "../channel/matrix.js";
+import { pollRoom } from "../channel/poll.js";
+import type { CliAdapter, CliEvent, CliExit, CliProcess } from "./adapter.js";
+import type { RunnerConfig } from "./config.js";
+import { DEFAULT_MAX_POST_BYTES, splitText } from "./post.js";
+
+export interface RunnerOptions {
+  adapter: CliAdapter;
+  fetch?: typeof fetch;
+  now?: () => number;
+  /** One line of the slot's log (stdout of the runner, which `agentd tail` reads). */
+  log?: (line: string) => void;
+  /** A turn that has not ended after this long is a failure. Default 30 minutes. */
+  turnTimeoutMs?: number;
+  maxPostBytes?: number;
+  pollTimeoutMs?: number;
+  retryMs?: number;
+  maxRetryMs?: number;
+}
+
+interface Pending { sender: string; id: string; body: string }
+
+const stderrNote = (x: CliExit) => (x.stderrTail.length ? `\n\nLast lines of its stderr:\n${x.stderrTail.join("\n")}` : "\n\n(it wrote nothing to stderr)");
+const describeExit = (x: CliExit) => (x.signal ? `was killed by ${x.signal}` : `exited with code ${x.code}`);
+
+/**
+ * Keeps a headless CLI session for one job and reports for it: a mention from an allowed sender is the next turn, the final
+ * answer of every turn is posted to the thread, mentioning the lead, and a failure is posted before the runner exits.
+ */
+export class Runner {
+  private readonly matrix: MatrixClient;
+  private readonly budget: WakeBudget;
+  private readonly allowed: Set<string>;
+  private readonly seen = new Set<string>();
+  private readonly log: (line: string) => void;
+  private readonly queue: Pending[] = [];
+  private lastThreadEvent: string;
+  private outbox: Promise<unknown> = Promise.resolve();
+
+  constructor(private readonly cfg: RunnerConfig, private readonly o: RunnerOptions) {
+    this.log = o.log ?? (() => {});
+    this.matrix = new MatrixClient(cfg, o.fetch);
+    this.budget = new WakeBudget(cfg.wakeBudget.max, cfg.wakeBudget.windowSeconds * 1000, o.now);
+    this.allowed = new Set(cfg.allowedSenders);
+    this.lastThreadEvent = cfg.threadRoot;
+  }
+
+  /** The decision for one synced event. Exposed for `run`; returns true if it was queued as a turn. */
+  private accept(ev: MatrixEvent): boolean {
+    if (!isMessageInThread(ev, this.cfg.threadRoot) || this.seen.has(ev.event_id)) return false;
+    this.seen.add(ev.event_id);
+    if (ev.sender === this.cfg.userId) return false;
+    if (!this.allowed.has(ev.sender)) { this.log(`dropped ${ev.event_id}: sender ${ev.sender} not allowed`); return false; }
+    this.lastThreadEvent = ev.event_id;
+    if (!mentionsUser(ev, this.cfg.userId)) return false;
+    if (!this.budget.take(ev.sender)) { this.log(`dropped ${ev.event_id}: wake budget of ${ev.sender} spent`); return false; }
+    this.queue.push({ sender: ev.sender, id: ev.event_id, body: String(ev.content?.body ?? "") });
+    this.log(`in ${ev.sender} ${ev.event_id}: ${ev.content?.body ?? ""}`);
+    return true;
+  }
+
+  /** Posts `text` into the thread, split if long; only the last part mentions anyone. Never throws: a failed post is logged. */
+  private post(text: string, mention: boolean): Promise<unknown> {
+    const send = async () => {
+      const max = this.o.maxPostBytes ?? DEFAULT_MAX_POST_BYTES;
+      const parts = splitText(text, max - 16);
+      for (let i = 0; i < parts.length; i++) {
+        const body = parts.length > 1 ? `(${i + 1}/${parts.length}) ${parts[i]}` : parts[i];
+        const last = i === parts.length - 1;
+        try {
+          const id = await this.matrix.sendToThread(body, mention && last ? [this.cfg.lead] : [], this.lastThreadEvent);
+          this.lastThreadEvent = id;
+          this.log(`out ${id}${mention && last ? ` (mentions ${this.cfg.lead})` : ""}: ${body}`);
+        } catch (e) {
+          this.log(`post failed: ${(e as Error).message}`);
+        }
+      }
+    };
+    this.outbox = this.outbox.then(send);
+    return this.outbox;
+  }
+
+  /** Runs until the CLI ends, a turn fails, or `signal` aborts. Resolves with the runner's exit code: 0 for a clean stop, 1 for a failure. */
+  run(signal: AbortSignal): Promise<number> {
+    return new Promise<number>((resolve) => {
+      const cli: CliProcess = this.o.adapter.spawn();
+      const stop = new AbortController();
+      let turn: { timer: NodeJS.Timeout } | null = null;
+      let finished = false;
+
+      const finish = async (code: number, message: string, note: (x: CliExit) => string = () => "") => {
+        if (finished) return;
+        finished = true;
+        if (turn) clearTimeout(turn.timer);
+        stop.abort();
+        cli.kill();
+        const x = await cli.exit;
+        this.log(`stopping (exit ${code}): ${message}`);
+        await this.post(`The worker stopped: ${message}${note(x)}`, true);
+        resolve(code);
+      };
+
+      const pump = () => {
+        if (turn || finished || this.queue.length === 0) return;
+        const batch = this.queue.splice(0);
+        const text = batch.map((m) => `[message from ${m.sender}, event ${m.id}]\n${m.body}`).join("\n\n");
+        const ms = this.o.turnTimeoutMs ?? 30 * 60_000;
+        turn = { timer: setTimeout(() => void finish(1, `a turn took longer than ${ms / 1000} s and was cut off`, stderrNote), ms) };
+        this.log(`turn start (${batch.length} message${batch.length === 1 ? "" : "s"})`);
+        cli.sendTurn(text);
+      };
+
+      cli.onEvent((e: CliEvent) => {
+        if (e.kind === "log") { this.log(`cli: ${e.line}`); return; }
+        if (!turn || finished) return;
+        clearTimeout(turn.timer);
+        turn = null;
+        if (!e.ok) {
+          void finish(1, `a turn ended in an error (${e.text || "no detail"})`, stderrNote);
+          return;
+        }
+        let text = e.text || "(the turn ended with no text)";
+        if (e.denials.length) text += `\n\nNot allowed to use: ${[...new Set(e.denials)].join(", ")} (the kind's permissions do not include it).`;
+        this.log("turn end");
+        void this.post(text, true).then(pump);
+      });
+
+      void cli.exit.then((x) => {
+        if (finished) return;
+        if (x.code === 0 && !x.signal) void finish(0, "the CLI exited normally.");
+        else void finish(1, `the CLI ${describeExit(x)}.`, () => stderrNote(x));
+      });
+
+      const onAbort = () => void finish(0, "it was told to stop.");
+      if (signal.aborted) onAbort(); else signal.addEventListener("abort", onAbort, { once: true });
+
+      void pollRoom(this.matrix, async (ev) => { if (this.accept(ev)) pump(); }, stop.signal, {
+        pollTimeoutMs: this.o.pollTimeoutMs, retryMs: this.o.retryMs, maxRetryMs: this.o.maxRetryMs, log: (l) => this.log(`matrix: ${l}`),
+      }).then((ok) => { if (!ok && !finished) void finish(1, "the Matrix server refused the slot's token, so the worker can no longer hear its lead."); });
+    });
+  }
+}

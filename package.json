@@ -5,7 +5,7 @@
   "type": "module",
   "license": "MIT",
   "engines": { "node": ">=22.13" },
-  "bin": { "superagent": "dist/cli.js", "agentd": "dist/agentd/cli.js", "worker-channel": "dist/channel/cli.js" },
+  "bin": { "superagent": "dist/cli.js", "agentd": "dist/agentd/cli.js", "matrix-tools": "dist/channel/cli.js", "worker-runner": "dist/runner/cli.js" },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
