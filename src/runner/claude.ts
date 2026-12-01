@@ -38,10 +38,15 @@ function blockText(content: unknown): string {
 }
 
 /**
- * One stdout line of `--output-format stream-json` as events. Message shapes (Claude Code, headless and Agent SDK docs):
- * `{"type":"system","subtype":"init",...}`, `{"type":"assistant","message":{"content":[{"type":"text"|"tool_use",...}]}}`,
+ * One stdout line of `--output-format stream-json` as events. Message shapes, checked against claude 2.1.x on 2026-12-01
+ * (`-p --input-format stream-json --output-format stream-json --verbose --model haiku --max-turns 1`, one input line
+ * `{"type":"user","message":{"role":"user","content":"..."}}`): `{"type":"system","subtype":"init",...}` first, then
+ * `system` lines (`commands_changed`, `post_turn_summary`) and `{"type":"rate_limit_event",...}` that carry nothing for us,
+ * `{"type":"assistant","message":{"content":[{"type":"text"|"tool_use",...}],...}}`,
  * `{"type":"user","message":{"content":[{"type":"tool_result",...}]}}`, and at the end of each turn
- * `{"type":"result","subtype":"success"|"error_*","is_error":bool,"result":"<final text>","permission_denials":[{"tool_name":...}]}`.
+ * `{"type":"result","subtype":"success"|"error_*","is_error":bool,"result":"<final text>","num_turns":n,"terminal_reason":"completed",
+ *   "stop_reason":"end_turn","permission_denials":[{"tool_name":...}],"total_cost_usd":x,...}`.
+ * `result` is absent on some errors; `terminal_reason` and the cost are only logged.
  */
 export function parseClaudeLine(line: string): CliEvent[] {
   let m: any;
@@ -62,7 +67,7 @@ export function parseClaudeLine(line: string): CliEvent[] {
       const denials: string[] = Array.isArray(m.permission_denials) ? m.permission_denials.map((d: any) => String(d?.tool_name ?? "?")) : [];
       const text = typeof m.result === "string" && m.result !== "" ? m.result : ok ? "" : String(m.subtype ?? "error");
       return [
-        { kind: "log", line: `result ${m.subtype ?? ""} is_error=${m.is_error === true}${denials.length ? ` denied=${denials.join(",")}` : ""}` },
+        { kind: "log", line: `result ${m.subtype ?? ""} is_error=${m.is_error === true}${typeof m.terminal_reason === "string" ? ` terminal_reason=${m.terminal_reason}` : ""}${typeof m.num_turns === "number" ? ` turns=${m.num_turns}` : ""}${typeof m.total_cost_usd === "number" ? ` cost_usd=${m.total_cost_usd}` : ""}${denials.length ? ` denied=${denials.join(",")}` : ""}` },
         { kind: "turn_end", ok, text, denials },
       ];
     }

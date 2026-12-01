@@ -198,3 +198,17 @@ describe("pieces", () => {
     expect(() => parseRunnerConfig(JSON.stringify(base))).toThrow(/lead/);
   });
 });
+
+describe("the lines claude 2.1.x really prints (captured 2026-12-01, trimmed)", () => {
+  it("the assistant text, the extra events and the result of a turn", () => {
+    const assistant = { type: "assistant", message: { model: "claude-haiku-5-5", id: "msg_1", type: "message", role: "assistant", content: [{ type: "text", text: "ok" }], stop_reason: null, usage: { input_tokens: 2 } }, parent_tool_use_id: null, session_id: "s", uuid: "u" };
+    const result = { type: "result", subtype: "success", is_error: false, result: "ok", num_turns: 1, terminal_reason: "completed", stop_reason: "end_turn", total_cost_usd: 0.0024, permission_denials: [], session_id: "s" };
+    expect(parseClaudeLine(JSON.stringify(assistant))).toEqual([{ kind: "log", line: "assistant: ok" }]);
+    expect(parseClaudeLine(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "allowed" } }))).toEqual([{ kind: "log", line: "rate_limit_event" }]);
+    expect(parseClaudeLine(JSON.stringify({ type: "system", subtype: "post_turn_summary" }))).toEqual([{ kind: "log", line: "system/post_turn_summary" }]);
+    expect(parseClaudeLine(JSON.stringify(result))).toEqual([
+      { kind: "log", line: "result success is_error=false terminal_reason=completed turns=1 cost_usd=0.0024" },
+      { kind: "turn_end", ok: true, text: "ok", denials: [] },
+    ]);
+  });
+});
