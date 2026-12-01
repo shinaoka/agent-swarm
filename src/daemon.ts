@@ -51,6 +51,18 @@ export interface DaemonOptions {
   log?: (m: string) => void;
 }
 
+/**
+ * The worker port with a hook on `spawn`. Every method is named: a port is usually a class instance (`DispatcherClient`), whose methods
+ * live on the prototype and are not copied by a spread (the first real run found `worker_list`, `worker_tail`, `worker_send` and
+ * `worker_kill` failing with "w.list is not a function").
+ */
+export function withGrants(w: WorkerPort, onSpawn: (slot: string) => void): WorkerPort {
+  return {
+    spawn: async (a) => { const r = await w.spawn(a); onSpawn(a.slot); return r; },
+    list: () => w.list(), tail: (a) => w.tail(a), send: (a) => w.send(a), kill: (a) => w.kill(a),
+  };
+}
+
 export function defaultResolveModel(spec: string, custom?: CustomModel): Model<any> {
   return resolveModel(spec, custom);
 }
@@ -284,7 +296,7 @@ export class Daemon {
 
   /** A spawn the dispatcher granted is remembered: only such a worker may be reported to a lead as started. */
   private recordGrants(w: WorkerPort): WorkerPort {
-    return { ...w, spawn: async (a) => { const r = await w.spawn(a); this.requests.grant(a.slot); return r; } };
+    return withGrants(w, (slot) => this.requests.grant(slot));
   }
 
   private settleWake(items: InboundItem[]): void {

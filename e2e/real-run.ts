@@ -94,9 +94,11 @@ async function runOnce(kind: Kind, logsRoot: string, minutes: number, label: str
   const sock = `swarm-real-${process.pid}-${kind}`;
   const dropSocket = () => { try { rmSync(join(process.env.TMUX_TMPDIR ?? "/tmp", `tmux-${process.getuid!()}`, sock), { force: true }); } catch { /* none */ } };
   let tw: Tuwunel | undefined;
-  const onExit = () => { spawnSync("tmux", ["-L", sock, "kill-server"]); dropSocket(); tw?.killNow(); };
+  const onExit = () => { spawnSync("tmux", ["-L", sock, "kill-server"]); dropSocket(); tw?.killNow(); rmSync(root, { recursive: true, force: true }); };
+  const onSignal = () => process.exit(130); // the exit hook cleans up
   process.on("exit", onExit);
-  cleanup.push(() => { process.off("exit", onExit); });
+  for (const s of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(s, onSignal);
+  cleanup.push(() => { process.off("exit", onExit); for (const s of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.off(s, onSignal); });
   cleanup.push(() => rmSync(root, { recursive: true, force: true }));
   const home = join(root, "home");
   mkdirSync(home);
@@ -223,7 +225,7 @@ project_daily_cost = 2
     const workersToml = join(root, "workers.toml");
     writeFileSync(workersToml, `[kind.${kind}]\ncommand = [${kindCmd.map((x) => JSON.stringify(x)).join(", ")}]\ncwd = "~/projects/workers/{name}"\n${kind === "claude" ? `[kind.claude.env]\nCLAUDE_CODE_DISABLE_AUTO_MEMORY = "1"\n` : ""}`);
     // The key reaches the worker's environment only for pi, which needs it to call its model; claude has its own login.
-    const agentdEnv: NodeJS.ProcessEnv = { PATH: process.env.PATH!, HOME: home, AGENTD_STATE: join(home, "state"), AGENTD_CONFIG: workersToml, AGENTD_GIT_BASE: base, AGENTD_TMUX_SOCKET: sock, ...(kind === "pi" ? { [MODEL.apiKeyEnv]: process.env[MODEL.apiKeyEnv] } : {}) };
+    const agentdEnv: NodeJS.ProcessEnv = { PATH: process.env.PATH!, HOME: home, AGENTD_STATE: join(home, "state"), AGENTD_CONFIG: workersToml, AGENTD_GIT_BASE: base, AGENTD_TMUX_SOCKET: sock, ...(kind === "claude" ? { USER: process.env.USER, LOGNAME: process.env.LOGNAME ?? process.env.USER, TMPDIR: process.env.TMPDIR } : {}), ...(kind === "pi" ? { [MODEL.apiKeyEnv]: process.env[MODEL.apiKeyEnv] } : {}) };
     cleanup.push(() => { spawnSync("tmux", ["-L", sock, "kill-server"]); dropSocket(); });
     const exec = (_cmd: string, a: string[], o: { timeoutMs: number; stdin?: string }) => new Promise<string>((resolve, reject) => {
       const child = execFile(process.execPath, [join(bin, "agentd.mjs"), "serve-ssh"], { env: { ...agentdEnv, SSH_ORIGINAL_COMMAND: a.map(shq).join(" ") }, timeout: o.timeoutMs }, (err, stdout, stderr) => {
@@ -286,7 +288,9 @@ user = "${LEAD}"
     console.log(`\n=== real run: worker kind ${kind} ===`);
     const ask = await owner.say(SIR, `${SA} ${ASK}`, { mentions: [SA] });
     mark("owner asked");
-    const seen = new Set<string>();
+    const gitOut = (...a: string[]) => { try { return execFileSync("git", ["--git-dir", bare, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); } catch { return ""; } };
+    const seen = new Map<string, number>(); // event id -> when this script first saw it (the rooms have no common clock)
+    const hashIn = (body: string) => { const h = gitOut("rev-parse", "main").trim(); return h.length === 40 && h !== seedSha && (body.includes(h) || body.includes(h.slice(0, 7))); };
     let lastNew = Date.now();
     let answerAt = 0;
     const deadline = t0 + minutes * 60_000;
@@ -297,7 +301,7 @@ user = "${LEAD}"
       for (const [room, ms] of [["sir", sir], ["work", work]] as const) {
         for (const m of ms) {
           if (seen.has(m.event_id)) continue;
-          seen.add(m.event_id);
+          seen.set(m.event_id, Date.now());
           lastNew = Date.now();
           log(`MSG ${room} ${m.sender.slice(0, m.sender.indexOf(":"))}${m.thread ? " (thread)" : ""} -> ${(m.mentions ?? []).map((x) => x.slice(0, x.indexOf(":"))).join(",") || "-"}: ${m.body.replace(/\n/g, " / ").slice(0, 400)}`);
           if (room === "sir" && m.sender === SA && !timeline.some((l) => l.includes("superagent first answer"))) mark("superagent first answer");
@@ -305,13 +309,14 @@ user = "${LEAD}"
           if (room === "sir" && m.sender === LEAD && /dispatch-input: worker-request/.test(m.body)) mark("lead sent worker_request");
           if (room === "sir" && m.sender === SA && /worker-answer/.test(m.body)) mark("superagent answered the request");
           if (room === "work" && m.sender === SLOT1 || room === "work" && m.sender === SLOT2) { mark("worker answered in the thread"); answerAt = Date.now(); }
-          if (room === "sir" && m.sender === LEAD && (m.mentions ?? []).includes(OWNER) && answerAt) mark("lead reported to the owner");
+          if (room === "sir" && m.sender === LEAD && answerAt && hashIn(m.body)) mark("lead reported the hash in #sir");
+          if (room === "sir" && (m.sender === LEAD || m.sender === SA) && (m.mentions ?? []).includes(OWNER) && answerAt && hashIn(m.body)) mark("owner told the hash");
         }
       }
       if (existsSync(join(dispatcherDir, "dispatch.jsonl"))) { const n = spawned(); if (n >= 1) mark("worker spawned"); if (n > 2) throw new Error(`more than two worker jobs were started (${n}): stopped`); }
-      const reported = timeline.some((l) => l.endsWith("lead reported to the owner"));
+      const told = timeline.some((l) => l.endsWith("owner told the hash")), reported = timeline.some((l) => l.endsWith("lead reported the hash in #sir"));
       const quiet = (Date.now() - lastNew) / 1000;
-      if (reported && quiet > 15) { await sa.lanes.idle(); await lead.lanes.idle(); break; }
+      if (told && reported && quiet > 20) { await sa.lanes.idle(); await lead.lanes.idle(); break; }
       if (answerAt && quiet > 150) { log("no new message for 150 s after the worker's answer: finishing"); break; }
       if (!answerAt && quiet > 300) { log("no new message for 300 s before any worker answer: finishing"); break; }
       if (Date.now() > deadline) { log(`hard timeout of ${minutes} minutes`); break; }
@@ -322,7 +327,6 @@ user = "${LEAD}"
     // ---- the checks ---------------------------------------------------------------------------------------------------------
     const sir = await owner.messages(SIR), work = await owner.messages(WORK);
     const slotName = SLOT1;
-    const gitOut = (...a: string[]) => { try { return execFileSync("git", ["--git-dir", bare, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); } catch { return ""; } };
     const saSteps = sa.ledger.steps(), leadSteps = lead.ledger.steps();
     const handoff = sir.find((m) => m.sender === SA && (m.mentions ?? []).includes(LEAD));
     const request = sir.find((m) => m.sender === LEAD && /dispatch-input: worker-request/.test(m.body));
@@ -333,9 +337,12 @@ user = "${LEAD}"
     const workerLog = usedSlot && existsSync(join(logs, `worker-${usedSlot}.log`)) ? readFileSync(join(logs, `worker-${usedSlot}.log`), "utf8") : "";
     const brief = work.find((m) => m.sender === SA && /Job /.test(m.body));
     const answer = work.find((m) => m.sender.includes("-w") && m.thread);
-    const report = [...sir].reverse().find((m) => m.sender === LEAD && (m.mentions ?? []).includes(OWNER));
     const head = gitOut("rev-parse", "main").trim();
     const helloBlob = gitOut("show", "main:HELLO.md");
+    const afterAnswer = (m: { event_id: string }) => answerAt > 0 && (seen.get(m.event_id) ?? 0) >= answerAt;
+    const hash = (m: { body: string }) => head.length === 40 && (m.body.includes(head) || m.body.includes(head.slice(0, 7)));
+    const leadReport = [...sir].reverse().find((m) => m.sender === LEAD && afterAnswer(m) && hash(m));
+    const ownerTold = [...sir].reverse().find((m) => (m.sender === LEAD || m.sender === SA) && (m.mentions ?? []).includes(OWNER) && afterAnswer(m) && hash(m));
     const commits = gitOut("log", "main", "--format=%H %s").trim().split("\n").filter(Boolean);
     console.log("");
     check("1. the superagent planned a step for the lead", saSteps.some((s) => s.owner === "lead:a") && !!handoff, `steps ${JSON.stringify(saSteps.map((s) => [s.id, s.owner, s.state]))}; asked the lead: ${handoff ? "yes" : "no"}`);
@@ -343,9 +350,9 @@ user = "${LEAD}"
     check("3. a slot was prepared", granted.length >= 1 && !!usedSlot && existsSync(join(slotDir(usedSlot), "scratch", ".git")), `worker_spawn ${spawnLines.map((l) => l.outcome).join(",") || "none"}; slot ${usedSlot ?? "none"}; clone ${usedSlot && existsSync(join(slotDir(usedSlot), "scratch", ".git")) ? "yes" : "no"}`);
     check("4. the worker received the brief", !!brief && /\bturn start\b/.test(workerLog) && /\bin @/.test(workerLog), `brief in the thread: ${brief ? "yes" : "no"}; runner log has 'in' and 'turn start': ${/\bturn start\b/.test(workerLog)}`);
     check("5. the worker's final answer was posted with the lead mentioned", !!answer && (answer.mentions ?? []).includes(LEAD), answer ? `${answer.body.replace(/\n/g, " / ").slice(0, 200)}` : "no answer");
-    check("6. the lead woke and reported to the owner", !!report, report ? report.body.replace(/\n/g, " / ").slice(0, 300) : "no report mentioning the owner");
+    check("6. the lead woke and reported in #sir (with the commit hash)", !!leadReport, leadReport ? leadReport.body.replace(/\n/g, " / ").slice(0, 300) : "no message of the lead in #sir carrying the hash");
     check("7. HELLO.md with the line is committed on main of the bare repository", helloBlob === "hello from the swarm\n" && commits.length === 2, `main ${head.slice(0, 12)}; commits ${commits.length}; HELLO.md ${JSON.stringify(helloBlob)}`);
-    check("7b. the commit hash was told to the owner", !!report && head.length === 40 && (report.body.includes(head) || report.body.includes(head.slice(0, 7))), report ? `report mentions ${head.slice(0, 7)}: ${report.body.includes(head.slice(0, 7))}` : "no report");
+    check("7b. the commit hash was told to the owner (a message mentioning the owner, from the lead or the superagent)", !!ownerTold, ownerTold ? `${ownerTold.sender.slice(0, ownerTold.sender.indexOf(":"))}: ${ownerTold.body.replace(/\n/g, " / ").slice(0, 200)}` : "no such message");
     check("8. at most two worker jobs", granted.length <= 2, `${granted.length} granted`);
     console.log(`\n  ledger (superagent): ${JSON.stringify(saSteps.map((s) => ({ id: s.id, title: s.title, owner: s.owner, state: s.state, done_when: s.done_when.type })))}`);
     console.log(`  ledger (lead):       ${JSON.stringify(leadSteps.map((s) => ({ id: s.id, title: s.title, owner: s.owner, state: s.state, done_when: s.done_when.type })))}`);
@@ -355,6 +362,8 @@ user = "${LEAD}"
     writeFileSync(join(logs, "ledgers.json"), JSON.stringify({ superagent: saSteps, lead: leadSteps, requests: lead.ledger.workerRequests() }, null, 1));
     if (existsSync(join(dispatcherDir, "dispatch.jsonl"))) cpSync(join(dispatcherDir, "dispatch.jsonl"), join(logs, "dispatch.jsonl"));
     for (const [n, dir] of [["sa", saState], ["lead", leadState]] as const) { try { cpSync(dir, join(logs, `${n}-state`), { recursive: true, filter: (p) => !/\.sock$|secret/.test(p) }); } catch { /* none */ } }
+    // the memories hold every run's transcript (messages and tool results of the model) and the agents' notes
+    for (const [n, dir] of [["sa", saMemory], ["lead", leadMemory]] as const) { try { cpSync(dir, join(logs, `${n}-memory`), { recursive: true, filter: (p) => !/\.git(\/|$)|index\.(sqlite|db)/.test(p) }); } catch { /* none */ } }
     writeFileSync(join(logs, "agentd.log"), agentdOut.join("\n") + "\n");
     writeFileSync(join(logs, "tuwunel-warn.log"), tw.log().split("\n").filter((l) => /WARN|ERROR/.test(l)).slice(-50).join("\n"));
     log(`seed ${seedSha}; bare main ${head}`);
