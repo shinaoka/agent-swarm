@@ -314,7 +314,7 @@ What wakes a run, and which **lane** it runs in:
 | --- | --- | --- |
 | a message in the owner's room | the message's thread | one run per thread; threads run in parallel |
 | a worker's message (to its lead) | the job's thread | same |
-| a lead's worker request (to the superagent) | that lead's request lane | one run per lead; requests from different leads in parallel |
+| a lead's worker request (to the superagent), a stalled request, or a worker that ended (`workerEnded`: **not wired yet**) | the **dispatch lane** (`job:dispatch`) | one run at a time; it takes every pending request together (a per-lead lane would let two leads' runs choose the same machine); a wake that arrives while one is waiting for its run adds nothing |
 | a scheduled job fired | that job | one run per job; if the last run is still going, this one is skipped |
 | a step became ready, or the stall check reported | the plan's thread | one run per thread, as above |
 
@@ -968,6 +968,7 @@ max_concurrent = { claude = 2, codex = 1 }
 
 [lead.koushi]
 repos          = ["org/koushi"]        # the only repositories cloned for this lead's workers
+upstream       = ["org/koushi-core"]   # may be cloned too, for reading only
 ```
 
 There are no worker quotas per lead: with several machines, only the
@@ -975,10 +976,15 @@ superagent can see where capacity is, and it moves it to where the work is.
 
 **Implementation decisions** (what the first implementation had to choose).
 
-- `dispatch.toml` also holds `[machine.*]` (local, or `ssh` and `key`), `[kind.*]` (machine, slots, rooms)
-  (the first implementation also had `[koushi] owner_dir` and a Koushi template per kind; both go with the appservice). An optional `cwd_root` existed too. A kind is known only if a `[kind.*]`
-  defines it; `max_concurrent` may not exceed a kind's slots; `cwd_under` is required and absolute. A broken file
-  stops the dispatcher.
+- `dispatch.toml` also holds `[machine.*]` (local, or `ssh` and `key`) and `[kind.*]` (machine, slots, rooms). The
+  first implementation also had `[koushi] owner_dir` and a Koushi template per kind; both go with the appservice. A kind
+  is known only if a `[kind.*]` defines it; `max_concurrent` may not exceed a kind's slots. What a lead may clone is
+  `[lead.<name>] repos`, not a working-directory rule (the first implementation had `cwd_under` and `cwd_root`). A
+  broken file stops the dispatcher.
+- **Where the dispatcher learns which slots exist.** From the `slots` of each `[kind.*]`: the local part of the slot
+  account is the slot's name (`@mac1-w1:<server>` is `mac1-w1`), and the kind's `machine` is where it runs. The
+  superagent reads the same names in `machines.toml`, which lists each machine's kinds and slots; the two files are kept
+  in step by the owner (they are read by different processes on purpose).
 - A caller is identified by a per-caller secret file (`callers/<caller>.secret`).
 - `needs_owner` is an approval token the owner creates (`--dispatcher --approve kind:name`), for one kind and name, one
   use, 24 hours.
@@ -987,8 +993,47 @@ superagent can see where capacity is, and it moves it to where the work is.
   profile is involved.
 - The agent is stopped before its access token is revoked, and its record is written before it is started, so a crash
   leaves a record the dispatcher can reconcile. It relies on `agentd list --json`.
-- `[lead.*]` and the slot directory preparation are new and not implemented yet; they replace `cwd_under` and
-  `cwd_root`.
+- `[lead.<name>]` is `repos` (required: the repositories that may be cloned for that lead's workers), optionally
+  `upstream` (cloned for reading only), `room` (the lead's work room, `#sir-<lead>`) and `user` (the lead's Matrix
+  account). A spawn that names a `lead` is checked against that lead's lists: any other repository is refused with
+  `repo_not_allowed`, an unknown lead with `unknown_lead`. The worker's profile gets the kind's rooms plus `room`, and the
+  kind's senders plus `user` (so the lead and the superagent can wake it). A key such as `max_concurrent` in `[lead.*]`
+  stops the dispatcher: there is no per-lead quota. Repositories are cloned only for a worker that has a lead.
+- **The dispatcher picks nothing.** `worker_spawn` takes `kind`, `slot`, `lead` and `repos`. The slot is the worker's
+  name, its Matrix account, its agentd session and its directory `~/projects/workers/<slot>/`. A slot that is not known
+  is refused with `unknown_slot`, one that belongs to another kind (and so another machine) with `slot_kind_mismatch`, one with a
+  worker running with `slot_busy`; no other slot is tried, and Koushi's refusal of the chosen slot (`koushi_slot_held`) is
+  passed on as it is. The slot's record of an ended worker is replaced by the next job's.
+- **Not yet implemented:** the slot directory's preparation (emptying, mirrors, clones, build cache). The dispatcher checks
+  the repositories and records them; it does not clone yet. The spawn gate enforces the allow-list; preparing the slot
+  (clones, mirrors, facts) is part B (#8). `read_only` on a record is a label, not enforcement: when #8 clones an
+  `upstream` repository, the worker's clone must carry **no push credential** (read-only token, push URL disabled).
+- **`lead` is the caller's word.** The superagent names the lead in `worker_spawn`, so it can name any lead's repositories
+  for any request; there is no tie between a request and a spawn. That is within the trust model (the superagent is the
+  dispatcher's caller). A stale book costs at most one rollback, and an unreachable agentd leaves the book as it was.
+- **The request, in `#sir`.** `worker_request` (kind, repo, step, `priority` 1 to 9 with 1 the most urgent and 5 the
+  default, brief) posts a message that starts with the line `dispatch-input: worker-request`, then `lead:`, `kind:`,
+  `repo:`, `step:` and `priority:` lines, a blank line and the brief, mentioning the superagent. Its Matrix event id is
+  the request's id. The request is also an event on the **lead's own ledger** (`worker_requested`, then
+  `worker_request_answered`): a lead's ledger is the record of what that lead waits for and survives its restart, and no
+  lead writes another's. The superagent's program keeps its own queue (`worker-requests.json` in its state directory),
+  built from the messages, so a replayed feed adds nothing twice. The lead's tool does not post a request identical to one
+  still open; it names the open one.
+- **The answer.** The dispatch run answers with `dispatch_answer` (`started` with the worker's name, `waiting` with a
+  reason and `look_again_minutes`, or `refused` with a reason). The program posts it in the room and thread of the
+  request, mentioning the lead, and its first line (`lead-input: worker-answer <id> <outcome>`) lets the lead's program
+  close the request on its ledger before the lead reads it. `started` and `refused` close a request; `waiting` keeps it
+  open with its time.
+- **Order and stall.** `dispatch_pending` and the run's context list the open requests by priority, then age. The stall
+  check reports a request never answered after ten minutes, and one waiting past the time it was given, by waking the
+  dispatch lane with that report. A priority is the request's own: steps have no priority field until the ledger v2.
+- **Waking on a worker end.** `Daemon.workerEnded(worker, finished|died)` is the entry point (the superagent's side of the
+  `wakeForWorker` the leads have); nothing calls it yet (`Dispatcher.reconcile` runs in the dispatcher's process, which has no channel to the superagent), so the
+  `waiting` answer does not promise a sooner look and the stall tick is the only wake after a wait. It wakes the lane only when a request is
+  open, and only once while the lane's wake is unanswered.
+- **`machines.toml`** (project configuration, read by the superagent, no secrets: the dispatcher alone has keys) is the
+  machine and slot inventory the dispatch run chooses from: per machine a note, the kinds it suits and its `slots`. It is
+  optional.
 
 ### Where permissions are enforced
 

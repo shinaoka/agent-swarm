@@ -22,8 +22,9 @@ import { buildContext } from "./session.js";
 import { Spend } from "./spend.js";
 import { cursorState, jobState, spendState } from "./state.js";
 import { SubagentRunner } from "./subagents.js";
-import { LeadContext, MergePort, WorkerRequestPort } from "./tools/context.js";
+import { LeadContext, MergePort } from "./tools/context.js";
 import { buildLeadTools } from "./tools/index.js";
+import { parseAnswer } from "./worker-requests.js";
 import { Clock, Inbox, ensureDir, sleep, stamp, systemClock } from "./util.js";
 
 /** Where a lead's memory lives unless `--memory` says otherwise: `<project>-lead-<name>`, next to the configuration. */
@@ -81,8 +82,7 @@ export interface LeadOptions {
   resolveModel?: (spec: string) => Model<any>;
   streamFn?: StreamFn;
   clock?: Clock;
-  /** Items 2 and 3 of the leads brief. Absent: `worker_request` and `pr_merge` answer "not available yet". */
-  workerRequests?: WorkerRequestPort;
+  /** Absent: `pr_merge` uses the lead's own-repository merger. */
   merges?: MergePort;
   log?: (m: string) => void;
 }
@@ -163,11 +163,14 @@ export class LeadDaemon {
   private resolve: (spec: string) => Model<any>;
   private counter = 0;
   private ownerEventIds = new Set<string>();
+  /** The superagent's Matrix id (the project's account), before this lead's own account replaces it in `cfg`. */
+  private superagentId: string;
 
   constructor(private o: LeadOptions) {
     this.clock = o.clock ?? systemClock;
     this.log = o.log ?? ((m) => console.error(`[lead ${o.lead}] ${m}`));
     const base = loadConfig(o.configDir);
+    this.superagentId = base.project.matrix.accountId;
     this.lead = loadLead(o.configDir, o.lead, base.project);
     // A lead may run as its own Matrix account; everything that signs its messages reads it from the project's block.
     this.cfg = this.lead.accountId ? { ...base, project: { ...base.project, matrix: { ...base.project.matrix, accountId: this.lead.accountId } } } : base;
@@ -321,7 +324,10 @@ export class LeadDaemon {
       if (msg.body === null) return this.finish(entry);
       const root = m.threadRoot ?? m.eventId;
       const fromOwner = m.senderId === matrix.ownerId;
-      const { kind, text } = classify(msg.body, fromOwner);
+      // The superagent's answer to a worker request: the program records it on the ledger before the lead reads it.
+      const answer = m.senderId === this.superagentId ? parseAnswer(msg.body) : undefined;
+      if (answer && answer.outcome !== "waiting") this.ledger.answerWorkerRequest(answer.id, answer.outcome, answer.text.slice(0, 500), "superagent");
+      const { kind, text } = classify(answer ? answer.text : msg.body, fromOwner);
       this.threadLog.add(root, { eventId: m.eventId, senderId: m.senderId, timestampMs: m.timestampMs, body: msg.body, from: fromOwner ? "owner" : "other" });
       // What the owner says is an instruction, recorded verbatim like the superagent's; what others say is data.
       if (fromOwner && !this.ownerEventIds.has(m.eventId)) {
@@ -441,7 +447,7 @@ export class LeadDaemon {
       },
       reader: { prDiff: (r, n) => this.gh.prDiff(r, n), prDiscussion: (r, n) => this.gh.prDiscussion(r, n), ciLogs: (r, n) => this.gh.ciLogs(r, n), repoFile: (r, p, ref) => this.gh.repoFile(r, p, ref) },
       repos: this.lead.repos, upstream: this.lead.upstream,
-      subagents: this.subagents, scratchDir, workerRequests: this.o.workerRequests, merges: this.o.merges ?? new OwnRepoMerger({ repos: this.lead.repos, gh: this.gh }),
+      subagents: this.subagents, scratchDir, superagentId: this.superagentId, merges: this.o.merges ?? new OwnRepoMerger({ repos: this.lead.repos, gh: this.gh }),
       onOwnerReply: () => { replies++; },
     };
     const started = this.clock();

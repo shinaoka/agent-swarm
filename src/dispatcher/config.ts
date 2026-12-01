@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, resolve, sep } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { parse } from "smol-toml";
 
 /** A machine `agentd` runs on: this one, or one reached over SSH with a key only the dispatcher holds. */
@@ -31,21 +31,36 @@ export interface CallerRules {
   mayStart: string[];
   /** A kind with no entry is limited only by its slots. */
   maxConcurrent: Record<string, number>;
-  cwdUnder: string;
   needsOwner: string[];
+}
+
+/**
+ * `[lead.<name>]`: which repositories may be cloned for one lead's workers, and the room and account that let the lead
+ * and its workers reach each other. There is deliberately no quota here: capacity belongs to kinds and machines.
+ */
+export interface LeadRules {
+  name: string;
+  /** The lead's own repositories (`owner/name`): the only ones cloned for its workers to change. */
+  repos: string[];
+  /** The lead's upstream repositories: cloned for reading only. */
+  upstream: string[];
+  /** The lead's work room (`#sir-<lead>`): its workers are invited to it. */
+  room?: string;
+  /** The lead's Matrix account: it may wake its workers, besides the kind's senders (the superagent). */
+  user?: string;
 }
 
 export interface DispatchConfig {
   /** Koushi's `owner_dir`: `owner.sock`, `delegate.json`, `delegate.secret`. */
   koushiOwnerDir: string;
-  /** When set, every caller's `cwd_under` must lie inside it. */
-  cwdRoot?: string;
   machines: Record<string, MachineConfig>;
   kinds: Record<string, KindConfig>;
   callers: Record<string, CallerRules>;
+  leads: Record<string, LeadRules>;
 }
 
 const NAME = /^[a-z][a-z0-9_-]{0,31}$/;
+const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const MATRIX_USER = /^@[^\s:]+:[^\s]+$/;
 const MATRIX_ROOM = /^[!#][^\s:]+:[^\s]+$/;
 const SSH_HOST = /^[A-Za-z0-9_][A-Za-z0-9_.@:-]*$/;
@@ -58,13 +73,6 @@ const fail = (msg: string): never => {
 /** `~` and `~/x` to the home directory. */
 export function expandHome(p: string, home: string): string {
   return p === "~" ? home : p.startsWith("~/") ? join(home, p.slice(2)) : p;
-}
-
-/** Whether `child` is `root` or inside it, by path segments (`/a/bc` is not under `/a/b`). */
-export function isUnder(root: string, child: string): boolean {
-  const r = resolve(root);
-  const c = resolve(child);
-  return c === r || c.startsWith(r.endsWith(sep) ? r : r + sep);
 }
 
 function noExtra(where: string, t: Record<string, unknown>, allowed: string[]): void {
@@ -105,11 +113,10 @@ export function parseDispatch(text: string, opts: { home?: string } = {}): Dispa
   } catch (e) {
     return fail(`not valid TOML: ${(e as Error).message}`);
   }
-  noExtra("top level", t, ["koushi", "cwd_root", "machine", "kind", "caller"]);
+  noExtra("top level", t, ["koushi", "machine", "kind", "caller", "lead"]);
 
   const koushiOwnerDir = absolutePath(table(t.koushi ?? fail("[koushi] is required (owner_dir)"), "[koushi]").owner_dir, "koushi.owner_dir", home);
   noExtra("[koushi]", t.koushi, ["owner_dir"]);
-  const cwdRoot = t.cwd_root === undefined ? undefined : absolutePath(t.cwd_root, "cwd_root", home);
 
   const machines: Record<string, MachineConfig> = {};
   for (const [name, raw] of Object.entries(table(t.machine ?? {}, "[machine]"))) {
@@ -127,6 +134,7 @@ export function parseDispatch(text: string, opts: { home?: string } = {}): Dispa
 
   const kinds: Record<string, KindConfig> = {};
   const slotOwner = new Map<string, string>();
+  const slotNames = new Set<string>();
   for (const [name, raw] of Object.entries(table(t.kind ?? {}, "[kind]"))) {
     if (!NAME.test(name)) fail(`kind name "${name}" is not a lower-case name`);
     const k = table(raw, `[kind.${name}]`);
@@ -138,6 +146,11 @@ export function parseDispatch(text: string, opts: { home?: string } = {}): Dispa
       const other = slotOwner.get(s);
       if (other) fail(`slot ${s} belongs to kind ${other} and kind ${name}: a slot serves one kind`);
       slotOwner.set(s, name);
+      // The slot's name (the account's local part) is also its agentd session and its directory.
+      const slotName = s.slice(1, s.indexOf(":"));
+      if (!NAME.test(slotName)) fail(`kind.${name}.slots: "${s}": the slot name "${slotName}" is not a lower-case name (it is also the agentd session and the directory)`);
+      if (slotNames.has(slotName)) fail(`slot name ${slotName} is used twice`);
+      slotNames.add(slotName);
     }
     const rooms = strings(k.rooms, `kind.${name}.rooms`, { pattern: MATRIX_ROOM, patternName: "a Matrix room id" });
     const spaces = strings(k.spaces, `kind.${name}.spaces`, { pattern: MATRIX_ROOM, patternName: "a Matrix space id" });
@@ -153,7 +166,7 @@ export function parseDispatch(text: string, opts: { home?: string } = {}): Dispa
     if (!NAME.test(name)) fail(`caller name "${name}" is not a lower-case name`);
     const c = table(raw, `[caller.${name}]`);
     const where = `caller.${name}`;
-    noExtra(`[${where}]`, c, ["may_start", "max_concurrent", "cwd_under", "needs_owner"]);
+    noExtra(`[${where}]`, c, ["may_start", "max_concurrent", "needs_owner"]);
     const known = (list: string[], what: string) => { for (const k of list) if (!kinds[k]) fail(`${where}.${what}: unknown kind "${k}" (defined: ${Object.keys(kinds).join(", ") || "none"})`); };
     const mayStart = strings(c.may_start, `${where}.may_start`);
     known(mayStart, "may_start");
@@ -168,13 +181,25 @@ export function parseDispatch(text: string, opts: { home?: string } = {}): Dispa
       if (n > kinds[k].slots.length) fail(`${where}.max_concurrent.${k} = ${n} can never be reached: kind ${k} has ${kinds[k].slots.length} slot(s)`);
       maxConcurrent[k] = n;
     }
-    // Required even for a caller that starts nothing: the rule "where" must never default to "anywhere".
-    const cwdUnder = absolutePath(c.cwd_under, `${where}.cwd_under`, home);
-    if (cwdRoot && !isUnder(cwdRoot, cwdUnder)) fail(`${where}.cwd_under ${cwdUnder} is outside cwd_root ${cwdRoot}`);
-    callers[name] = { name, mayStart, maxConcurrent, cwdUnder, needsOwner };
+    callers[name] = { name, mayStart, maxConcurrent, needsOwner };
   }
   if (!Object.keys(callers).length) fail("no [caller.*]: nobody could start anything");
-  return { koushiOwnerDir, ...(cwdRoot ? { cwdRoot } : {}), machines, kinds, callers };
+
+  const leads: Record<string, LeadRules> = {};
+  for (const [name, raw] of Object.entries(table(t.lead ?? {}, "[lead]"))) {
+    if (!NAME.test(name)) fail(`lead name "${name}" is not a lower-case name`);
+    const l = table(raw, `[lead.${name}]`);
+    const where = `lead.${name}`;
+    // No max_concurrent here: with several machines only the superagent sees where capacity is, and a per-lead quota would strand it.
+    noExtra(`[${where}]`, l, ["repos", "upstream", "room", "user"]);
+    const repos = strings(l.repos, `${where}.repos`, { min: 1, pattern: REPO, patternName: "a repository (owner/name)" });
+    const upstream = strings(l.upstream, `${where}.upstream`, { pattern: REPO, patternName: "a repository (owner/name)" });
+    for (const r of upstream) if (repos.includes(r)) fail(`${where}: ${r} is both its own and upstream`);
+    if (l.room !== undefined && (typeof l.room !== "string" || !MATRIX_ROOM.test(l.room))) fail(`${where}.room must be a Matrix room id`);
+    if (l.user !== undefined && (typeof l.user !== "string" || !MATRIX_USER.test(l.user))) fail(`${where}.user must be a Matrix user id`);
+    leads[name] = { name, repos, upstream, ...(l.room ? { room: l.room } : {}), ...(l.user ? { user: l.user } : {}) };
+  }
+  return { koushiOwnerDir, machines, kinds, callers, leads };
 }
 
 export function loadDispatch(file: string, opts: { home?: string } = {}): DispatchConfig {

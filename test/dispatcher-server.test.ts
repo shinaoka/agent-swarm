@@ -61,8 +61,8 @@ describe("the dispatcher's socket", () => {
     const b = await boot(async () => ({ outcome: "refused", reason: "concurrency_limit", message: "3rd claude" }));
     const c = await connect(b.dir);
     await c.say({ type: "hello", caller: "superagent", secret: b.secret("superagent") });
-    expect(await c.say({ id: 7, request: "worker_spawn", args: { kind: "claude", name: "a" } })).toEqual({ id: 7, ok: false, reason: "concurrency_limit", message: "3rd claude" });
-    expect(b.lines()).toMatchObject([{ request: "worker_spawn", args: { kind: "claude", name: "a" }, outcome: "refused", reason: "concurrency_limit" }]);
+    expect(await c.say({ id: 7, request: "worker_spawn", args: { kind: "claude", slot: "w1" } })).toEqual({ id: 7, ok: false, reason: "concurrency_limit", message: "3rd claude" });
+    expect(b.lines()).toMatchObject([{ request: "worker_spawn", args: { kind: "claude", slot: "w1" }, outcome: "refused", reason: "concurrency_limit" }]);
   });
 
   it("a process holding the superagent's secret cannot speak as another caller", async () => {
@@ -87,14 +87,14 @@ describe("the dispatcher's socket", () => {
     const b = await boot(async (_c, request) => (request === "worker_send" ? { outcome: "granted", result: "ok" } : { outcome: "refused", reason: "needs_owner", message: "m" }));
     const c = await connect(b.dir);
     await c.say({ type: "hello", caller: "superagent", secret: b.secret("superagent") });
-    await c.say({ id: 1, request: "worker_spawn", args: { kind: "advisor", name: "k", approval: "TOKEN-123", secret: "SNEAKY" } });
+    await c.say({ id: 1, request: "worker_spawn", args: { kind: "advisor", slot: "k", approval: "TOKEN-123", secret: "SNEAKY" } });
     await c.say({ id: 2, request: "worker_send", args: { name: "k", text: "my password is hunter2" } });
     const bad = await connect(b.dir);
     await bad.say({ type: "hello", caller: "superagent", secret: "GUESSED-SECRET" });
     const raw = readFileSync(b.auditFile, "utf8");
     for (const s of ["TOKEN-123", "SNEAKY", "hunter2", "GUESSED-SECRET", b.secret("superagent"), b.secret("other")]) expect(raw).not.toContain(s);
     expect(b.lines().find((l) => l.request === "worker_send").args).toEqual({ name: "k", text_length: 22 });
-    expect(b.lines().find((l) => l.request === "worker_spawn").args).toEqual({ kind: "advisor", name: "k", approval: "present" });
+    expect(b.lines().find((l) => l.request === "worker_spawn").args).toEqual({ kind: "advisor", slot: "k", approval: "present" });
   });
 
   it("serves one request at a time, so a limit cannot be raced", async () => {

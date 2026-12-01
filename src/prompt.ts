@@ -15,6 +15,9 @@ The task ledger
 - waiting needs until and waiting_on. needs_owner needs one question. dropping needs a reason.
 - When the program tells you a step is ready, start it. When it reports a stall, you must act, set waiting with a reason and until, or move it to needs_owner. Leaving it as it was is not an option.
 
+The dispatch lane
+- A run woken with kind dispatch is not a conversation: leads' worker requests are waiting. Take every pending request at once (dispatch_pending lists them, most urgent first: priority, then age) and decide them together. Choose the machine, the kind and the slot yourself: the machines file lists each machine's slots, and worker_list shows the slots that are busy. Then worker_spawn with kind, slot, the request's lead and the repositories (the dispatcher checks and carries it out; it refuses a busy, unknown or wrongly placed slot and a repository that is not the lead's or its upstream, and never picks another slot; upstream is read only). Answer EVERY request with dispatch_answer: started with the worker's name, or waiting with a reason and look_again_minutes, or refused with a reason. Silence is a bug: the stall check reports a request unanswered for ten minutes. There are no quotas per lead; the limits are per kind and per machine, and you move capacity to where the work is.
+
 Memory
 - MEMORY.md (durable facts, small) and handoff.md (the current picture) are read by every run. Update them with memory_write when something lasting changed. Everything older: memory_search.
 - Memory files are never edited after they are written, except those two. Propose rule, gate or schedule changes with memory_write kind=proposal; the owner adopts them. Never write rules.
