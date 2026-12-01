@@ -37,13 +37,14 @@ describe("ledger rules", () => {
     expect(() => l.setState("p1.1", "active", { actor: "superagent" })).toThrow("cannot change");
   });
 
-  it("owner_confirms needs an event that is the owner's", () => {
+  it("owner_confirms: a model cannot write done at all, whatever it cites", () => {
     const l = mk();
     l.ownerEvents = (id) => id === "$owner1";
     l.createPlan({ title: "x", steps: [{ title: "a", done_when: { type: "owner_confirms" } }] }, "superagent");
     l.setState("p1.1", "active", { actor: "superagent" });
-    expect(() => l.setState("p1.1", "done", { actor: "superagent", evidence: "$forged" })).toThrow("owner's Matrix event");
-    expect(l.setState("p1.1", "done", { actor: "superagent", evidence: "$owner1" }).state).toBe("done");
+    expect(() => l.setState("p1.1", "done", { actor: "superagent", evidence: "$forged" })).toThrow("only the program writes done");
+    expect(() => l.setState("p1.1", "done", { actor: "superagent", evidence: "$owner1" })).toThrow("only the program writes done");
+    expect(l.step("p1.1")!.state).toBe("active");
   });
 
   it("waiting needs until in the future and waiting_on; needs_owner needs a question; dropping needs a reason", () => {

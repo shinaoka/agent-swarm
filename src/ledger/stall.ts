@@ -8,7 +8,7 @@ import { Step } from "./types.js";
 export interface StallItem {
   kind:
     | "until_passed" | "silent" | "pr_ready_not_merged" | "ci_red" | "ready_not_started" | "instruction_without_task"
-    | "park_review_due" | "no_closing_reference" | "ready_unattended" | "worker_gone";
+    | "park_review_due" | "changes_requested" | "no_closing_reference" | "ready_unattended" | "worker_gone";
   /** step id, or the instruction's event id */
   id: string;
   /** the thread to wake, when known */
@@ -48,6 +48,12 @@ export async function stallCheck(
     // The worker is gone: the ball is with the owner of the step, and the next check says so again.
     if (open && s.state !== "parked" && ledger.observed.get(s.id)?.workerAlive === false && typeof s.handle?.worker === "string") {
       stalled.push({ kind: "worker_gone", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: worker ${s.handle.worker} no longer runs; the ball is with ${s.owner} (${ledger.derive(s).why})` });
+    }
+    // A stored wait, park or question hides nothing: a PR that is red or has changes requested is reported whatever the step says.
+    if (open && (s.state === "waiting" || s.state === "parked" || s.state === "needs_owner")) {
+      const p = ledger.observed.get(s.id)?.pr;
+      if (p?.state === "open" && p.checks === "failure") stalled.push({ kind: "ci_red", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: CI of its PR is red although the step is ${s.state}; ${ledger.derive(s).why}` });
+      else if (p?.state === "open" && p.reviewDecision === "CHANGES_REQUESTED") stalled.push({ kind: "changes_requested", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: changes were requested on its PR although the step is ${s.state}; ${ledger.derive(s).why}` });
     }
     if (s.state === "parked" && s.parked && Date.parse(s.parked.review_at) <= t) {
       stalled.push({ kind: "park_review_due", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: parked (${s.parked.reason}), review date ${s.parked.review_at} has passed` });

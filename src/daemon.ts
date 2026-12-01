@@ -7,7 +7,7 @@ import { CustomModel, LoadedConfig, loadConfig } from "./config.js";
 import { GateRunner, gateExitCode, makeGateRunner } from "./gates/run.js";
 import { GhCli, GithubApi, GithubReader, HttpRegistry, PackageRegistry } from "./github.js";
 import { Lanes } from "./lanes.js";
-import { World } from "./ledger/checks.js";
+import { World, workerAliveFrom } from "./ledger/checks.js";
 import { buildDigest } from "./ledger/digest.js";
 import { loadKinds } from "./ledger/kinds.js";
 import { Ledger } from "./ledger/ledger.js";
@@ -111,9 +111,10 @@ export class Daemon {
     this.gh = o.gh ?? new GhCli(o.ghTimeoutMs);
     for (const i of this.memory.instructions()) this.ownerEventIds.add(i.event_id);
     this.ledger.ownerEvents = (id) => this.ownerEventIds.has(id);
+    this.ledger.ownerEventLookup = (id) => { const i = this.memory.instructions().find((x) => x.event_id === id); return i ? { thread: i.thread, time: i.time, body: i.body } : undefined; };
 
     const gateRunner = o.gateRunner ?? makeGateRunner(o.configDir, this.gh, this.cfg.project.github.members);
-    this.world = { gh: this.gh, packages: o.packages ?? new HttpRegistry(), gate: gateExitCode(gateRunner) };
+    this.world = { gh: this.gh, packages: o.packages ?? new HttpRegistry(), gate: gateExitCode(gateRunner), ...(o.workers ? { workerAlive: workerAliveFrom(o.workers, this.clock) } : {}) };
     const resolve = o.resolveModel ?? ((spec: string) => defaultResolveModel(spec, this.cfg.project.custom));
 
     this.subagents = new SubagentRunner({

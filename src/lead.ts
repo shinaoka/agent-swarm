@@ -85,6 +85,8 @@ export interface LeadOptions {
   /** Items 2 and 3 of the leads brief. Absent: `worker_request` and `pr_merge` answer "not available yet". */
   workerRequests?: WorkerRequestPort;
   merges?: MergePort;
+  /** Whether one of the lead's workers still runs. Absent (it is, until `worker_request` lands): the dead-worker rows of the ledger are not live for a lead. */
+  workerAlive?: World["workerAlive"];
   log?: (m: string) => void;
 }
 
@@ -180,13 +182,14 @@ export class LeadDaemon {
     this.ledger = new Ledger(o.memoryDir, this.clock, { scope: `lead:${o.lead}`, kinds: loadKinds(o.configDir) });
     for (const i of this.memory.instructions()) this.ownerEventIds.add(i.event_id);
     this.ledger.ownerEvents = (id) => this.ownerEventIds.has(id);
+    this.ledger.ownerEventLookup = (id) => { const i = this.memory.instructions().find((x) => x.event_id === id); return i ? { thread: i.thread, time: i.time, body: i.body } : undefined; };
     this.cursors = cursorState(o.stateDir);
     this.spend = new Spend(spendState(o.stateDir), this.clock);
     this.threadLog = new ThreadLog(o.stateDir);
     this.gh = o.gh ?? new GhCli(o.ghTimeoutMs);
     this.resolve = o.resolveModel ?? ((spec) => defaultResolveModel(spec, this.cfg.project.custom));
     const gateRunner = o.gateRunner ?? makeGateRunner(o.configDir, this.gh, this.cfg.project.github.members);
-    this.world = { gh: this.gh, packages: o.packages ?? new HttpRegistry(), gate: gateExitCode(gateRunner) };
+    this.world = { gh: this.gh, packages: o.packages ?? new HttpRegistry(), gate: gateExitCode(gateRunner), ...(o.workerAlive ? { workerAlive: o.workerAlive } : {}) };
     // The same Scheduler class as the superagent's, with the one internal job a lead needs: the check of its own ledger.
     this.scheduler = new Scheduler({
       memory: this.memory, state: jobState(o.stateDir), clock: this.clock, runGate: gateRunner, log: this.log,
@@ -344,6 +347,16 @@ export class LeadDaemon {
     }
   }
 
+  /** `lead:<id>` for the sender that is a lead's own Matrix account, else the sender's Matrix id as it is. */
+  private askerName(sender: string): string {
+    const dir = join(this.o.configDir, "leads");
+    for (const f of existsSync(dir) ? readdirSync(dir).filter((n) => n.endsWith(".toml")).sort() : []) {
+      const id = f.slice(0, -5);
+      try { if (loadLead(this.o.configDir, id, this.cfg.project).accountId === sender) return `lead:${id}`; } catch { /* a lead file that does not load names nobody */ }
+    }
+    return sender;
+  }
+
   /**
    * Add the step a request asks for to this lead's own ledger, once per request message. Only a repository of this
    * lead can be asked for. Returns a line for the run that says what was recorded, or why not.
@@ -351,6 +364,9 @@ export class LeadDaemon {
   private recordRequest(eventId: string, sender: string, text: string, thread: string): string {
     const r = parseUpstreamRequest(text);
     if (typeof r === "string") return `(Not recorded in your ledger: ${r}.)`;
+    // The sender says who asks, not the body; and the asker does not choose a completion the program cannot check on its own.
+    if (["owner_confirms", "gate", "children_done"].includes(r.done_when.type)) return `(Not recorded in your ledger: a request cannot be completed by ${r.done_when.type}; name something the program can look at, such as an issue or a PR.)`;
+    r.from = this.askerName(sender);
     if (!this.lead.repos.includes(r.repo)) return `(Not recorded in your ledger: ${r.repo} is not one of your repositories.)`;
     const have = this.ledger.steps().find((s) => s.requested_by?.event === eventId);
     if (have) return `(Already recorded as step ${have.id}.)`;

@@ -42,11 +42,17 @@ function authorBall(s: Step, o?: Observation): { ball: string; why: string } {
 export function derive(s: Step, w: DeriveWorld, depth = 0): Derivation {
   if (s.state === "done") return { state: "done", ball: null, why: "the program checked the condition" };
   if (s.state === "dropped") return { state: "dropped", ball: null, why: s.dropped?.reason ?? "dropped" };
-  if (s.state === "parked") return { state: "parked", ball: s.owner, why: `parked until ${s.parked?.review_at}: ${s.parked?.reason}` };
-  if (s.state === "needs_owner") return { state: "needs_owner", ball: "owner", why: s.question ?? "waits for the owner" };
-  if (s.state === "waiting") return { state: "waiting", ball: s.waiting?.on ?? s.owner, why: `waiting until ${s.waiting?.until}` };
-
   const o = w.observation(s.id);
+  // A stored wait, park or question does not hide a PR that needs its author: red CI or requested changes are the author's now.
+  const broken = o?.pr?.state === "open" && (o.pr.checks === "failure" || o.pr.reviewDecision === "CHANGES_REQUESTED")
+    ? (o.pr.checks === "failure" ? "CI red" : "changes requested") : undefined;
+  if (s.state === "parked" || s.state === "waiting") {
+    if (broken) { const a = authorBall(s, o); return { state: "review", ball: a.ball, why: `${broken} although stored as ${s.state}: ${a.why}` }; }
+    if (s.state === "parked") return { state: "parked", ball: s.owner, why: `parked until ${s.parked?.review_at}: ${s.parked?.reason}` };
+    return { state: "waiting", ball: s.waiting?.on ?? s.owner, why: `waiting until ${s.waiting?.until}` };
+  }
+  if (s.state === "needs_owner") return { state: "needs_owner", ball: "owner", why: `${s.question ?? "waits for the owner"}${broken ? ` (and the PR has ${broken})` : ""}` };
+
   if (o?.pr) {
     if (o.pr.state === "merged") return { state: "active", ball: "program", why: "the PR is merged; the program settles the step at its next check" };
     if (o.pr.state === "closed") return { state: "active", ball: s.owner, why: "the PR was closed without merging" };
@@ -59,7 +65,7 @@ export function derive(s: Step, w: DeriveWorld, depth = 0): Derivation {
     if (o.pr.draft || o.pr.checks === "failure" || o.pr.reviewDecision === "CHANGES_REQUESTED") {
       return { state: "review", ...authorBall(s, o), why: `${o.pr.draft ? "draft" : o.pr.checks === "failure" ? "CI red" : "changes requested"}: ${authorBall(s, o).why}` };
     }
-    if (o.pr.reviewDecision === "APPROVED" && o.pr.checks === "success") return { state: "review", ball: s.owner, why: "approved and green: whoever merges" };
+    if (o.pr.reviewDecision === "APPROVED" && (o.pr.checks === "success" || o.pr.checks === "none")) return { state: "review", ball: s.owner, why: `approved${o.pr.checks === "none" ? " (no CI)" : " and green"}: whoever merges` };
     return { state: "review", ball: "reviewer", why: "the PR waits for review" };
   }
 

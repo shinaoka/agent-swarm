@@ -15,6 +15,26 @@ export interface World {
   workerAlive?: (name: string) => boolean | Promise<boolean>;
 }
 
+/**
+ * Whether a worker runs, from the worker table the superagent's `worker_list` shows (`name kind state ...`, tab or space
+ * separated; state `running`). A worker that is not listed is gone. The table is asked once per ten seconds, not per step.
+ */
+export function workerAliveFrom(port: { list(): Promise<string> }, clock: () => Date, ttlMs = 10_000): NonNullable<World["workerAlive"]> {
+  let cache: { at: number; running: Set<string> } | undefined;
+  return async (name) => {
+    const now = clock().getTime();
+    if (!cache || now - cache.at >= ttlMs || now < cache.at) {
+      const running = new Set<string>();
+      for (const line of (await port.list()).split("\n")) {
+        const t = line.trim().split(/\s+/);
+        if (t.length >= 3 && t[2] === "running") running.add(t[0]);
+      }
+      cache = { at: now, running };
+    }
+    return cache.running.has(name);
+  };
+}
+
 /** Evaluate a typed completion condition against the world. Never throws: errors are `met: false`. */
 export async function checkCondition(d: DoneWhen, world: World, ledger: Ledger, step?: Step): Promise<CheckResult> {
   try {
@@ -55,6 +75,8 @@ export async function checkCondition(d: DoneWhen, world: World, ledger: Ledger, 
         if (!step) return { met: false, note: "children_done needs the step" };
         const kids = ledger.children(step.id);
         if (!kids.length) return { met: false, note: "no step names this one as its parent" };
+        const dropped = kids.filter((k) => k.step.state === "dropped");
+        if (dropped.length) return { met: false, note: `${dropped.map((k) => k.step.id).join(", ")} dropped: the umbrella waits for the owner to decide` };
         const open = kids.filter((k) => k.step.state !== "done");
         return open.length
           ? { met: false, note: `${open.length} of ${kids.length} children not done: ${open.map((k) => k.step.id).join(", ")}` }
@@ -86,6 +108,14 @@ export async function settleSteps(ledger: Ledger, world: World): Promise<Step[]>
     return true;
   };
   for (const s of [...ledger.steps({ state: "active" }), ...ledger.steps({ state: "waiting" }), ...ledger.steps({ state: "needs_owner" })]) await settle(s);
+  // A dropped child never completes: the umbrella goes to the owner once for it, and stays there until someone resolves it.
+  for (const s of ledger.steps()) {
+    if (s.done_when.type !== "children_done" || s.state === "done" || s.state === "dropped" || s.state === "parked" || s.state === "needs_owner") continue;
+    const gone = ledger.children(s.id).filter((k) => k.step.state === "dropped");
+    if (!gone.length) continue;
+    const question = `${gone.map((k) => `${k.ledger}:${k.step.id}`).join(", ")} was dropped (${gone[0].step.dropped?.reason ?? "no reason"}), so ${s.id} cannot complete as it stands: replace the child, move it to another parent, or drop ${s.id}`;
+    if (!ledger.askedBefore(s.id, question)) ledger.setState(s.id, "needs_owner", { actor: "program", question });
+  }
   // Umbrellas stand in any open state (todo, ready): their completion is the children's. Those whose children are in a lead's ledger wait for the lead's check.
   for (let again = true; again;) {
     again = false;

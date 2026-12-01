@@ -53,6 +53,8 @@ export interface Step {
   instruction?: string;
   planned_start?: string;
   planned_end?: string;
+  /** Time the step was added (replay: the `step_added` event). Absent only for steps from before it was kept. */
+  created?: string;
   /** Time of the last event that touched the step. */
   updated: string;
   /** Set once the program has told the lane that this step is ready to start. */
@@ -90,6 +92,8 @@ export type LedgerEvent = Base &
     /** Phase-1 `waiting` events carry `waiting_on` and `until`; the reducer reads both. */
     | { type: "state_changed"; step: string; to: StepState; reason?: string; waiting?: { on: string; until: string }; waiting_on?: string; until?: string; review_at?: string; question?: string }
     | { type: "handle_set"; step: string; handle: Handle }
+    /** A migrated (kind-less) step is given its kind, once. */
+    | { type: "kind_set"; step: string; kind: string }
     | { type: "artifact_added"; step: string; artifact: Artifact }
     | { type: "step_edited"; step: string; fields: Partial<Pick<Step, "title" | "notes" | "owner" | "lane" | "parent">> & { extra?: Record<string, unknown> } }
     /** The first event of a log written by ledger v2. Everything before it is phase 1. */

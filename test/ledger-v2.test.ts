@@ -437,3 +437,182 @@ describe("upstream_request: a step in the upstream lead's own ledger, and a link
     expect(l.step(out.my_waiting_step)).toMatchObject({ state: "waiting", owner: "lead:a" });
   });
 });
+
+describe("done by the owner: the program writes it, from a message that is this step's", () => {
+  const MIN = 60_000;
+  const owners: Record<string, { thread?: string; time: string; body?: string }> = {
+    $mine: { thread: "$t1", time: new Date(T0.getTime() + MIN).toISOString(), body: "yes, ship it" },
+    $other: { thread: "$t9", time: new Date(T0.getTime() + MIN).toISOString(), body: "unrelated: lunch?" },
+    $old: { thread: "$t1", time: new Date(T0.getTime() - MIN).toISOString(), body: "before the step existed" },
+    $named: { thread: "$t9", time: new Date(T0.getTime() + MIN).toISOString(), body: "p1.1 is fine." },
+    $prefix: { thread: "$t9", time: new Date(T0.getTime() + MIN).toISOString(), body: "p1.10 is fine." },
+  };
+  const mk = () => {
+    const l = new Ledger(tmp(), () => T0, { scope: "lead:demo" });
+    l.ownerEvents = (id) => id in owners;
+    l.ownerEventLookup = (id) => owners[id];
+    l.createPlan({ title: "x", thread: "$t1", steps: [{ title: "a", done_when: { type: "owner_confirms" } }, { title: "b", done_when: { type: "owner_confirms" } }] }, "lead:demo");
+    return l;
+  };
+
+  it("a model that cites any owner message as evidence still cannot write done", async () => {
+    const l = mk();
+    expect(() => l.setState("p1.1", "done", { actor: "lead:demo", evidence: "$mine" })).toThrow("only the program writes done");
+    await expect(tools(l)("task_update", { step: "p1.1", to: "done", evidence: "$mine" })).rejects.toThrow("only the program writes done");
+    expect(l.step("p1.1")!.state).toBe("todo");
+  });
+
+  it("an owner message in the step's thread, newer than the step, confirms it; the done event is the program's", async () => {
+    const l = mk();
+    const out = (await tools(l)("owner_confirm", { step: "p1.1", event_id: "$mine" })).content[0].text;
+    expect(out).toContain("p1.1 is done");
+    expect(l.step("p1.1")!.state).toBe("done");
+    expect(l.events().find((e: any) => e.to === "done")).toMatchObject({ actor: "program", evidence: "owner confirmed in $mine" });
+  });
+
+  it("an unrelated owner message does not: another thread, older than the step, not an owner's, or the wrong step id", async () => {
+    const l = mk();
+    const call = tools(l);
+    await expect(call("owner_confirm", { step: "p1.1", event_id: "$other" })).rejects.toThrow("is not about p1.1");
+    await expect(call("owner_confirm", { step: "p1.1", event_id: "$prefix" })).rejects.toThrow("is not about p1.1"); // p1.10 is not p1.1
+    await expect(call("owner_confirm", { step: "p1.1", event_id: "$old" })).rejects.toThrow("older than p1.1");
+    await expect(call("owner_confirm", { step: "p1.1", event_id: "$forged" })).rejects.toThrow("not a message of the owner");
+    expect(l.step("p1.1")!.state).toBe("todo");
+    expect(l.events().some((e: any) => e.to === "done")).toBe(false);
+  });
+
+  it("a message that names the step confirms it from another thread; one message confirms one step", async () => {
+    const l = mk();
+    const call = tools(l);
+    await call("owner_confirm", { step: "p1.1", event_id: "$named" });
+    expect(l.step("p1.1")!.state).toBe("done");
+    await call("owner_confirm", { step: "p1.2", event_id: "$mine" });
+    // $mine now spent on p1.2: a third step in the same thread could not use it again
+    l.addStep("p1", { title: "c", done_when: { type: "owner_confirms" } }, "lead:demo");
+    await expect(call("owner_confirm", { step: "p1.3", event_id: "$mine" })).rejects.toThrow("already confirmed p1.2");
+  });
+
+  it("a step the program can check is not confirmed by the owner", async () => {
+    const l = mk();
+    l.addStep("p1", prStep(), "lead:demo");
+    await expect(tools(l)("owner_confirm", { step: "p1.3", event_id: "$mine" })).rejects.toThrow("the program checks that");
+  });
+});
+
+describe("a migrated step is adopted: its kind is set once", () => {
+  const phase1 = [
+    { seq: 1, time: "2026-01-01T00:00:00.000Z", actor: "superagent", type: "plan_created", plan: { id: "p1", title: "Old plan", thread: "$t", created: "2026-01-01T00:00:00.000Z" } },
+    { seq: 2, time: "2026-01-01T00:00:01.000Z", actor: "superagent", type: "step_added", step: { id: "p1.1", plan: "p1", title: "A", detail: "", after: [], done_when: { type: "pr_merged", repo: "org/repo", pr: 5 }, owner_of_step: "lead:demo" } },
+  ];
+  const open = () => {
+    const root = tmp();
+    mkdirSync(join(root, "tasks"));
+    writeFileSync(join(root, "tasks", "events.jsonl"), phase1.map((e) => JSON.stringify(e) + "\n").join(""));
+    return new Ledger(root, () => T0, { scope: "lead:demo" });
+  };
+
+  it("kind, then handle: the step is observed, derives review, and the ball is the reviewer's", async () => {
+    const l = open();
+    l.setState("p1.1", "active", { actor: "lead:demo" });
+    expect(() => l.setHandle("p1.1", { repo: "org/repo", pr: 5 }, "lead:demo")).toThrow("has no kind");
+    await tools(l)("task_update", { step: "p1.1", kind: "pr", handle: { repo: "org/repo", pr: 5 } });
+    expect(l.step("p1.1")).toMatchObject({ kind: "pr", handle: { repo: "org/repo", pr: 5 } });
+    const gh = new FakeGh();
+    gh.prs.set(5, pr({ number: 5, checks: "pending" }));
+    await observeSteps(l, world(gh), l.kinds, T0);
+    expect(l.derive(l.step("p1.1")!)).toMatchObject({ state: "review", ball: "reviewer" });
+    expect(new Ledger(l.eventsPath.replace(/tasks.events\.jsonl$/, ""), () => T0, { scope: "lead:demo" }).step("p1.1")!.kind).toBe("pr"); // it replays
+  });
+
+  it("a worker handle can be added too, so a migrated step is attended and ready_unattended stops", async () => {
+    const l = open();
+    l.setKind("p1.1", "pr", "lead:demo");
+    l.setHandle("p1.1", { repo: "org/repo", pr: 5, worker: "w1" }, "lead:demo");
+    const items = (await stall(l, world(), T0)).stalled.concat((await stall(l, world(), new Date(T0.getTime() + 30 * MIN_))).stalled);
+    expect(items.map((i) => i.kind)).not.toContain("ready_unattended");
+  });
+
+  it("the kind is set once, must exist and must allow the step's completion", () => {
+    const l = open();
+    expect(() => l.setKind("p1.1", "nosuch", "lead:demo")).toThrow(/kind refused/);
+    expect(() => l.setKind("p1.1", "gate", "lead:demo")).toThrow(/cannot be completed by pr_merged/);
+    l.setKind("p1.1", "pr", "lead:demo");
+    expect(() => l.setKind("p1.1", "job", "lead:demo")).toThrow("already has kind pr");
+  });
+});
+const MIN_ = 60_000;
+
+describe("a stored wait, park or question hides neither red CI, requested changes, nor a PR without CI", () => {
+  const stalledKinds = async (l: Ledger, gh: FakeGh) => (await stall(l, world(gh))).stalled.map((s) => s.kind);
+  const waiting = (extra: Partial<StepInput> = {}) => {
+    const l = new Ledger(tmp(), () => T0, { scope: "lead:demo" });
+    l.createPlan({ title: "x", steps: [prStep({ owner: "lead:demo", ...extra })] }, "lead:demo");
+    l.setState("p1.1", "waiting", { actor: "lead:demo", waiting_on: "review", until: "2026-03-02T00:00:00Z" });
+    return l;
+  };
+
+  it("waiting on a PR whose CI is red: the author holds the ball and the stall check says so", async () => {
+    const l = waiting({ handle: { repo: "org/repo", pr: 1, worker: "w1" } });
+    const gh = new FakeGh();
+    gh.prs.set(1, pr({ checks: "failure" }));
+    expect(await stalledKinds(l, gh)).toEqual(["ci_red"]);
+    expect(l.derive(l.step("p1.1")!)).toMatchObject({ state: "review", ball: "worker:w1" });
+    expect(l.step("p1.1")!.state).toBe("waiting"); // what is stored does not change
+  });
+
+  it("parked with changes requested, and needs_owner with red CI", async () => {
+    const l = waiting();
+    const gh = new FakeGh();
+    gh.prs.set(1, pr({ reviewDecision: "CHANGES_REQUESTED" }));
+    l.setState("p1.1", "parked", { actor: "lead:demo", reason: "later", review_at: "2026-03-09T00:00:00Z" });
+    expect(await stalledKinds(l, gh)).toEqual(["changes_requested"]);
+    expect(l.derive(l.step("p1.1")!)).toMatchObject({ state: "review", ball: "lead:demo" });
+    const m = new Ledger(tmp(), () => T0, { scope: "lead:demo" });
+    m.createPlan({ title: "x", steps: [prStep({ owner: "lead:demo" })] }, "lead:demo");
+    m.setState("p1.1", "needs_owner", { actor: "lead:demo", question: "which?" });
+    gh.prs.set(1, pr({ checks: "failure" }));
+    expect(await stalledKinds(m, gh)).toEqual(["ci_red"]);
+    expect(m.derive(m.step("p1.1")!)).toMatchObject({ state: "needs_owner", ball: "owner", why: expect.stringContaining("CI red") });
+  });
+
+  it("a green PR leaves the wait alone", async () => {
+    const l = waiting();
+    const gh = new FakeGh();
+    gh.prs.set(1, pr({ checks: "success" }));
+    expect(await stalledKinds(l, gh)).toEqual([]);
+    expect(l.derive(l.step("p1.1")!)).toMatchObject({ state: "waiting" });
+  });
+
+  it("approved with no CI is ready to merge (the lead holds the ball); pending CI keeps waiting for the check", () => {
+    const l = new Ledger(tmp(), () => T0, { scope: "lead:demo" });
+    l.createPlan({ title: "x", steps: [prStep({ owner: "lead:demo" })] }, "lead:demo");
+    const seen = (checks: "none" | "pending") => { l.observed.set("p1.1", { at: "t", pr: { state: "open", draft: false, checks, reviewDecision: "APPROVED" } }); return l.derive(l.step("p1.1")!); };
+    expect(seen("none")).toMatchObject({ state: "review", ball: "lead:demo", why: expect.stringContaining("no CI") });
+    expect(seen("pending")).toMatchObject({ state: "review", ball: "reviewer" });
+  });
+});
+
+describe("a dropped child does not block its umbrella for ever, and a parent must exist", () => {
+  it("the umbrella goes to the owner once, naming the child; it is not asked again after it is resolved", async () => {
+    const l = new Ledger(tmp(), () => T0, { scope: "lead:demo" });
+    l.createPlan({ title: "rel", steps: [{ title: "umbrella", kind: "release", done_when: { type: "children_done" } }] }, "lead:demo");
+    l.addStep("p1", { title: "c1", kind: "gate", handle: { script: "ok" }, parent: "p1.1", done_when: { type: "gate", script: "ok" } }, "lead:demo");
+    l.setState("p1.2", "dropped", { actor: "lead:demo", reason: "not needed" });
+    await settleSteps(l, world());
+    expect(l.step("p1.1")).toMatchObject({ state: "needs_owner", question: expect.stringContaining("lead:demo:p1.2 was dropped (not needed)") });
+    expect(l.events().find((e: any) => e.to === "needs_owner")).toMatchObject({ actor: "program" });
+    l.setState("p1.1", "active", { actor: "lead:demo" }); // the owner answered
+    await settleSteps(l, world());
+    expect(l.step("p1.1")!.state).toBe("active"); // the same question is not asked again
+  });
+
+  it("a parent that does not exist is refused when a step is edited, added or planned", () => {
+    const l = new Ledger(tmp(), () => T0, { scope: "lead:demo" });
+    l.createPlan({ title: "x", steps: [{ title: "a", done_when: { type: "owner_confirms" } }, { title: "b", parent: "p1.1", done_when: { type: "owner_confirms" } }] }, "lead:demo");
+    expect(() => l.setFields("p1.2", { parent: "p9.9" }, "lead:demo")).toThrow("no such step in this ledger");
+    expect(() => l.setFields("p1.1", { parent: "p1.1" }, "lead:demo")).toThrow("its own parent");
+    expect(() => l.addStep("p1", { title: "c", parent: "nope", done_when: { type: "owner_confirms" } }, "lead:demo")).toThrow("no such step");
+    expect(() => l.setFields("p1.2", { parent: "sa:p1.1" }, "lead:demo")).not.toThrow(); // another ledger this one cannot read
+    expect(() => l.setFields("p1.2", { parent: "p1.1" }, "lead:demo")).not.toThrow();
+  });
+});

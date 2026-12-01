@@ -190,7 +190,7 @@ work itself. Its tools are fixed:
 | `worker_spawn`, `worker_list`, `worker_tail`, `worker_send`, `worker_kill` | the dispatcher, which runs `agentd`; usually on a lead's request |
 | `gh` (metadata only: state, checks, reviews, labels; comments and labels) | GitHub; no diffs or file contents |
 | `subagent_start` | hand a review or other judgment to a subagent role; the result arrives later as an event |
-| `task_plan`, `task_add`, `task_update`, `task_query` | the task ledger; the program checks every change |
+| `task_plan`, `task_add`, `task_update`, `task_query`, `owner_confirm` | the task ledger; the program checks every change |
 | `memory_read`, `memory_write`, `memory_search` | its memory directory |
 | `scratch_read`, `scratch_write` | drafts in this run's scratch directory; nothing there can be run |
 | `config_read` | the project configuration |
@@ -748,7 +748,7 @@ PR goes into `artifacts` and cannot complete anything.
 | `ci_green {repo, ref, workflow}` | the latest run passed |
 | `review_passed {repo, pr}` | a subagent or worker (not the superagent or a lead) recorded `approve` for the PR's head commit |
 | `gate {script}` | a project gate script exits 0 |
-| `owner_confirms` | the owner said so in Matrix; the event id is recorded |
+| `owner_confirms` | the owner said so in Matrix: the model calls `owner_confirm(step, event_id)`; the program checks the message is the owner's, in the step's plan thread (or names the step), newer than the step and not used for another step, then writes `done` itself |
 | `children_done` | every step whose `parent` is this one is done (an umbrella) |
 
 ### States
@@ -773,12 +773,16 @@ next** from what it observes, instead of trusting anyone to remember:
 
 | Observed | The ball is with |
 | --- | --- |
-| CI red, changes requested, unresolved review comments, draft | the author: the step's worker |
+| CI red, changes requested, draft | the author: the step's worker (also when the step is stored as `waiting`, `parked` or `needs_owner`) |
 | waiting for review | the reviewer: a subagent, a worker or the owner |
-| approved and green | whoever merges: the lead, or the owner |
+| approved and green (or approved, in a repository without CI) | whoever merges: the lead, or the owner |
 | stacked on another PR | that PR's ball holder first |
 | a dependency in another lead's repositories | that lead |
 | a `needs_owner` question | the owner |
+
+Not derived: "unresolved review comments". The observation does not carry them
+(GitHub's review decision does: `CHANGES_REQUESTED`), so the row was removed
+rather than left without code.
 
 If the ball holder is a worker that no longer runs, the ball goes to the
 step's owner (the lead). The lead must then act: restart a worker with the
@@ -886,9 +890,14 @@ Agents change the ledger only through task tools, and the program refuses
 what would break it:
 
 - **`done` is never set by an agent.** The program sets it after checking the
-  condition. `owner_confirms` needs the owner's Matrix event.
+  condition. For `owner_confirms` the agent only names the owner's message
+  (`owner_confirm`); the program checks it belongs to the step and writes `done`
+  as `program`. A tool, not a derive-time check, because the owner's word is an
+  event the model has to point at: only it knows which message answers which step.
 - **A wait needs `until`; parking needs a review date; dropping needs a
-  reason.** A dropped step that others depend on goes to `needs_owner`.
+  reason.** A dropped step that others depend on goes to `needs_owner`: the
+  plan is flagged for a dependent (`after`), and an umbrella with a dropped child
+  goes to `needs_owner` once, with the child named. A `parent` must exist.
 - **Dependents start by themselves.** When a step is done, the program wakes
   the owner of each step that became `ready`.
 - **A step that names an issue needs a PR that closes it.** A PR attached to
@@ -1196,3 +1205,19 @@ leads and workers.
 - Letta agent memory: <https://docs.letta.com/guides/agents/architectures/memgpt>
 - Beads: <https://github.com/steveyegge/beads>
 - Koushi agent accounts, umbrella issue: <https://github.com/shinaoka/koushi-matrix/issues/2140>
+
+**Decided in implementation** (review of the ledger v2).
+
+- `owner_confirm(step, event_id)` is the only way an `owner_confirms` step is done. The thread of an owner message is
+  the one in `instructions.jsonl`; a message in another thread counts only if its text names the step id.
+- A step without a kind (a migrated phase-1 step) is given one with `task_update kind=...`, once; it is validated like a
+  new step (the kind exists, allows the step's `done_when`, fits the handle it already has). Then it can have a handle
+  and is observed like any other.
+- A stored `waiting`, `parked` or `needs_owner` is overridden by the PR when its CI is red or changes are requested: the
+  author holds the ball, and the stall check reports `ci_red` or `changes_requested`.
+- `workerAlive` is live for the superagent: it reads `worker_list` (the dispatcher's table; a worker that is not listed or
+  is not `running` is gone), at most once per ten seconds. **It is not live for a lead**: a lead has no worker table until
+  `worker_request` lands (item 2), so the dead-worker row and the `worker_gone` stall do not fire in a lead's ledger yet.
+  `LeadOptions.workerAlive` is the hook for it.
+- An upstream request's asker is the sender: a lead's own `account_id` gives `lead:<id>`, anyone else is recorded by
+  Matrix id. `owner_confirms`, `gate` and `children_done` are refused as a request's completion.

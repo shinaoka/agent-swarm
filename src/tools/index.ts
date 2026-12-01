@@ -299,6 +299,7 @@ export const TOOL_TABLE: Record<string, ToolEntry> = {
   task_plan: { superagent: of(superagentOnly, "task_plan"), lead: (c) => taskTools(c, c.actor).find((t) => t.name === "task_plan")! },
   task_add: { superagent: of(superagentOnly, "task_add"), lead: (c) => taskTools(c, c.actor).find((t) => t.name === "task_add")! },
   task_update: { superagent: of(superagentOnly, "task_update"), lead: (c) => taskTools(c, c.actor).find((t) => t.name === "task_update")! },
+  owner_confirm: { superagent: of(superagentOnly, "owner_confirm"), lead: (c) => taskTools(c, c.actor).find((t) => t.name === "owner_confirm")! },
   task_query: { superagent: of(superagentOnly, "task_query"), lead: (c) => taskTools(c, c.actor).find((t) => t.name === "task_query")! },
   scratch_write: { superagent: of(superagentOnly, "scratch_write"), lead: (c) => scratchAndConfig(c).find((t) => t.name === "scratch_write")! },
   scratch_read: { superagent: of(superagentOnly, "scratch_read"), lead: (c) => scratchAndConfig(c).find((t) => t.name === "scratch_read")! },
@@ -412,12 +413,13 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
     mk("task_add", "Add a step to an existing plan.",
       Type.Object({ plan: Type.String(), ...StepSchema.properties }),
       (a) => text(ledger.addStep(a.plan, ownedBy(a) as any, actor))),
-    mk("task_update", "Change the ledger. Step: `step` with `to` (active | waiting | parked | needs_owner | dropped; todo steps start with active), or with handle, artifact, link, pr, notes, lane, parent, owner, extra. `done` is never yours: the program sets it after checking the world. Plan: `plan` with clear_flag and owner_event.",
+    mk("task_update", "Change the ledger. Step: `step` with `to` (active | waiting | parked | needs_owner | dropped; todo steps start with active), or with handle, artifact, link, pr, notes, lane, parent, owner, extra. `done` is never yours: the program sets it after checking the world, or (owner_confirm) after the owner said so. `kind` gives a step that has none its kind, once. Plan: `plan` with clear_flag and owner_event.",
       Type.Object({
         step: opt(Type.String()), to: opt(Type.String({ description: "active | waiting | parked | needs_owner | dropped" })),
         reason: opt(Type.String({ description: "required to park or drop" })), waiting_on: opt(Type.String()), until: opt(Type.String({ description: "ISO 8601 time to check again; required to wait" })),
         review_at: opt(Type.String({ description: "ISO 8601 date the parked step is looked at again; required to park" })),
-        question: opt(Type.String()), evidence: opt(Type.String({ description: "for owner_confirms: the owner's Matrix event id" })),
+        question: opt(Type.String()), evidence: opt(Type.String()),
+        kind: opt(Type.String({ description: "for a step without a kind (migrated): its kind, set once" })),
         link: opt(Type.String()), pr: opt(Type.Integer()),
         handle: opt(Type.Record(Type.String(), Type.Union([Type.String(), Type.Integer()]), { description: "set or add handle fields (checked against the kind)" })),
         artifact: opt(Type.Record(Type.String(), Type.Unknown(), { description: "an intermediate PR or output, e.g. {pr: 'org/repo#5', role: 'pin'}; it never completes a step" })),
@@ -432,6 +434,7 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
         if (a.step) {
           if (a.link) { ledger.addLink(a.step, a.link, actor); out.push("link added"); }
           if (a.pr !== undefined) { ledger.fillCondition(a.step, { pr: a.pr }, actor); out.push("pr filled in"); }
+          if (a.kind) { ledger.setKind(a.step, a.kind, actor); out.push("kind set"); }
           if (a.handle) {
             const s = ledger.setHandle(a.step, a.handle, actor);
             out.push("handle set");
@@ -455,6 +458,9 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
         if (!out.length) throw new LedgerError("nothing to do: give step+to, or plan+clear_flag");
         return out.join("; ");
       }),
+    mk("owner_confirm", "A step that is done when the owner confirms: name the owner's message that confirms it. The program checks the message is the owner's, is in the step's thread (or names the step), is newer than the step and has not confirmed another step; then it writes `done`. The model cannot write `done` itself.",
+      Type.Object({ step: Type.String(), event_id: Type.String({ description: "the owner's Matrix event id" }) }),
+      (a) => { const s = ledger.confirmByOwner(a.step, a.event_id); return `${s.id} is done (the owner confirmed in ${a.event_id})`; }),
     mk("task_query", "Read the ledger. view: plans | steps | ball | needs_owner | history | instructions | leads. State and ball are derived by the program from the handles; `ball` lists who must act next on every open step. `leads` (superagent) lists the open steps of each lead's ledger, read-only.",
       Type.Object({ view: Type.String(), plan: opt(Type.String()), state: opt(Type.String()), step: opt(Type.String()), lead: opt(Type.String()) }),
       (a) => {

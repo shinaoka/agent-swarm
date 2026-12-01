@@ -139,7 +139,7 @@ export class LedgerView {
         const { owner_of_step, detail, ...raw } = e.step;
         this.stepsM.set(raw.id, {
           state: "todo", links: [], artifacts: [], ...raw,
-          owner: raw.owner ?? owner_of_step ?? "superagent", notes: raw.notes ?? detail ?? "", updated: e.time,
+          owner: raw.owner ?? owner_of_step ?? "superagent", notes: raw.notes ?? detail ?? "", created: e.time, updated: e.time,
         } as Step);
         break;
       }
@@ -154,6 +154,7 @@ export class LedgerView {
           s.question = e.to === "needs_owner" ? e.question : undefined;
         });
         break;
+      case "kind_set": touch(e.step, (s) => { if (!s.kind) s.kind = e.kind; }); break;
       case "handle_set": touch(e.step, (s) => { s.handle = { ...s.handle, ...e.handle }; }); break;
       case "artifact_added": touch(e.step, (s) => { s.artifacts = [...s.artifacts, e.artifact]; }); break;
       case "step_edited": touch(e.step, (s) => { const { extra, ...f } = e.fields; Object.assign(s, f); if (extra) s.extra = { ...s.extra, ...extra }; }); break;
@@ -288,6 +289,7 @@ export class Ledger extends LedgerView {
     const keyToId = new Map<string, string>();
     input.steps.forEach((s, i) => keyToId.set(s.key ?? String(i + 1), `${planId}.${i + 1}`));
     const prepared = input.steps.map((s) => this.prepare(s)); // everything is checked before anything is written
+    for (const s of input.steps) this.checkParent(s.parent, undefined, keyToId.values());
     const afters = input.steps.map((s) => (s.after ?? []).map((k) => {
       const r = keyToId.get(k) ?? (this.step(k) ? k : undefined);
       if (!r) throw new LedgerError(`unknown dependency "${k}" in step "${s.title}"`);
@@ -307,6 +309,7 @@ export class Ledger extends LedgerView {
   addStep(planId: string, s: StepInput, actor: Actor): Step {
     if (!this.plan(planId)) throw new LedgerError(`no such plan: ${planId}`);
     const { done_when } = this.prepare(s);
+    this.checkParent(s.parent);
     const id = `${planId}.${this.steps({ plan: planId }).length + 1}`;
     const after = (s.after ?? []).map((k) => {
       if (!this.step(k)) throw new LedgerError(`unknown dependency "${k}"`);
@@ -358,8 +361,8 @@ export class Ledger extends LedgerView {
       case "done": {
         if (CHECKABLE(s.done_when)) {
           if (a.actor !== "program") throw new LedgerError(`${stepId} is done when ${s.done_when.type}; only the program sets done, after checking it`);
-        } else if (a.actor !== "program" && !this.isOwnerEvent(a.evidence)) {
-          throw new LedgerError("owner_confirms needs the owner's Matrix event id as evidence");
+        } else if (a.actor !== "program") {
+          throw new LedgerError(`${stepId} is done when the owner confirms; use owner_confirm with the owner's message that says so: only the program writes done`);
         }
         if (!a.evidence) throw new LedgerError("done needs evidence");
         break;
@@ -379,6 +382,51 @@ export class Ledger extends LedgerView {
         this.emit({ type: "plan_flagged", plan: s.plan, actor: "program", reason: `${stepId} was dropped (${a.reason}) but ${dependents.map((d) => d.id).join(", ")} depend on it` });
       }
     }
+    return this.step(stepId)!;
+  }
+
+  /**
+   * The owner's word completes a step the program cannot check. The model names the owner's message; the program
+   * decides whether that message is this step's: in the step's plan thread (or naming the step), newer than the
+   * step, and not already spent on another step. Then the program writes `done`, as `program`, with that event as evidence.
+   */
+  confirmByOwner(stepId: string, eventId: string): Step {
+    const s = this.step(stepId);
+    if (!s) throw new LedgerError(`no such step: ${stepId}`);
+    if (s.state === "done" || s.state === "dropped") throw new LedgerError(`${stepId} is ${s.state} and cannot change`);
+    if (s.done_when.type !== "owner_confirms") throw new LedgerError(`${stepId} is done when ${s.done_when.type}, not when the owner confirms: the program checks that`);
+    const ev = this.ownerEventInfo(eventId);
+    if (!ev) throw new LedgerError(`${eventId} is not a message of the owner`);
+    const thread = this.plan(s.plan)?.thread;
+    const names = new RegExp(`(^|[^\\w.])${stepId.replace(/\./g, "\\.")}($|[^\\w])`).test(ev.body ?? "");
+    if (!(thread !== undefined && ev.thread === thread) && !names) {
+      throw new LedgerError(`${eventId} is not about ${stepId}: it is neither in the thread of its plan nor does it name the step`);
+    }
+    if (s.created && Date.parse(ev.time) <= Date.parse(s.created)) throw new LedgerError(`${eventId} is older than ${stepId}: the owner has to confirm after the step exists`);
+    const evidence = `owner confirmed in ${eventId}`;
+    const spent = this.rawEvents().find((x: any) => x.type === "state_changed" && x.to === "done" && x.evidence === evidence);
+    if (spent) throw new LedgerError(`${eventId} already confirmed ${(spent as any).step}: one message confirms one step`);
+    return this.setState(stepId, "done", { actor: "program", evidence });
+  }
+
+  /**
+   * Give a step that has no kind (a phase-1 step, migrated) its kind, once. Checked like a new step: the kind must exist and
+   * allow the step's completion, and a handle it already has must fit.
+   */
+  setKind(stepId: string, kindName: string, actor: Actor): Step {
+    const s = this.step(stepId);
+    if (!s) throw new LedgerError(`no such step: ${stepId}`);
+    if (s.state === "done" || s.state === "dropped") throw new LedgerError(`${stepId} is ${s.state} and cannot change`);
+    if (s.kind) throw new LedgerError(`${stepId} already has kind ${s.kind}; a kind is set once`);
+    try {
+      const kind = this.kinds.get(kindName);
+      if (!kind.doneWhen.includes(s.done_when.type)) throw new KindError(`kind ${kind.name} cannot be completed by ${s.done_when.type} (it allows: ${kind.doneWhen.join(", ")})`);
+      if (s.handle) this.kinds.checkHandle(kind, s.handle, false);
+    } catch (e) {
+      if (e instanceof KindError) throw new LedgerError(`kind refused: ${e.message}`);
+      throw e;
+    }
+    this.emit({ type: "kind_set", step: stepId, kind: kindName, actor });
     return this.step(stepId)!;
   }
 
@@ -414,6 +462,7 @@ export class Ledger extends LedgerView {
     const s = this.step(stepId);
     if (!s) throw new LedgerError(`no such step: ${stepId}`);
     if (s.state === "done" || s.state === "dropped") throw new LedgerError(`${stepId} is ${s.state} and cannot change`);
+    if (fields.parent !== undefined) this.checkParent(fields.parent, stepId);
     this.emit({ type: "step_edited", step: stepId, fields, actor });
     return this.step(stepId)!;
   }
@@ -454,8 +503,32 @@ export class Ledger extends LedgerView {
 
   /** Set by the daemon: tells the ledger which Matrix event ids are the owner's. */
   ownerEvents: (id: string) => boolean = () => false;
+  /** Set by the daemon: the owner's message with that id (its thread, time and text), if it is one. */
+  ownerEventLookup: (id: string) => { thread?: string; time: string; body?: string } | undefined = () => undefined;
   private isOwnerEvent(id?: string): boolean {
     return !!id && this.ownerEvents(id);
+  }
+  private ownerEventInfo(id: string) {
+    return this.ownerEvents(id) ? this.ownerEventLookup(id) : undefined;
+  }
+
+  /** A `parent` that cannot exist is refused: a step in this ledger must be there, one in a ledger this one can read must be there too. */
+  private checkParent(parent: string | undefined, self?: string, coming: Iterable<string> = []): void {
+    if (parent === undefined) return;
+    const local = this.localParent(parent);
+    if (local !== undefined) {
+      if (local === self) throw new LedgerError(`${self} cannot be its own parent`);
+      if (!this.step(local) && ![...coming].includes(local)) throw new LedgerError(`parent ${parent}: no such step in this ledger`);
+      return;
+    }
+    const m = /^(sa|lead:[^:]+):(.+)$/.exec(parent);
+    const view = m ? this.peers().find((p) => p.scope === m[1]) : undefined;
+    if (view && !view.step(m![2])) throw new LedgerError(`parent ${parent}: no such step in ${view.scope}`);
+  }
+
+  /** Whether `step` was already moved to `to` with exactly this question: the program asks the same thing once. */
+  askedBefore(stepId: string, question: string): boolean {
+    return this.rawEvents().some((e: any) => e.type === "state_changed" && e.step === stepId && e.question === question);
   }
 
   private validateCondition(d: DoneWhen): void {
