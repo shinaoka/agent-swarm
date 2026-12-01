@@ -2,7 +2,7 @@ import { existsSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Clock, appendJsonl, ensureDir, iso, readJsonl, systemClock } from "../util.js";
-import { Actor, CHECKABLE, DoneWhen, LedgerEvent, NewEvent, Plan, Step, StepState, Verdict } from "./types.js";
+import { Actor, CHECKABLE, DoneWhen, LedgerEvent, NewEvent, Plan, Step, StepState, Verdict, WorkerRequest } from "./types.js";
 
 export class LedgerError extends Error {}
 
@@ -36,9 +36,10 @@ export class Ledger {
   /** Drop the cache and replay the log. */
   rebuild(): void {
     this.db.exec(`
-      drop table if exists plans; drop table if exists steps; drop table if exists verdicts; drop table if exists meta;
+      drop table if exists plans; drop table if exists steps; drop table if exists requests; drop table if exists verdicts; drop table if exists meta;
       create table plans (id text primary key, json text not null);
       create table steps (id text primary key, plan text not null, state text not null, json text not null);
+      create table requests (id text primary key, json text not null);
       create table verdicts (seq integer primary key, json text not null);
       create table meta (k text primary key, v text);`);
     this.seq = 0;
@@ -74,6 +75,10 @@ export class Ledger {
       .map((r: any) => JSON.parse(r.json) as Verdict)
       .filter((v) => v.repo === repo && v.pr === pr);
   }
+  /** The lead's worker requests, oldest first. Open ones have no `outcome`. */
+  workerRequests(): WorkerRequest[] {
+    return this.db.prepare("select json from requests order by rowid").all().map((r: any) => JSON.parse(r.json));
+  }
   /** Steps whose dependencies are all done, still `todo`, not yet announced. A plan needs nobody's approval. */
   readySteps(): Step[] {
     return this.steps({ state: "todo" }).filter((s) => !s.ready_notified && this.isStartable(s));
@@ -90,6 +95,21 @@ export class Ledger {
     appendJsonl(this.eventsPath, ev);
     this.apply(ev);
     return ev;
+  }
+
+  /** Record a worker request the lead has posted in `#sir`. An id already recorded is not recorded twice. */
+  recordWorkerRequest(r: Omit<WorkerRequest, "requested" | "outcome" | "note">, actor: Actor): void {
+    if (this.workerRequests().some((x) => x.id === r.id)) return;
+    if (r.step && !this.step(r.step)) throw new LedgerError(`no such step: ${r.step}`);
+    this.emit({ type: "worker_requested", request: r, actor });
+  }
+
+  /** The superagent answered: a worker was started, or the request was refused for good. A request told to wait stays open. */
+  answerWorkerRequest(id: string, outcome: "started" | "refused", note: string | undefined, actor: Actor): boolean {
+    const r = this.workerRequests().find((x) => x.id === id);
+    if (!r || r.outcome) return false;
+    this.emit({ type: "worker_request_answered", id, outcome, note, actor });
+    return true;
   }
 
   /** Create a plan with steps. Its steps may start at once: the owner is asked only what the rules reserve. */
@@ -274,6 +294,12 @@ export class Ledger {
       case "condition_updated": touch(e.step, (s) => { s.done_when = e.done_when; }); break;
       case "step_ready": touch(e.step, (s) => { s.ready_notified = true; }); break;
       case "review_verdict": this.db.prepare("insert into verdicts(seq, json) values (?,?)").run(e.seq, JSON.stringify(e.verdict)); break;
+      case "worker_requested": this.db.prepare("insert or replace into requests(id, json) values (?,?)").run(e.request.id, JSON.stringify({ ...e.request, requested: e.time })); break;
+      case "worker_request_answered": {
+        const r: any = this.db.prepare("select json from requests where id = ?").get(e.id);
+        if (r) this.db.prepare("update requests set json = ? where id = ?").run(JSON.stringify({ ...JSON.parse(r.json), outcome: e.outcome, note: e.note }), e.id);
+        break;
+      }
       case "digest_posted": this.db.prepare("insert or replace into meta(k, v) values ('digest_seq', ?)").run(String(e.seq)); break;
     }
   }

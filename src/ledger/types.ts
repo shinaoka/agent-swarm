@@ -45,6 +45,22 @@ export interface Plan {
   created: string;
 }
 
+/** A worker request a lead made (`worker_request`). Its id is the Matrix event id of the request posted in `#sir`. */
+export interface WorkerRequest {
+  id: string;
+  kind: string;
+  repo: string;
+  step?: string;
+  /** 1 is the most urgent. */
+  priority: number;
+  brief: string;
+  /** Time of the event that recorded it. */
+  requested: string;
+  /** Absent while open (nobody answered, or told to wait). */
+  outcome?: "started" | "refused";
+  note?: string;
+}
+
 export interface Verdict {
   repo: string;
   pr: number;
@@ -69,6 +85,8 @@ export type LedgerEvent = Base &
     | { type: "step_ready"; step: string }
     | { type: "review_verdict"; verdict: Verdict }
     | { type: "digest_posted" }
+    | { type: "worker_requested"; request: Omit<WorkerRequest, "requested" | "outcome" | "note"> }
+    | { type: "worker_request_answered"; id: string; outcome: "started" | "refused"; note?: string }
   );
 
 /** An event as the caller writes it: the ledger adds `seq` and `time`. */
