@@ -79,7 +79,9 @@ describe.skipIf(!hasTmux || !hasTuwunel)("the swarm against a real Tuwunel", () 
 
   beforeAll(async () => {
     // Everything this run makes is under one directory; every process is registered for cleanup before the next is started.
-    const onExit = () => { spawnSync("tmux", ["-L", sock ?? "none", "kill-server"]); tw?.killNow(); };
+    // tmux leaves its socket file behind after kill-server: it goes too
+    const dropSocket = () => { try { rmSync(join(process.env.TMUX_TMPDIR ?? "/tmp", `tmux-${process.getuid!()}`, sock), { force: true }); } catch { /* none */ } };
+    const onExit = () => { spawnSync("tmux", ["-L", sock ?? "none", "kill-server"]); dropSocket(); tw?.killNow(); };
     process.on("exit", onExit);
     cleanup.push(() => { process.off("exit", onExit); });
     root = realpathSync(mkdtempSync(join(tmpdir(), "swarm-e2e-"))); // realpath: prepare refuses a root reached through a symlink, and /var is one on macOS
@@ -171,7 +173,7 @@ tool_calls_per_message = 8
     const workersToml = join(root, "workers.toml");
     writeFileSync(workersToml, `[kind.claude]\ncommand = ["${process.execPath}", "${join(bin, "runner.mjs")}", "--cli", "claude", "--command", "${wrapper}", "--no-matrix-tools", "--turn-timeout-seconds", "30"]\ncwd = "~/projects/workers/{name}"\n`);
     const agentdEnv = { PATH: process.env.PATH!, HOME: home, AGENTD_STATE: join(home, "state"), AGENTD_CONFIG: workersToml, AGENTD_GIT_BASE: base, AGENTD_TMUX_SOCKET: sock };
-    cleanup.push(() => { spawnSync("tmux", ["-L", sock, "kill-server"]); });
+    cleanup.push(() => { spawnSync("tmux", ["-L", sock, "kill-server"]); dropSocket(); });
     const exec = (_cmd: string, args: string[], o: { timeoutMs: number }) => new Promise<string>((resolve, reject) =>
       execFile(process.execPath, [join(bin, "agentd.mjs"), ...args], { env: agentdEnv, timeout: o.timeoutMs }, (err, stdout, stderr) => {
         agentdOut.push(`agentd ${args.slice(0, 2).join(" ")}: ${err ? `FAILED ${stderr.trim()}` : "ok"}`);
@@ -448,7 +450,8 @@ user = "${LEAD}"
     it("every note is answered exactly once, in its own thread, by the superagent; none is lost, none twice", async () => {
       const sir = await sirBodies();
       const acks = sir.filter((m) => /^Noted: Note [ABC]\.$/.test(m.body));
-      expect(acks.map((m) => [m.sender, m.thread, m.body])).toEqual([[SA, sent[0], "Noted: Note A."], [SA, sent[1], "Noted: Note B."], [SA, sent[2], "Noted: Note C."]]);
+      // B and C are answered by lanes of their own: the order of the two answers is not fixed, what each says and where is
+      expect(acks.map((m) => [m.sender, m.thread, m.body]).sort((x, y) => x[2]!.localeCompare(y[2]!))).toEqual([[SA, sent[0], "Noted: Note A."], [SA, sent[1], "Noted: Note B."], [SA, sent[2], "Noted: Note C."]]);
       expect(calls.filter((c) => c === "sa-note")).toHaveLength(3);
     });
 
