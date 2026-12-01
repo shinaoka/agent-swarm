@@ -10,6 +10,7 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "test": "NODE_OPTIONS=--disable-warning=ExperimentalWarning vitest --run",
+    "e2e": "NODE_OPTIONS=--disable-warning=ExperimentalWarning vitest run -c vitest.e2e.config.ts",
     "start": "node --disable-warning=ExperimentalWarning dist/cli.js"
   },
   "dependencies": {

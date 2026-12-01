@@ -1,8 +1,8 @@
 # Tuwunel, the project's own Matrix homeserver. Placeholders only: edit every value for your machine.
 # Checked against `tuwunel-example.toml` of Tuwunel v2.1.0 (2026-12-01), which has nested tables ([global.http.listen],
 # [global.registration], ...); an older release used flat keys (`allow_registration`, `allow_federation`, ...). Compare every
-# key with the `tuwunel-example.toml` of the source tree you built: option names move between versions. Not run against a
-# server by the author. For one Mac, see ../local/README.md and ../../examples/local/tuwunel.toml (with the appservice
+# key with the `tuwunel-example.toml` of the source tree you built: option names move between versions. Run against Tuwunel 2.1.0 by `npm run e2e`
+# (with registration on and a token, and appservices inline). For one Mac, see ../local/README.md and ../../examples/local/tuwunel.toml (with the appservice
 # registrations inline).
 #
 # Install as /PATH/TO/matrix/tuwunel.toml (the plist and the unit below point there).

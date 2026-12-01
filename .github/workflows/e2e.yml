@@ -1,0 +1,39 @@
+name: e2e
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TUWUNEL_VERSION: v2.1.0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: tmux and git
+        run: sudo apt-get update && sudo apt-get install -y tmux git
+      - name: Tuwunel (static x86_64 release binary)
+        run: |
+          mkdir -p "$HOME/bin"
+          # Check the asset name on https://github.com/matrix-construct/tuwunel/releases/tag/${TUWUNEL_VERSION} if this changes.
+          url=$(gh api "repos/matrix-construct/tuwunel/releases/tags/${TUWUNEL_VERSION}" --jq '[.assets[] | select(.name | test("x86_64") and test("static")) | select(.name | test("\\.(sha|asc|sig)") | not)][0].browser_download_url')
+          test -n "$url"
+          curl -fsSL -o "$HOME/bin/tuwunel" "$url"
+          chmod +x "$HOME/bin/tuwunel"
+          "$HOME/bin/tuwunel" --version
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npx vitest run
+      - run: npm run build
+      - run: npm run e2e
+        env:
+          TUWUNEL: /home/runner/bin/tuwunel

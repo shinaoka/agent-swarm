@@ -10,6 +10,14 @@ export class DispatcherRefused extends Error {
   }
 }
 
+/** What the superagent reads after `worker_spawn`. A slot that held unpushed work is reported here, with whom to tell: nothing else tells the model. */
+export function spawnText(r: any): string {
+  const left = r.leftover
+    ? `\n\nATTENTION: ${r.leftover.message}. Found: ${(r.leftover.leftovers ?? []).map((l: any) => `${l.dir} (${(l.reasons ?? []).join(", ")})`).join("; ")}. Tell: ${(r.leftover.notify ?? []).join(", ")} (the ball for that work is with that lead). Nothing was deleted.`
+    : "";
+  return `started worker ${r.name} (kind ${r.kind} on ${r.machine}, cwd ${r.cwd}${r.repos?.length ? `, repositories ${r.repos.join(" ")}${r.read_only?.length ? ` (read only: ${r.read_only.join(" ")})` : ""}` : ""}). Its Matrix account is ${r.account}. ${r.thread_root ? `Its job thread is ${r.thread_root} in the lead's work room ${r.room}, opened with the brief: the lead follows up there.` : "Mention it in a thread of the work room to give it its job."}${left}`;
+}
+
 const TIMEOUT_MS = 120_000;
 
 /**
@@ -57,7 +65,7 @@ export class DispatcherClient implements WorkerPort {
 
   async spawn(a: { kind: string; slot: string; repos?: string[]; approval?: string; lead?: string; step?: string; brief?: string }) {
     const r = await this.call("worker_spawn", a);
-    return `started worker ${r.name} (kind ${r.kind} on ${r.machine}, cwd ${r.cwd}${r.repos?.length ? `, repositories ${r.repos.join(" ")}${r.read_only?.length ? ` (read only: ${r.read_only.join(" ")})` : ""}` : ""}). Its Matrix account is ${r.account}. ${r.thread_root ? `Its job thread is ${r.thread_root} in the lead's work room ${r.room}, opened with the brief: the lead follows up there.` : "Mention it in a thread of the work room to give it its job."}`;
+    return spawnText(r);
   }
   async list() {
     const r = (await this.call("worker_list")) as any[];

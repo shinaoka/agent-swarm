@@ -57,6 +57,19 @@ npm test            # fast: LLM, Matrix and GitHub are mocked
 npm run typecheck
 ```
 
+### E2E
+
+`npm run e2e` runs the whole flow against a real Tuwunel on localhost (a fresh temporary database per run, a free port,
+federation off, registration by token for the owner, the superagent's and a lead's appservice registrations), with real tmux on a
+private socket, the real `agentd` command, dispatcher and worker runner, and the superagent and the lead as programs. Fake: the
+models (scripted tool calls), the worker CLI (`e2e/fake-claude.mjs`, stream-json), GitHub. The owner is a real Matrix user driven
+through the client API. Scenarios: the job from the owner's ask to the lead's report; a CLI that crashes; an owner DM to a lead
+(and a non-owner in a room of two); a slot with leftover work (archived, the previous lead told); a superagent restart while
+events arrive. About ten seconds. It needs `tmux` and a Tuwunel binary (`$TUWUNEL`, else `~/.local/src/tuwunel/target/release/tuwunel`,
+else `tuwunel` on the PATH); without them it skips. It is not part of `npm test`. Everything it starts is removed afterwards,
+also when it fails. The runner has only the Claude Code adapter, so there is no fake `codex` or `pi` yet.
+`.github/workflows/e2e.yml` runs it on Linux.
+
 ### A model pi-ai does not know
 
 Add `[models.custom]` to `project.toml` (see `examples/config/project.toml`: `provider`, `model`, `api`,

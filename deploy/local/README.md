@@ -4,11 +4,12 @@ The owner, the superagent, one lead, the dispatcher, `agentd` and the workers, o
 that listens on `127.0.0.1` only (server name `localhost`). Everything here uses placeholders (`example-org/example-repo`,
 `@owner:localhost`); put your own repository and model in the files you copy.
 
-**Status.** The steps 1 to 6 were checked as far as they can be without the server: the example files parse and agree with
-one another (`test/dispatcher-appservice.test.ts`), the flow after them runs against a fake homeserver with the real `agentd`
-and tmux (`test/e2e/flow.test.ts`), and the server's options were read from the `tuwunel-example.toml` of Tuwunel v2.1.0. The
-commands that talk to the real server (steps 3, 5 and 7) were **not run** by the author: the first run is yours, and
-[`../matrix/CHECK.md`](../matrix/CHECK.md) is what to look at when one of them does not behave.
+**Status.** Checked against a real Tuwunel 2.1.0: `npm run e2e` (see the README's "E2E") runs the same flow on localhost
+(a fresh database, the appservice registrations of `examples/local/tuwunel.toml`, an owner made by registration token, rooms
+and DMs made through the client API, the agents joining through their registrations) with the real `agentd`, dispatcher,
+tmux and worker runner; only the models, the worker CLI and GitHub are fake. Step 3's `--execute "users create_user owner"`
+was run by hand too. What the end-to-end test cannot check is your real `claude` and your real model: the first run with
+those is yours, and [`../matrix/CHECK.md`](../matrix/CHECK.md) is what to look at when something does not behave.
 
 What runs where, in one tmux server of its own (`tmux -L swarm`):
 
@@ -110,6 +111,8 @@ unset AS_TOKEN HS_TOKEN SA_AS LA_AS
 ```
 
 Each `join` prints `{"room_id":"..."}`. No end-to-end encryption, no federation: the rooms are created that way.
+A room id from Tuwunel 2.x looks like `!3QmK9ZbYSsIJqTc76plSOksYGyMa4LU5acQ4Lpat0hQ`: **no `:localhost` part** (room version 12).
+The placeholders `!SIR_ROOM_ID:localhost` in the example files are replaced whole, by `sed` in step 5.
 
 ## 5. The configuration directory
 
@@ -222,6 +225,21 @@ tmux -L agentd kill-server                      # all of them
 Tuwunel's data is in `$SWARM/matrix/db`; stop it before copying the directory. To start over, remove `$SWARM`,
 `~/.local/state/agent-swarm`, `~/projects/workers` and the memories next to the configuration, and begin at step 2 (a new
 `server_name` or a wiped database is the only way to forget the accounts).
+
+## Tuwunel 2.1.0: what was met
+
+- Room ids have no server part (room version 12). `dispatch.toml` once required `!id:server` and refused the work room; fixed.
+- `--execute "users create_user owner" --execute "server shutdown"` creates the account (the first account is the administrator)
+  and prints a generated password once. Registration over the client API instead: `registration.enable = true` with
+  `registration.token`; `POST /register` answers 401 with a `m.login.registration_token` flow, and the second POST carries
+  `auth: {type, token, session}`.
+- Inline `[global.appservice.<id>]` tables work, and each registration's `as_token` must differ: a duplicate stops the whole
+  appservice service at startup ("Duplicate as_token"), which looks like the server running but pushing nothing.
+- The `sender_localpart` account (`@superagent`, `@lead-a`) exists from the start (`register` answers `M_USER_IN_USE`);
+  slot accounts are made with `m.login.application_service` registration and then log in the same way (no password).
+- Appservice joins with `?user_id=` work before any program runs; a push to a port nobody listens on is logged as a warning
+  by the server and delivered again once the program listens (a restarted superagent got what it missed within seconds).
+- The server needs about 1.5 s to start (RocksDB); `/_matrix/client/versions` answers when it is ready.
 
 ## If something does not work
 

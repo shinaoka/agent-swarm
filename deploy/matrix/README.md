@@ -10,7 +10,9 @@ The server is **Tuwunel**, a light Rust homeserver (one binary, embedded databas
 Synapse is the fallback if Tuwunel does not pass [CHECK.md](CHECK.md).
 
 Everything here uses placeholders: `example.org`, `/PATH/TO/...`, `REPLACE_WITH_...`. The files were written from the
-documentation, not run against a server by their author; [CHECK.md](CHECK.md) is the first run.
+documentation, then run against a real Tuwunel 2.1.0 by `npm run e2e` (the appservice flow, DMs, a restart; see the README's "E2E"
+and "Tuwunel 2.1.0: what was met" in [../local/README.md](../local/README.md)). The Koushi parts and the long-run behaviour (unread counts, leaving
+rooms) are not covered by it: [CHECK.md](CHECK.md) is where they are checked by hand.
 
 | File | What |
 | --- | --- |
@@ -107,9 +109,11 @@ registration is closed, and tailnet access rules (ACLs) are what limits who is o
 2. Create the owner's account. Registration is closed, so use the administration commands: stop the server and run
    `tuwunel --config /PATH/TO/matrix/tuwunel.toml --execute "users create_user owner"`, or temporarily set a
    `registration_token` and sign up from Koushi with it, then remove it. The first account becomes the administrator and
-   is invited to the admin room. Check the exact command names with the admin room's `!admin help`.
+   is invited to the admin room. The command was run on 2.1.0 and prints a generated password once. A registration token needs `registration.enable = true` and the
+   interactive-auth step `m.login.registration_token`.
 3. Make the tokens: `openssl rand -hex 32`, four times (an `as_token` and a `hs_token` for each registration).
-4. Register the superagent's registration: in the admin room send `!admin appservices register` followed by the YAML in a
+4. Register the superagent's registration: the simplest is inline `[global.appservice.<id>]` tables in `tuwunel.toml` (see
+   `../../examples/local/tuwunel.toml`; every `as_token` must be different, or the appservice service aborts at startup). Or, in the admin room send `!admin appservices register` followed by the YAML in a
    code block (see `appservice-registration.example.yaml`). Do the same for each lead. `!admin appservices list`
    shows them.
 5. Put the tokens where the programs read them, not in the configuration: the environment variables `AS_TOKEN` and
