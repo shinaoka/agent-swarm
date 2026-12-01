@@ -4,10 +4,11 @@ import { Ledger } from "../ledger/ledger.js";
 import { MatrixPort } from "../matrix/types.js";
 import { ThreadLog } from "../matrix/threadlog.js";
 import { Memory } from "../memory.js";
+import { RequestBook } from "../worker-requests.js";
 import { Clock } from "../util.js";
 
 export interface WorkerPort {
-  spawn(a: { kind: string; name: string; cwd?: string; approval?: string }): Promise<string>;
+  spawn(a: { kind: string; slot: string; repos?: string[]; approval?: string; lead?: string }): Promise<string>;
   list(): Promise<string>;
   tail(a: { name: string; lines?: number }): Promise<string>;
   send(a: { name: string; text: string }): Promise<string>;
@@ -48,10 +49,6 @@ export type LeadGithub = Pick<GithubApi, "pr" | "issue" | "listOpen" | "comment"
 /** The subagents' readers, as a lead gets them. No `postReview`: a lead has no way to record a verdict. */
 export type LeadReader = Pick<GithubReader, "prDiff" | "prDiscussion" | "ciLogs" | "repoFile">;
 
-/** `worker_request`: ask the superagent for a worker. Wired when the dispatcher side of it exists (item 2). */
-export interface WorkerRequestPort {
-  request(a: { kind: string; repo: string; step?: string; brief: string }): Promise<string>;
-}
 /** `pr_merge`: own repository, then GitHub's rules decide. Wired by the merge part (item 3). */
 export interface MergePort {
   merge(a: { repo: string; pr: number }): Promise<string>;
@@ -74,8 +71,9 @@ export interface LeadContext extends SharedContext {
   upstream: string[];
   subagents: SubagentStarter;
   scratchDir: string;
-  /** Absent until items 2 and 3 land: the tools then answer with a typed "not available yet". */
-  workerRequests?: WorkerRequestPort;
+  /** The superagent's Matrix id, whom `worker_request` mentions. Default: the project's `matrix.account_id`. */
+  superagentId?: string;
+  /** Absent until the merge part lands: the tool then answers with a typed "not available yet". */
   merges?: MergePort;
 }
 
@@ -85,5 +83,7 @@ export interface ToolContext extends SharedContext {
   gh: GithubApi;
   subagents: SubagentStarter;
   workers?: WorkerPort;
+  /** The queue of worker requests; present on the superagent, which answers them in its dispatch lane. */
+  requests?: RequestBook;
   scratchDir: string;
 }

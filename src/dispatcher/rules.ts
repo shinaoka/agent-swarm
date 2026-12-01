@@ -1,5 +1,4 @@
-import { isAbsolute, resolve } from "node:path";
-import { DispatchConfig, expandHome, isUnder } from "./config.js";
+import { DispatchConfig } from "./config.js";
 
 /** A refusal: a stable token for programs and a sentence for the superagent. Never carries a secret. */
 export interface Refusal {
@@ -15,8 +14,13 @@ export interface WorkerRecord {
   name: string;
   kind: string;
   caller: string;
+  /** The lead it works for, when it was started for one. */
+  lead?: string;
   machine: string;
   cwd?: string;
+  /** The repositories cloned for it (`owner/name`), and which of them are upstream, for reading. */
+  repos?: string[];
+  readOnly?: string[];
   profileId: string;
   slot: string;
   startedAt: string;
@@ -32,42 +36,59 @@ export const WORKER_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
 
 export interface SpawnRequest {
   kind: string;
-  name: string;
-  cwd?: string;
-  /** The owner's approval token was presented and is valid for this kind and name. */
+  /** The slot the superagent chose (`<host>-wN`): also the worker's name, its agentd session and its directory. */
+  slot: string;
+  /** The lead the worker is for: its repositories are that lead's own, and its upstream for reading. */
+  lead?: string;
+  /** `owner/name` of each repository to clone into the slot. */
+  repos: string[];
+  /** The owner's approval token was presented and is valid for this kind and slot. */
   approved: boolean;
 }
 
-export type SpawnDecision = { ok: true; cwd: string; needsOwner: boolean } | Refusal;
+export type SpawnDecision = { ok: true; account: string; needsOwner: boolean; readOnly: string[] } | Refusal;
+
+/** The slot named by a Matrix account (`@mac1-w1:server` is `mac1-w1`). */
+export const slotName = (account: string): string => account.slice(1, account.indexOf(":"));
 
 /**
- * Whether `caller` may start this. Pure: it reads the rules and the list of running workers and decides.
- * The order is from cheapest to most specific, so the reason names the first thing that is wrong.
+ * Whether `caller` may start this. Pure: it reads the rules and the list of running workers and decides; it never
+ * chooses a machine, a slot or a repository, and never falls back to another slot. The order is from cheapest to most
+ * specific, so the reason names the first thing that is wrong.
  */
-export function checkSpawn(cfg: DispatchConfig, caller: string, req: SpawnRequest, running: WorkerRecord[], home?: string): SpawnDecision {
+export function checkSpawn(cfg: DispatchConfig, caller: string, req: SpawnRequest, running: WorkerRecord[]): SpawnDecision {
   const rules = cfg.callers[caller];
   if (!rules) return refuse("unknown_caller", `no rules for caller "${caller}"`);
   if (typeof req.kind !== "string" || !cfg.kinds[req.kind]) return refuse("unknown_kind", `unknown kind "${String(req.kind)}"`);
   if (!rules.mayStart.includes(req.kind)) return refuse("kind_not_allowed", `${caller} may not start kind ${req.kind} (allowed: ${rules.mayStart.join(", ") || "none"})`);
-  if (typeof req.name !== "string" || !WORKER_NAME.test(req.name)) return refuse("bad_name", `a worker name is lower-case letters, digits, "-" and "_", starting with a letter, at most 32 characters`);
-  if (running.some((w) => w.name === req.name)) return refuse("name_in_use", `a worker named ${req.name} already exists`);
 
-  let cwd = rules.cwdUnder;
-  if (req.cwd !== undefined) {
-    if (typeof req.cwd !== "string" || !req.cwd) return refuse("cwd_not_absolute", "cwd must be a path");
-    const p = expandHome(req.cwd, home ?? process.env.HOME ?? "/");
-    if (!isAbsolute(p)) return refuse("cwd_not_absolute", `cwd must be an absolute path, not "${req.cwd}"`);
-    cwd = resolve(p);
-    if (!isUnder(rules.cwdUnder, cwd)) return refuse("cwd_outside", `cwd ${cwd} is outside ${rules.cwdUnder}`);
-  }
+  // The slot: it must exist, belong to this kind's machine, and be free. A refusal names which; there is no other slot tried.
+  if (typeof req.slot !== "string" || !WORKER_NAME.test(req.slot)) return refuse("unknown_slot", `"${String(req.slot)}" is not a slot name`);
+  const kind = cfg.kinds[req.kind];
+  const owner = Object.values(cfg.kinds).find((k) => k.slots.some((s) => slotName(s) === req.slot));
+  if (!owner) return refuse("unknown_slot", `no slot named ${req.slot} in dispatch.toml`);
+  if (owner.name !== kind.name) return refuse("slot_kind_mismatch", `slot ${req.slot} belongs to kind ${owner.name} on machine ${owner.machine}, not to kind ${kind.name} on machine ${kind.machine}`);
+  if (running.some((w) => !w.endedAt && w.name === req.slot)) return refuse("slot_busy", `slot ${req.slot} is running a worker`);
+
+  // Repositories: an allow-list, not a path rule. Only the lead's own, and its upstream for reading.
+  if (!Array.isArray(req.repos) || req.repos.some((r) => typeof r !== "string")) return refuse("bad_request", "repos must be a list of owner/name");
+  let readOnly: string[] = [];
+  if (req.repos.length) {
+    const lead = typeof req.lead === "string" ? cfg.leads[req.lead] : undefined;
+    if (!lead) return refuse("repo_not_allowed", req.lead === undefined ? "repositories are cloned only for a lead's worker: name the lead" : `no [lead.${String(req.lead)}] in dispatch.toml`);
+    for (const r of req.repos) {
+      if (!lead.repos.includes(r) && !lead.upstream.includes(r)) return refuse("repo_not_allowed", `${r} is not one of lead ${lead.name}'s repositories (${[...lead.repos, ...lead.upstream].join(", ")}); upstream may be cloned for reading only`);
+    }
+    readOnly = req.repos.filter((r) => lead.upstream.includes(r));
+  } else if (req.lead !== undefined && !cfg.leads[String(req.lead)]) return refuse("unknown_lead", `no [lead.${String(req.lead)}] in dispatch.toml: workers are started only for a lead the rules know`);
 
   const mine = running.filter((w) => !w.endedAt && w.caller === caller && w.kind === req.kind).length;
   const max = rules.maxConcurrent[req.kind];
   if (max !== undefined && mine >= max) return refuse("concurrency_limit", `${caller} already runs ${mine} of kind ${req.kind}; the limit is ${max}`);
 
   const needsOwner = rules.needsOwner.includes(req.kind);
-  if (needsOwner && !req.approved) return refuse("needs_owner", `starting a ${req.kind} needs the owner's approval token (the owner issues one for this kind and name)`);
-  return { ok: true, cwd, needsOwner };
+  if (needsOwner && !req.approved) return refuse("needs_owner", `starting a ${req.kind} needs the owner's approval token (the owner issues one for this kind and slot)`);
+  return { ok: true, account: kind.slots.find((s) => slotName(s) === req.slot)!, needsOwner, readOnly };
 }
 
 /** Whether `caller` may act on a worker it did not start: it may not. */

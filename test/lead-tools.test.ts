@@ -208,22 +208,16 @@ describe("what the lead's tools can do", () => {
     expect(got.repos).toEqual(["org/repo-a", "org/up"]);
   });
 
-  it("worker_request and pr_merge answer a typed 'not available yet' while unwired, never success", async () => {
+  it("pr_merge answers a typed 'not available yet' while unwired, never success", async () => {
     const ctx = leadCtx();
-    for (const [tool, args] of [["worker_request", { kind: "claude", repo: "org/repo-a", brief: "b" }], ["pr_merge", { repo: "org/repo-a", number: 1 }]] as const) {
-      const e = await call(ctx, tool, args).then(() => undefined, (x) => x);
-      expect(e).toBeInstanceOf(NotAvailableYet);
-      expect(e).toMatchObject({ code: "not_available_yet", tool });
-      expect(e.message).toMatch(/^not available yet: /);
-    }
+    const e = await call(ctx, "pr_merge", { repo: "org/repo-a", number: 1 }).then(() => undefined, (x) => x);
+    expect(e).toBeInstanceOf(NotAvailableYet);
+    expect(e).toMatchObject({ code: "not_available_yet", tool: "pr_merge" });
   });
 
-  it("worker_request and pr_merge use their ports once wired", async () => {
-    const seen: any[] = [];
-    const ctx = leadCtx({ workerRequests: { request: async (a) => { seen.push(a); return "queued"; } }, merges: { merge: async (a) => { seen.push(a); return "merged"; } } });
-    expect((await call(ctx, "worker_request", { kind: "claude", repo: "org/repo-a", brief: "b" })).content[0].text).toBe("queued");
+  it("pr_merge uses its port once wired", async () => {
+    const ctx = leadCtx({ merges: { merge: async () => "merged" } });
     expect((await call(ctx, "pr_merge", { repo: "org/repo-a", number: 5 })).content[0].text).toBe("merged");
-    expect(seen).toHaveLength(2);
   });
 
   it("matrix_send replies in the asking thread, or reports top-level in #sir; nowhere else", async () => {

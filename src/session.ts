@@ -9,6 +9,7 @@ import { MatrixPort } from "./matrix/types.js";
 import { ThreadLog } from "./matrix/threadlog.js";
 import { Memory } from "./memory.js";
 import { Spend } from "./spend.js";
+import { RequestBook, describeRequest } from "./worker-requests.js";
 import { systemPrompt } from "./prompt.js";
 import { InboundItem, RunOutcome, executeRun } from "./run.js";
 import { CursorData, JsonState } from "./state.js";
@@ -26,6 +27,8 @@ export interface SessionDeps {
   cursors: JsonState<CursorData>;
   subagents: SubagentStarter;
   workers?: WorkerPort;
+  /** The queue of leads' worker requests; the dispatch lane (`job:dispatch`) reads and answers it. */
+  requests?: RequestBook;
   stateDir: string;
   clock: Clock;
   spend: Spend;
@@ -40,6 +43,9 @@ export interface SessionDeps {
 }
 
 let counter = 0;
+
+/** The superagent's lane for worker requests: apart from the owner's threads, so a request never queues behind a conversation. */
+export const DISPATCH_LANE = "job:dispatch";
 
 /** What a run is given to read first: small files, open work, the thread. */
 export function buildContext(d: Pick<SessionDeps, "memory" | "ledger" | "threadLog" | "cursors">, thread: string | undefined, first: InboundItem[]): string {
@@ -61,6 +67,12 @@ export function buildContext(d: Pick<SessionDeps, "memory" | "ledger" | "threadL
   }
   parts.push("# Now");
   return parts.join("\n\n");
+}
+
+/** What the dispatch lane reads besides the usual files: every open request, most urgent first, and the machines. */
+export function dispatchContext(machines: string, book: RequestBook): string {
+  const pending = book.pending();
+  return [`# Pending worker requests (${pending.length}; priority, then age)`, pending.map(describeRequest).join("\n") || "(none)", `# machines.toml`, machines.trim() || "(no machines.toml: use worker_list and the dispatcher's limits)"].join("\n\n");
 }
 
 /** Tell the owner, once a day, that the cost ceiling stops model runs. */
@@ -93,13 +105,13 @@ export function makeRunFn(d: SessionDeps): (lane: string, first: InboundItem[], 
     let ownerSends = 0;
     const tools = buildTools({
       cfg, memory: d.memory, ledger: d.ledger, gh: d.gh, matrix: d.matrix, threadLog: d.threadLog, subagents: d.subagents,
-      workers: d.workers, clock: d.clock, runId: id, thread, scratchDir, onOwnerReply: () => { acked = true; ownerSends++; },
+      workers: d.workers, requests: d.requests, clock: d.clock, runId: id, thread, scratchDir, onOwnerReply: () => { acked = true; ownerSends++; },
     });
     const started = d.clock();
     const outcome: RunOutcome = await executeRun({
       id, model: d.resolveModel(cfg.project.model), streamFn: d.streamFn, tools,
       systemPrompt: systemPrompt(cfg.project, cfg.rules, cfg.rulesHash),
-      context: buildContext(d, thread, first), first, inbox,
+      context: lane === DISPATCH_LANE && d.requests ? buildContext(d, thread, first).replace(/# Now$/, `${dispatchContext(cfg.machines, d.requests)}\n\n# Now`) : buildContext(d, thread, first), first, inbox,
       idleMs: thread ? cfg.project.idleMinutes * 60_000 : 0,
       budget: { toolCalls: cfg.project.budget.toolCallsPerMessage, toolMs: cfg.project.budget.toolSecondsPerMessage * 1000 },
       requireAck: first.some((i) => i.kind === "owner"),
