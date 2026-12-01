@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { StreamFn } from "@mariozechner/pi-agent-core";
 import { Model } from "@mariozechner/pi-ai";
 import { resolveModel } from "./model.js";
-import { CustomModel, LoadedConfig, loadConfig } from "./config.js";
+import { CustomModel, LoadedConfig, leadUserId, loadConfig } from "./config.js";
 import { GateRunner, gateExitCode, makeGateRunner } from "./gates/run.js";
 import { GhCli, GithubApi, GithubReader, HttpRegistry, PackageRegistry } from "./github.js";
 import { Dispatch, Lanes } from "./lanes.js";
@@ -14,6 +14,7 @@ import { Ledger } from "./ledger/ledger.js";
 import { leadLedgers } from "./ledger/peers.js";
 import { stallCheck } from "./ledger/stall.js";
 import { MatrixPort, Mention } from "./matrix/types.js";
+import { agentKind } from "./matrix/wake.js";
 import { ThreadLog } from "./matrix/threadlog.js";
 import { Memory } from "./memory.js";
 import { InboundItem } from "./run.js";
@@ -186,24 +187,28 @@ export class Daemon {
     try {
       const { matrix } = this.cfg.project;
       const rooms = [matrix.ownerRoom, matrix.workRoom];
-      if (!m.eventId || m.kind === "invite" || !rooms.includes(m.roomId) || this.cursors.value.handled.includes(m.eventId)) return this.finish(entry);
+      // A DM (a room of the owner and the superagent alone, decided by the transport from its members): every owner message wakes it, and only the owner is heard.
+      const dm = m.kind === "dm";
+      if (!m.eventId || m.kind === "invite" || (!dm && !rooms.includes(m.roomId)) || this.cursors.value.handled.includes(m.eventId)) return this.finish(entry);
+      const fromOwner = m.senderId === matrix.ownerId;
+      if (dm && !fromOwner) { this.log(`dropped ${m.eventId} from ${m.senderId} in a DM: only the owner is heard there`); return this.finish(entry); }
       const msg = await this.o.matrix.getMessage(m.roomId, m.eventId);
       if (msg.body === null) return this.finish(entry);
       const root = m.threadRoot ?? m.eventId;
-      const fromOwner = m.senderId === matrix.ownerId;
       // A lead's worker request is not an instruction and starts no conversation: it joins the dispatch queue.
       const request = fromOwner ? undefined : parseRequest(msg.body);
       if (request) return this.acceptRequest(m, request, entry);
-      // Only the owner instructs. In the owner's room nobody else is heard.
-      if (m.roomId === matrix.ownerRoom && !fromOwner) return this.finish(entry);
+      // Only the owner instructs. In the owner's room the leads are heard too (a result, a question, an upstream matter that
+      // mentions the superagent): their messages are data on a thread lane, never an instruction. Nobody else is.
+      if (m.roomId === matrix.ownerRoom && !fromOwner && !this.isLead(m.senderId)) { this.log(`dropped ${m.eventId} from ${m.senderId}: not the owner or a lead`); return this.finish(entry); }
       this.threadLog.add(root, { eventId: m.eventId, senderId: m.senderId, timestampMs: m.timestampMs, body: msg.body, from: fromOwner ? "owner" : "other" });
-      if (fromOwner && m.roomId === matrix.ownerRoom) {
+      if (fromOwner && (m.roomId === matrix.ownerRoom || dm)) {
         this.ownerEventIds.add(m.eventId);
         this.memory.appendJsonl("instructions.jsonl", { event_id: m.eventId, time: new Date(m.timestampMs).toISOString(), thread: root, body: msg.body, status: "open" });
       }
       this.dispatched.add(m.eventId);
       this.retries.delete(m.eventId);
-      this.lanes.dispatch(`thread:${root}`, { kind: fromOwner ? "owner" : "other", text: msg.body, eventId: m.eventId, senderId: m.senderId, thread: root, receivedMs: m.receivedMs });
+      this.lanes.dispatch(`thread:${root}`, { kind: fromOwner ? "owner" : "other", text: msg.body, eventId: m.eventId, senderId: m.senderId, roomId: m.roomId, ...(dm ? { dm: true } : {}), thread: root, receivedMs: m.receivedMs });
     } catch (e) {
       // Still pending: the cursor does not move past it, and it is tried again with a growing delay.
       // (After a restart the persisted cursor is before it, so the feed returns it again.)
@@ -221,6 +226,11 @@ export class Daemon {
     }
   }
 
+  /** Whether a Matrix id is a lead of this project: by the namespace, or by a configured account. */
+  private isLead(senderId: string): boolean {
+    return agentKind(senderId) === "lead" || Object.values(this.cfg.leads).some((l) => (l.accountId ?? leadUserId(this.cfg.project, l)) === senderId);
+  }
+
   /**
    * A worker request from a lead, posted in `#sir`. Soft checks (Koushi's wake filter is the hard boundary): the lead
    * exists, and when it runs as its own account, the message is from that account. The request is queued by its event
@@ -228,7 +238,8 @@ export class Daemon {
    */
   private acceptRequest(m: Mention, r: NonNullable<ReturnType<typeof parseRequest>>, entry: { done: boolean }): void {
     const lead = this.cfg.leads[r.lead];
-    if (!lead || (lead.accountId && lead.accountId !== m.senderId)) {
+    const account = lead && (lead.accountId ?? leadUserId(this.cfg.project, lead));
+    if (!lead || (account && account !== m.senderId)) {
       this.log(`worker request ${m.eventId}: ignored, not from lead ${r.lead}`);
       return this.finish(entry);
     }

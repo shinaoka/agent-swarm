@@ -15,6 +15,7 @@ import { Ledger } from "./ledger/ledger.js";
 import { parseUpstreamRequest } from "./ledger/request.js";
 import { Step } from "./ledger/types.js";
 import { MatrixPort, Mention } from "./matrix/types.js";
+import { agentKind } from "./matrix/wake.js";
 import { ThreadLog } from "./matrix/threadlog.js";
 import { Memory } from "./memory.js";
 import { defaultResolveModel } from "./daemon.js";
@@ -181,7 +182,9 @@ export class LeadDaemon {
     // Its budget is its own: the global values with `[budget.lead.<id>]` on top.
     const project = { ...base.project, budget: leadBudget(base.project, this.lead.id) };
     const acct = this.lead.accountId ?? leadUserId(base.project, this.lead);
-    this.cfg = { ...base, project: acct ? { ...project, matrix: { ...project.matrix, accountId: acct } } : project };
+    // Its work room is its own (`work_room` of its file), not the project's.
+    const matrix = { ...project.matrix, ...(acct ? { accountId: acct } : {}), ...(this.lead.workRoom ? { workRoom: this.lead.workRoom } : {}) };
+    this.cfg = { ...base, project: { ...project, matrix } };
     // Before anything is created or opened: a refused start leaves the superagent's memory untouched.
     assertOwnMemory(o.memoryDir, [...(o.superagentMemory ?? []), join(dirname(resolve(o.configDir)), `${this.cfg.project.name}-memory`)], o.lead);
     claimMemory(o.memoryDir, o.lead);
@@ -223,8 +226,10 @@ export class LeadDaemon {
    * wake this lead at all; this check only keeps a message that got through from being answered when it is from
    * nobody on the list. A message from anyone else is not answered, not recorded and not remembered.
    */
-  private mayWake(senderId: string): boolean {
-    return senderId === this.cfg.project.matrix.ownerId || this.lead.askers.includes(senderId);
+  private mayWake(senderId: string, roomId: string): boolean {
+    const m = this.cfg.project.matrix;
+    // A worker of the slot pool is heard in the work room only (the wake filter checks the same on the push).
+    return senderId === m.ownerId || this.lead.askers.includes(senderId) || (agentKind(senderId) === "worker" && !!m.workRoom && roomId === m.workRoom);
   }
 
   // ---- the program wakes the lead ------------------------------------------------
@@ -332,8 +337,10 @@ export class LeadDaemon {
   private async process(m: Mention, entry: Entry): Promise<void> {
     try {
       const { matrix } = this.cfg.project;
-      if (!m.eventId || m.kind === "invite" || ![matrix.ownerRoom, matrix.workRoom].includes(m.roomId) || this.cursors.value.handled.includes(m.eventId)) return this.finish(entry);
-      if (!this.mayWake(m.senderId)) return this.finish(entry);
+      // A DM (a room of the owner and this lead alone, decided by the transport from its members): every owner message wakes it, and only the owner is heard.
+      const dm = m.kind === "dm";
+      if (!m.eventId || m.kind === "invite" || (!dm && ![matrix.ownerRoom, matrix.workRoom].includes(m.roomId)) || this.cursors.value.handled.includes(m.eventId)) return this.finish(entry);
+      if (dm ? m.senderId !== matrix.ownerId : !this.mayWake(m.senderId, m.roomId)) { this.log(`dropped ${m.eventId} from ${m.senderId}${dm ? " in a DM: only the owner is heard there" : ": not on the list"}`); return this.finish(entry); }
       const msg = await this.o.matrix.getMessage(m.roomId, m.eventId);
       if (msg.body === null) return this.finish(entry);
       const root = m.threadRoot ?? m.eventId;

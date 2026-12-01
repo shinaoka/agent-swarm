@@ -24,6 +24,8 @@ export interface AppserviceOptions {
   listen: { host: string; port: number };
   /** Persistent state goes under `<stateDir>/appservice/`. */
   stateDir: string;
+  /** The owner's Matrix id: only the owner may open a DM with this agent, and in a DM every owner message wakes it. */
+  ownerId?: string;
   /** Decides, per pushed message, whether the sender may wake this agent (list and budget). */
   filter: { check(senderId: string, roomId: string): Verdict; allowed(senderId: string, roomId: string): Verdict };
   clock?: Clock;
@@ -43,6 +45,8 @@ interface StoredMention {
   threadRoot: string | null;
   body: string | null;
   receivedMs: number;
+  /** `dm`: the owner wrote in a room of exactly the two of us, which wakes without a mention. Absent in rows from before DMs: a mention. */
+  k?: "mention" | "dm";
 }
 
 const MAX_BODY = 10 * 1024 * 1024;
@@ -71,6 +75,8 @@ export class AppserviceMatrix implements MatrixPort {
   private file: string;
   private waiters = new Set<() => void>();
   private namespaces: RegExp[];
+  /** Joined members of the rooms a message was seen in; a member event of the room forgets it. */
+  private members = new Map<string, string[]>();
 
   constructor(private o: AppserviceOptions) {
     this.clock = o.clock ?? systemClock;
@@ -176,22 +182,37 @@ export class AppserviceMatrix implements MatrixPort {
     const fresh: StoredMention[] = [];
     let seq = this.rows.length ? this.rows[this.rows.length - 1].seq : 0;
     for (const ev of events) {
+      if (ev?.type === "m.room.member" && typeof ev.room_id === "string") this.members.delete(ev.room_id);
       if (ev?.type === "m.room.member" && ev.state_key === this.o.userId && ev.content?.membership === "invite") {
         await this.acceptInvite(ev);
         continue;
       }
       if (ev?.type !== "m.room.message" || typeof ev.event_id !== "string" || typeof ev.room_id !== "string" || typeof ev.sender !== "string") continue;
       if (this.events.has(ev.event_id) || fresh.some((f) => f.eventId === ev.event_id)) continue; // a replay of a transaction that was cut short
+      if (ev.sender === this.o.userId) continue;
       const c = ev.content ?? {};
-      if (!Array.isArray(c["m.mentions"]?.user_ids) || !c["m.mentions"].user_ids.includes(this.o.userId)) continue; // mention = m.mentions, nothing inferred
+      const mentioned = Array.isArray(c["m.mentions"]?.user_ids) && c["m.mentions"].user_ids.includes(this.o.userId); // mention = m.mentions, nothing inferred
+      const owner = this.o.ownerId !== undefined && ev.sender === this.o.ownerId;
+      // A room of exactly two joined members is a DM by membership (the `is_direct` flag is only a hint). Only the owner is heard in one.
+      let dm = false;
+      if (mentioned || owner) {
+        const two = await this.twoOf(ev.room_id);
+        if (two) {
+          if (!owner || !two.includes(this.o.ownerId!)) { this.log(`dropped ${ev.event_id} from ${ev.sender}: a DM of two is the owner's alone (agents do not talk to each other in DMs)`); continue; }
+          dm = true;
+        }
+      }
+      if (!mentioned && !dm) continue;
       if (c["m.relates_to"]?.rel_type === "m.replace") continue; // an edit does not wake again
-      const v = this.o.filter.check(ev.sender, ev.room_id);
-      if (!v.ok) { this.log(`dropped ${ev.event_id} from ${ev.sender}: ${v.reason}`); continue; }
+      if (!dm) {
+        const v = this.o.filter.check(ev.sender, ev.room_id);
+        if (!v.ok) { this.log(`dropped ${ev.event_id} from ${ev.sender}: ${v.reason}`); continue; }
+      }
       const rel = c["m.relates_to"];
       fresh.push({
         t: "m", seq: ++seq, roomId: ev.room_id, eventId: ev.event_id, senderId: ev.sender, ts: typeof ev.origin_server_ts === "number" ? ev.origin_server_ts : now,
         threadRoot: rel?.rel_type === "m.thread" && typeof rel.event_id === "string" ? rel.event_id : null,
-        body: typeof c.body === "string" ? c.body : null, receivedMs: now,
+        body: typeof c.body === "string" ? c.body : null, receivedMs: now, ...(dm ? { k: "dm" as const } : {}),
       });
     }
     // One write: the mentions and the transaction mark reach the disk together, or a torn tail is dropped on the next read
@@ -204,9 +225,27 @@ export class AppserviceMatrix implements MatrixPort {
 
   /** Join a room this agent was invited to, if the inviter may wake it. A failure is logged, not retried: it must not block the queue. */
   private async acceptInvite(ev: any): Promise<void> {
+    // A DM invite is accepted from the owner only. Agents never open DMs to each other: what they say to each other stays in #sir and the work rooms.
+    if (ev.content?.is_direct === true && ev.sender !== this.o.ownerId) return this.log(`ignored a DM invite to ${ev.room_id} from ${ev.sender}: only the owner may open a DM`);
     const v = this.o.filter.allowed(String(ev.sender), String(ev.room_id));
     if (!v.ok) return this.log(`ignored an invite to ${ev.room_id} from ${ev.sender}: ${v.reason}`);
     try { await this.join(ev.room_id, this.o.userId); } catch (e) { this.log(`could not join ${ev.room_id}: ${(e as Error).message}`); }
+  }
+
+  /** The two joined members of a room when it has exactly two and one of them is this agent; else undefined (also when they cannot be read). */
+  private async twoOf(roomId: string): Promise<string[] | undefined> {
+    let list = this.members.get(roomId);
+    if (!list) {
+      try {
+        const r = await this.request("GET", `/_matrix/client/v3/rooms/${enc(roomId)}/joined_members`);
+        list = Object.keys(r.joined ?? {});
+      } catch (e) {
+        this.log(`could not read the members of ${roomId}: ${(e as Error).message}`);
+        return undefined;
+      }
+      this.members.set(roomId, list);
+    }
+    return list.length === 2 && list.includes(this.o.userId) ? list : undefined;
   }
 
   // ---- the MatrixPort ---------------------------------------------------------------------------
@@ -226,7 +265,7 @@ export class AppserviceMatrix implements MatrixPort {
     }
     const head = this.rows.length ? this.rows[this.rows.length - 1].seq : 0;
     return {
-      mentions: rows.map((r) => ({ cursor: String(r.seq), roomId: r.roomId, eventId: r.eventId, senderId: r.senderId, timestampMs: r.ts, threadRoot: r.threadRoot, kind: "mention" as const, receivedMs: r.receivedMs })),
+      mentions: rows.map((r) => ({ cursor: String(r.seq), roomId: r.roomId, eventId: r.eventId, senderId: r.senderId, timestampMs: r.ts, threadRoot: r.threadRoot, kind: r.k ?? ("mention" as const), receivedMs: r.receivedMs })),
       cursor: String(Math.max(after, head)),
     };
   }
@@ -268,6 +307,14 @@ export class AppserviceMatrix implements MatrixPort {
     } catch (e) {
       if (!(e instanceof MatrixError && e.errcode === "M_USER_IN_USE")) throw e;
     }
+  }
+
+  /** An access token for a user of the namespace, by appservice login (`m.login.application_service`): the slot's runner holds it. */
+  async loginUser(userId: string, deviceName = "worker runner"): Promise<string> {
+    if (!this.inNamespace(userId)) throw new Error(`appservice: ${userId} is not in the namespace of this registration`);
+    const r = await this.request("POST", "/_matrix/client/v3/login", { as: userId, body: { type: "m.login.application_service", identifier: { type: "m.id.user", user: userId.slice(1, userId.indexOf(":")) }, initial_device_display_name: deviceName } });
+    if (typeof r.access_token !== "string" || !r.access_token) throw new Error("appservice login: the server returned no access_token");
+    return r.access_token;
   }
 
   async join(roomId: string, userId: string): Promise<void> {

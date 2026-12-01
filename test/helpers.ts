@@ -89,10 +89,10 @@ export class FakeMatrix implements MatrixPort {
   async readThread() { return []; }
   async send(r: SendRequest) { this.sent.push(r); return { eventId: `$sent${++this.n}` }; }
   /** Make a message the feed can announce. */
-  incoming(id: string, body: string, o: { sender?: string; thread?: string | null; room?: string; ts?: number } = {}): Mention {
+  incoming(id: string, body: string, o: { sender?: string; thread?: string | null; room?: string; ts?: number; dm?: boolean } = {}): Mention {
     const room = o.room ?? "!owner:x";
     this.messages.set(id, { eventId: id, roomId: room, senderId: o.sender ?? "@owner:x", timestampMs: o.ts ?? 1, body, threadRoot: o.thread ?? null });
-    return { cursor: `cur-${id}`, roomId: room, eventId: id, senderId: o.sender ?? "@owner:x", timestampMs: o.ts ?? 1, threadRoot: o.thread ?? null, kind: "mention" };
+    return { cursor: `cur-${id}`, roomId: room, eventId: id, senderId: o.sender ?? "@owner:x", timestampMs: o.ts ?? 1, threadRoot: o.thread ?? null, kind: o.dm ? "dm" : "mention" };
   }
 }
 

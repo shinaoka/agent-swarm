@@ -48,12 +48,14 @@ const text = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v, null
 
 export function roomId(ctx: ToolContext, room: string): string {
   const m = ctx.cfg.project.matrix;
-  if (room === "owner") return m.ownerRoom;
+  // In a run that began in a DM, "owner" is that DM: the owner is answered where they asked. "sir" is always the shared room.
+  if (room === "owner") return ctx.replyRoom ?? m.ownerRoom;
+  if (room === "sir") return m.ownerRoom;
   if (room === "work") {
     if (!m.workRoom) throw new Error("this project has no work room");
     return m.workRoom;
   }
-  throw new Error(`room must be "owner" or "work"`);
+  throw new Error(`room must be "owner", "sir" or "work"`);
 }
 
 function within(root: string, rel: string): string {
@@ -347,7 +349,7 @@ function matrixAndGh(ctx: ToolContext): AgentTool<any>[] {
   const tools: AgentTool<any>[] = [];
   tools.push(
     mk("matrix_send", "Send a message. `mentions` is required: the Matrix ids to wake, [] for nobody. Without `thread` in the owner room it replies in this run's thread; in the work room it starts a new thread.",
-      Type.Object({ room: Type.String({ description: '"owner" or "work"' }), thread: opt(Type.String()), body: Type.String(), mentions: Type.Array(Type.String(), { description: "Matrix user ids this message wakes; [] for nobody" }) }),
+      Type.Object({ room: Type.String({ description: '"owner" (the owner\'s conversation: #sir, or the DM this run began in), "sir" (the shared room, whatever this run began in) or "work"' }), thread: opt(Type.String()), body: Type.String(), mentions: Type.Array(Type.String(), { description: "Matrix user ids this message wakes; [] for nobody" }) }),
       async (a) => {
         const room = roomId(ctx, a.room);
         const thread = a.thread ?? (a.room === "owner" ? ctx.thread : undefined);

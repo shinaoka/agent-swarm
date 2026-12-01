@@ -121,6 +121,8 @@ export interface LeadConfig {
   accountId?: string;
   /** Optional, appservice backend: this lead's own Matrix user id (default `@<name>:<the owner's server>`). */
   userId?: string;
+  /** Optional. The lead's work room (`#sir-<lead>`), where its workers talk to it; default: the project's `matrix.work_room`. */
+  workRoom?: string;
   /** Optional, appservice backend: where this lead listens for pushes (`host:port`); each program needs its own port. */
   listen?: string;
 }
@@ -368,7 +370,7 @@ export function parseLead(id: string, text: string, project: ProjectConfig): Lea
   for (const r of repos) if (!project.repositories.includes(r)) throw new Error(`config: lead ${id}: repository ${r} is not in the project's repositories`);
   for (const r of upstream) if (repos.includes(r)) throw new Error(`config: lead ${id}: ${r} is both its own and upstream`);
   return { id, name: req(t.name, `${id}: name`), repos, upstream, model: req(t.model, `${id}: model`), askers: list(t.askers, "askers"), ...(t.account_id ? { accountId: String(t.account_id) } : {}),
-    ...(t.user_id ? { userId: String(t.user_id) } : {}), ...(t.listen ? { listen: String(t.listen) } : {}) };
+    ...(t.user_id ? { userId: String(t.user_id) } : {}), ...(t.work_room ? { workRoom: String(t.work_room) } : {}), ...(t.listen ? { listen: String(t.listen) } : {}) };
 }
 
 /** `[budget.lead.<name>]` tables that name a lead with no `leads/<name>.toml`: they apply to nothing, so they are errors. */

@@ -17,6 +17,8 @@ export interface InboundItem {
   senderId?: string;
   /** The room the message came in; a lead replies there. */
   roomId?: string;
+  /** The message came in a DM of the owner and this agent: it is answered there. */
+  dm?: boolean;
   /** The thread the message belongs to; its cursor moves when the message is handled. */
   thread?: string;
   /** When the transport pushed the message to the program (ms since the epoch), if it can tell. */
