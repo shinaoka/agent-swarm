@@ -1095,8 +1095,11 @@ The project runs its own homeserver, **on the superagent's machine**.
   of every conversation.
 - **The machine must stay up**: no sleep, automatic restart after power or
   network loss. A desk workstation is better than a laptop for this.
-- **Server software:** a single program without Docker: Synapse (works on
-  macOS), or a lighter Rust server on Linux. Chosen when the machine is.
+- **Server software:** a light Rust homeserver of the conduwuit line
+  (Tuwunel or Continuwuity): one binary with an embedded database, no
+  Docker, no separate database server, on macOS as on Linux. macOS is not
+  their main target, so the first step of setting it up is to build and run
+  it there; Synapse is the fallback if that fails.
 
 ### Rooms
 
