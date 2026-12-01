@@ -560,7 +560,7 @@ export function dispatchTools(ctx: Pick<ToolContext, "cfg" | "matrix" | "threadL
         if (a.outcome === "started") {
           if (!a.worker) throw new Error("started needs the worker's name");
           if (!book.wasGranted(a.worker)) throw new Error(`${a.worker} is not a worker the dispatcher started for you: call worker_spawn and give the name it returned`);
-          msg = `Request ${r.id} (${what}): worker ${a.worker} started. Brief it in your work room, one thread per job.`;
+          msg = `Request ${r.id} (${what}): worker ${a.worker} started. Its job thread is open in your work room with your brief: follow it there.`;
         } else if (a.outcome === "waiting") {
           if (!a.reason || !a.look_again_minutes) throw new Error("waiting needs a reason and look_again_minutes: no request waits without a time");
           const until = new Date(now.getTime() + a.look_again_minutes * 60_000);

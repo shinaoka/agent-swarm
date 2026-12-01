@@ -543,8 +543,9 @@ workers do it, and follows it until it is done.
 - **Work goes to workers.** A lead asks for a worker in `#sir` with
   `worker_request` (kind, repository, the step it serves, a brief, and the
   step's priority). The superagent decides and starts the worker (see
-  [Starting workers](#starting-workers)). The lead then briefs the worker in
-  its work room and follows it. The worker reports to the lead.
+  [Starting workers](#starting-workers)). The brief of the request opens the
+  job thread in the lead's work room, and the lead follows the worker there. The
+  worker reports to the lead.
 - **Upstream is given.** A lead changes only its own repositories. When it
   needs a change upstream (a repository of another lead, or outside the
   project), it does not patch it: it asks the upstream lead in `#sir`
@@ -1103,8 +1104,9 @@ program's. Leads must not wait on it, so it is built to be quick.
   limits per kind and per machine, repositories that belong to the lead),
   prepares the slot the superagent chose (below), invites the
   slot's account to the lead's work room, sets who may wake it (the lead and
-  the superagent), and appends every request, granted or refused, to
-  `dispatch.jsonl`. It makes no
+  the superagent), starts it as the worker runner with its config (see
+  [How agents reach Matrix](#how-agents-reach-matrix)), and appends every
+  request, granted or refused, to `dispatch.jsonl`. It makes no
   judgment, and it is separate so that a misled superagent cannot change the
   rules it is checked against.
 
@@ -1240,10 +1242,18 @@ A daemon that keeps CLI agents running in pseudo-terminals, and nothing else.
   directory `~/projects/workers/mac1-w1/`. Slots are reused: a worker holds
   one slot for one job, and the next job on that slot starts clean. The
   host is in the name because Matrix names are unique on the server.
-- **The lead talks to the slot.** The lead opens a thread per job in its
-  work room, mentions the slot, and the worker answers there through
-  the worker runner. The job id is in the thread, so a reused
-  account's history stays readable.
+- **The lead talks to the slot.** One thread per job in the lead's work
+  room, mentioning the slot; the worker answers there through the worker
+  runner. The job id is in the thread, so a reused account's history stays
+  readable. The runner needs the thread before it starts, and the lead's
+  brief is already in the request, so **the dispatcher opens the thread**: its
+  first message is the brief (the superagent passes the request's `brief`
+  and `step` to `worker_spawn`), posted as the superagent, mentioning the
+  slot only. It is the worker's first turn. The lead follows up in the thread
+  (it hears the worker's answers there) and is not woken by the opening
+  message. (The earlier wording, "the lead opens a thread", is replaced: the
+  lead cannot open it before the slot exists, and a second brief would only
+  repeat the first.)
 
 #### The slot's directory
 
@@ -1363,13 +1373,47 @@ Koushi. They talk to the server directly.
   superagent hears the owner and the leads; a lead hears the owner, the
   superagent, other leads, its configured `askers` and, in its work room only,
   workers; anyone else, and any user of another server, is dropped and logged.
+  A lead's work room is its own (`work_room` in its file, `#sir-<lead>`), so a
+  worker is heard only by its lead. In `#sir` the superagent takes a lead's
+  message that mentions it as data on a thread lane (a result, a question; a
+  worker request is read first and goes to the dispatch lane), never as an
+  instruction. An upstream request mentions the upstream lead, not the
+  superagent. A message may open with the mentioned ids (the appservice writes
+  them into the body); the program reads its `dispatch-input:` and
+  `lead-input:` header behind them.
+- **DMs** are found by membership, not by the `is_direct` flag: a room whose
+  joined members are exactly the owner and this agent. The transport asks the
+  server for the members (cached per room, forgotten at a member event of the
+  room). An owner message there wakes the agent with or without a mention, and
+  the agent answers in the DM (for the superagent, room `owner` of `matrix_send`
+  is the DM it was woken in, and room `sir` the shared room). Anyone else in a
+  room of two (an agent, say) is dropped and logged, and an invite with
+  `is_direct` is accepted from the owner only; an agent never opens a DM to
+  another. A lead records the request as an owner instruction in its own memory
+  and plans it in its own ledger (the run is nudged until it does), which the
+  superagent reads with the leads' ledgers.
   The wake budget counts accepted wakes per sender in a sliding window
   (default 20 in 10 minutes; the owner is never counted) so a looping agent
   cannot keep waking another.
 - **Accounts come with the namespace.** The appservice acts as any user in
-  its namespace, so slot accounts need no passwords and no registration:
-  the dispatcher only has the appservice invite and join a slot's user, and
-  issue the worker an access token for that user.
+  its namespace, so slot accounts need no passwords and no sign-up flow. When a
+  worker is dispatched, the dispatcher (which holds the superagent's
+  `as_token` for this, and nothing of the superagent's model) does, with the
+  superagent's registration: register the slot user if it is missing; take it
+  out of every room but the job's (a reused slot leaves the previous lead's
+  room); invite it to the lead's work room as the superagent and join it;
+  log it in with `m.login.application_service` for the access token the
+  runner will hold; open the job thread (above). A repeated dispatch makes a new
+  token and leaves the old ones to the server's own cleanup. The token is
+  written into the runner's config only (below).
+- **The runner's config** is one JSON file the dispatcher writes for `agentd
+  prepare --runner-config`: the homeserver URL, the slot's user id and token,
+  the job's room and thread root, the lead (whom every answer mentions), the
+  allowed senders (the lead and the superagent) and the wake budget. The file
+  is mode 0600 while it exists and is deleted after `prepare` has copied it into
+  the slot. It is passed by path, so this works for a machine the dispatcher
+  runs `agentd` on directly; a machine over SSH is refused until `prepare` can
+  take it on its standard input.
 - **Workers run headless, under a runner that reports for them.** A worker
   in an interactive terminal answers on its screen; it reaches Matrix only
   if it remembers to call a send tool, and "finished, but only said so in

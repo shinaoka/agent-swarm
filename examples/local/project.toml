@@ -1,0 +1,24 @@
+# One Mac, a local Tuwunel (server name "localhost"), the appservice backend. Placeholders only: the room id is filled in
+# by deploy/local/README.md (step 5). Copy to <config>/project.toml.
+name         = "example-project"
+purpose      = "Maintain example-org/example-repo."
+repositories = ["example-org/example-repo"]
+idle_minutes = 30
+
+[models]
+superagent = "anthropic/claude-sonnet-4-5"      # the API key comes from the environment (ANTHROPIC_API_KEY)
+
+[matrix]
+backend    = "appservice"
+owner      = "@owner:localhost"                 # the only person who can instruct
+owner_room = "!SIR_ROOM_ID:localhost"           # #sir: the owner, the superagent and every lead
+
+[matrix.appservice]
+homeserver_url = "http://127.0.0.1:8008"
+user_id        = "@superagent:localhost"
+listen         = "127.0.0.1:9010"               # must match `url` in the superagent's registration (tuwunel.toml)
+as_token_env   = "AS_TOKEN"                     # names of environment variables; the tokens are never written here
+hs_token_env   = "HS_TOKEN"
+
+[budget]
+daily_cost = 20

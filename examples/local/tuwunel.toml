@@ -1,0 +1,47 @@
+# Tuwunel (v2.x layout: nested tables) on one Mac, localhost only, federation and registration off, no encryption.
+# Placeholders (the home directory and the four tokens): deploy/local/README.md fills them in (step 3). Compare with `tuwunel-example.toml`
+# of the version you built: option names move between versions.
+[global]
+server_name   = "localhost"                     # the part after the colon in every user id; it cannot be changed later
+database_path = "/PATH/TO/HOME/swarm/matrix/db"
+
+[global.http.listen]
+address = ["127.0.0.1"]                         # this Mac only
+port    = 8008
+
+[global.federation]
+enable = false
+
+[global.registration]
+enable = false                                  # nobody signs up; the owner is made with `--execute "users create_user owner"`
+
+[global.encryption]
+allow = false                                   # no end-to-end encryption: the agents read plain events
+
+# The two appservice registrations, inline (a registration file in appservice_dir or `!admin appservices register` also works).
+# One registration per resident program; each url is where that program listens (`listen` in project.toml / the lead's file).
+[global.appservice.agent-swarm-superagent]
+url              = "http://127.0.0.1:9010"
+as_token         = "REPLACE_WITH_SUPERAGENT_AS_TOKEN"
+hs_token         = "REPLACE_WITH_SUPERAGENT_HS_TOKEN"
+sender_localpart = "superagent"
+rate_limited     = false
+
+[[global.appservice.agent-swarm-superagent.users]]
+exclusive = true
+regex     = '^@superagent:localhost$'
+
+[[global.appservice.agent-swarm-superagent.users]]
+exclusive = true
+regex     = '^@[^:]+-w[0-9]+:localhost$'         # the worker slots: @here-w1:localhost
+
+[global.appservice.agent-swarm-lead-a]
+url              = "http://127.0.0.1:9011"
+as_token         = "REPLACE_WITH_LEAD_A_AS_TOKEN"
+hs_token         = "REPLACE_WITH_LEAD_A_HS_TOKEN"
+sender_localpart = "lead-a"
+rate_limited     = false
+
+[[global.appservice.agent-swarm-lead-a.users]]
+exclusive = true
+regex     = '^@lead-a:localhost$'

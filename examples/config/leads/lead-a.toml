@@ -15,3 +15,6 @@ askers = ["@superagent:example.org", "@lead-b:example.org", "@worker-1:example.o
 # port it listens on for the server's pushes (each program needs its own; it must match its registration's `url`).
 # user_id = "@lead-a:example.org"
 # listen  = "127.0.0.1:9011"
+# Appservice backend: the lead's work room (#sir-<lead>), where its workers are heard and nowhere else; the same room as
+# `room` of [lead.<name>] in dispatch.toml.
+# work_room = "!workroom-lead-a:example.org"

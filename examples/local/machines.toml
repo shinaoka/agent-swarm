@@ -1,0 +1,5 @@
+# Read by the superagent: the inventory its dispatch run chooses from. Names match dispatch.toml.
+[machine.here]
+note  = "this Mac: everything runs here"
+kinds = ["claude"]
+slots = ["here-w1", "here-w2"]

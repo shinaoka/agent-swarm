@@ -13,7 +13,7 @@ long-poll path (`matrix.backend = "koushi"`) keeps working on the old server unt
 - [ ] `tailscale serve status` shows `https://<machine>.<tailnet>.ts.net` forwarding to `127.0.0.1:8008`, and the same
       `curl` against that name works from your phone's network (tailnet on) and **fails** with the tailnet off.
 - [ ] Federation is off: `curl -s https://<machine>.<tailnet>.ts.net/_matrix/federation/v1/version` does not answer (or is
-      refused); the config has `allow_federation = false`, `allow_registration = false`.
+      refused); the config has `[global.federation] enable = false`, `[global.registration] enable = false`.
 - [ ] The server advertises sliding sync: `curl -s .../_matrix/client/versions` lists the unstable feature
       `org.matrix.simplified_msc3575` as true (or the version your Koushi build asks for).
 - [ ] You can sign in to Koushi with the owner's account against the tailnet URL.

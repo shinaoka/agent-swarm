@@ -1,0 +1,8 @@
+# One lead. Copy to <config>/leads/lead-a.toml (the file name is the lead's id). Placeholders only.
+name     = "lead-a"                             # also its Matrix id: @lead-a:localhost
+repos    = ["example-org/example-repo"]
+model    = "anthropic/claude-sonnet-4-5"
+askers   = ["@superagent:localhost"]            # besides the owner; its workers are heard in work_room, whoever they are
+user_id  = "@lead-a:localhost"
+listen   = "127.0.0.1:9011"                     # must match `url` in the lead's registration (tuwunel.toml)
+work_room = "!WORK_ROOM_ID:localhost"           # #sir-lead-a: one thread per job, the lead, the superagent and the job's worker

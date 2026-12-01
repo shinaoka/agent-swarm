@@ -105,7 +105,7 @@ registration is closed, and tailnet access rules (ACLs) are what limits who is o
 
 1. Start the server (launchd or systemd above). Its log says where it listens.
 2. Create the owner's account. Registration is closed, so use the administration commands: stop the server and run
-   `tuwunel --config /PATH/TO/matrix/tuwunel.toml --execute "users create-user owner"`, or temporarily set a
+   `tuwunel --config /PATH/TO/matrix/tuwunel.toml --execute "users create_user owner"`, or temporarily set a
    `registration_token` and sign up from Koushi with it, then remove it. The first account becomes the administrator and
    is invited to the admin room. Check the exact command names with the admin room's `!admin help`.
 3. Make the tokens: `openssl rand -hex 32`, four times (an `as_token` and a `hs_token` for each registration).

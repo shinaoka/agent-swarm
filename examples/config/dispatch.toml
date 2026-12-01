@@ -1,6 +1,8 @@
 # Read by the dispatcher process only (`superagent --dispatcher`), never by the superagent. Placeholder values.
 # The dispatcher refuses to start if anything here is wrong: unknown kind, relative path, impossible limit.
 
+# Slot accounts come from Koushi's owner surface ([koushi]) or from the superagent's appservice registration ([matrix], an
+# alternative: see examples/local/dispatch.toml, where a worker is started under the worker runner).
 [koushi]
 owner_dir = "~/Library/Application Support/koushi/mcp/owner"   # where Koushi keeps owner.sock and delegate.secret
 

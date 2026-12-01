@@ -1,4 +1,7 @@
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { parse as parseToml } from "smol-toml";
+import { leadUserId, parseLead, parseProject } from "../src/config.js";
+import { parseWorkers } from "../src/agentd/workers.js";
 import { beforeEach, describe, expect, it } from "vitest";
 import { AppserviceMatrix, MatrixError } from "../src/matrix/appservice.js";
 import { WakeFilter } from "../src/matrix/wake.js";
@@ -187,5 +190,25 @@ describe("the appservice's login and the headers the appservice's mention prefix
     expect(parseAnswer("@lead-a:x lead-input: worker-answer $r started\nthe text")).toEqual({ id: "$r", outcome: "started", text: "the text" });
     expect(classify("@lead-a:x lead-input: debrief j1\nreport", false)).toEqual({ kind: "debrief", text: "(j1)\nreport" });
     expect(classify("@lead-a:x just a question", false)).toEqual({ kind: "ask", text: "@lead-a:x just a question" });
+  });
+});
+
+describe("the one-Mac example files (examples/local) parse and agree with one another", () => {
+  const read = (f: string) => readFileSync(`examples/local/${f}`, "utf8");
+  it("project, lead, dispatch, machines, workers and the Tuwunel configuration", () => {
+    const project = parseProject(read("project.toml"));
+    expect(project.matrix).toMatchObject({ backend: "appservice", ownerId: "@owner:localhost", appservice: { userId: "@superagent:localhost", listen: { port: 9010 } } });
+    const lead = parseLead("lead-a", read("leads/lead-a.toml"), project);
+    expect(leadUserId(project, lead)).toBe("@lead-a:localhost");
+    expect(lead.listen).toBe("127.0.0.1:9011");
+    const d = parseDispatch(read("dispatch.toml"), { home: HOME });
+    expect(d.matrix).toMatchObject({ userId: project.matrix.appservice!.userId, homeserverUrl: project.matrix.appservice!.homeserverUrl });
+    expect(d.leads["lead-a"]).toMatchObject({ room: lead.workRoom, user: leadUserId(project, lead) });
+    expect(Object.keys(parseWorkers(read("workers.toml")))).toEqual(["claude"]);
+    const tw: any = parseToml(read("tuwunel.toml"));
+    expect(tw.global.server_name).toBe("localhost");
+    expect(tw.global.appservice["agent-swarm-superagent"].url).toBe(`http://${project.matrix.appservice!.listen.host}:${project.matrix.appservice!.listen.port}`);
+    expect(tw.global.appservice["agent-swarm-lead-a"].url).toBe(`http://${lead.listen}`);
+    expect(tw.global.http.listen.address).toEqual(["127.0.0.1"]);
   });
 });

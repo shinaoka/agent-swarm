@@ -1,0 +1,27 @@
+# Read by the dispatcher only (`superagent --dispatcher`). Slot accounts through the superagent's appservice registration
+# ([matrix]); it replaces [koushi]. Copy to <config>/dispatch.toml. Placeholders only.
+[matrix]
+homeserver_url = "http://127.0.0.1:8008"
+user_id        = "@superagent:localhost"
+as_token_env   = "AS_TOKEN"                     # the superagent's as_token, in the dispatcher's environment
+# wake_max = 5, wake_window_seconds = 600       # what every worker runner is told (the defaults)
+
+[machine.here]
+local = true                                     # the runner's config is passed to `agentd prepare` by path: a local machine only
+
+# The slot's name is the account's local part (@here-w1 -> here-w1): also its agentd session and ~/projects/workers/here-w1.
+# No rooms or senders are needed here: a worker is invited to its lead's work room and woken by its lead and the superagent.
+[kind.claude]
+machine  = "here"
+template = "worker"
+slots    = ["@here-w1:localhost", "@here-w2:localhost"]
+senders  = ["@superagent:localhost"]
+
+[caller.superagent]
+may_start      = ["claude"]
+max_concurrent = { claude = 2 }
+
+[lead.lead-a]
+repos = ["example-org/example-repo"]
+room  = "!WORK_ROOM_ID:localhost"                # the same room as work_room in leads/lead-a.toml
+user  = "@lead-a:localhost"

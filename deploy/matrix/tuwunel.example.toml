@@ -1,7 +1,9 @@
 # Tuwunel, the project's own Matrix homeserver. Placeholders only: edit every value for your machine.
-# Written from Tuwunel's documented options, not run by the author: before the first start, compare every key with
-# `tuwunel-example.toml` in the source tree you built (option names move between versions), and
-# run `tuwunel --config /PATH/TO/tuwunel.toml --help` for the command-line form.
+# Checked against `tuwunel-example.toml` of Tuwunel v2.1.0 (2026-12-01), which has nested tables ([global.http.listen],
+# [global.registration], ...); an older release used flat keys (`allow_registration`, `allow_federation`, ...). Compare every
+# key with the `tuwunel-example.toml` of the source tree you built: option names move between versions. Not run against a
+# server by the author. For one Mac, see ../local/README.md and ../../examples/local/tuwunel.toml (with the appservice
+# registrations inline).
 #
 # Install as /PATH/TO/matrix/tuwunel.toml (the plist and the unit below point there).
 
@@ -10,26 +12,33 @@
 # federation off it need not be a real domain, but pick it once.
 server_name = "example.org"
 
-# Listen on localhost only. `tailscale serve` (see README.md) is the one thing that puts it on the tailnet, with HTTPS.
-address = ["127.0.0.1"]
-port = 8008
-
 # The embedded database: the full record of every conversation. Back this directory up with the memories.
 database_path = "/PATH/TO/matrix/db"
 
-# Closed: nobody signs up. The owner's account and the appservice's users are made by hand (README.md, "First start").
-allow_registration = false
-
-# Federation off: no other server is ever contacted or answered.
-allow_federation = false
-trusted_servers = []
-
-# No end-to-end encryption (design: "The Matrix server"). The agents read plain events; rooms are created without it.
-allow_encryption = false
+# Listen on localhost only. `tailscale serve` (see README.md) is the one thing that puts it on the tailnet, with HTTPS.
+[global.http.listen]
+address = ["127.0.0.1"]
+port = 8008
 
 # Large enough for the appservice's transactions and the owner's attachments.
-max_request_size = 20_000_000
+[global.http]
+max_request_size = "20 MB"
+
+# Closed: nobody signs up. The owner's account is made by hand (README.md, "First start"); appservice users are exempt.
+[global.registration]
+enable = false
+
+# Federation off: no other server is ever contacted or answered.
+[global.federation]
+enable = false
+
+# No end-to-end encryption (design: "The Matrix server"). The agents read plain events; rooms are created without it.
+[global.encryption]
+allow = false
 
 # Admin: Tuwunel has no separate admin port. Admin commands are given in the admin room by the first account created
-# (the owner), or on this machine with `tuwunel --execute "..."` while the server is stopped. Nothing here opens an
-# admin endpoint to the network, and the server listens on localhost only.
+# (the owner), or on this machine with `tuwunel --config ... --execute "..."`. Nothing here opens an admin endpoint to the
+# network, and the server listens on localhost only.
+#
+# The appservice registrations: with `!admin appservices register` (README.md), a file in `appservice_dir`, or inline as
+# [global.appservice.<id>] tables (see ../../examples/local/tuwunel.toml).

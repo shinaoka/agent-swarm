@@ -101,7 +101,15 @@ anything reaches a model. It sends with the `as_token` and `user_id=`, as itself
 with explicit `m.mentions`. Rooms it creates have no encryption. Each run's log in the memory has a
 `mention-to-run: <n> ms` line: the time from the push to the start of the run. One registration per resident program
 (the superagent's, and one per lead); see `deploy/matrix/` for the server, the registration files and `CHECK.md`, the
-checklist to run by hand against the real server.
+checklist to run by hand against the real server, and `deploy/local/README.md` for the whole thing on one Mac.
+
+**DMs.** A room whose joined members are exactly the owner and this agent is a DM (found by asking the server for the
+members, cached per room and forgotten at a member event; the `is_direct` flag is not trusted). Every owner message there
+wakes the agent, with or without a mention, a new top-level message is a new thread, and the agent answers in the DM (the
+superagent's `matrix_send` room `owner` is then the DM, room `sir` the shared room). A lead records the request as an owner
+instruction in its own memory and plans it in its own ledger, so the superagent sees it with the leads' ledgers. Anyone else in
+a room of two is dropped and logged, and an invite with `is_direct` is accepted from the owner only: agents never open DMs to
+each other.
 
 ### Starting a lead
 
@@ -113,7 +121,8 @@ repositories only: comment, label, create/edit/close issues and PRs, tags, relea
 `waiting` step in its own ledger). No shell, and no `worker_spawn`: only the superagent
 starts workers. `worker_request` (kind, repo, step, priority 1 to 9, brief) posts in `#sir` mentioning the superagent and records an event on the lead's own ledger. `pr_merge` merges a PR of its own repositories with the repository's own method; GitHub's rules decide and a refusal comes back with its reason.
 Describe the lead in `leads/<name>.toml` (see `examples/config/leads/lead-a.toml`: `name`, `repos`, `upstream`, `model`,
-and optionally `askers` and `account_id`) and start it:
+and optionally `askers`, `account_id`, and with the appservice `user_id`, `listen` and `work_room`: the lead's own work room,
+where its workers are heard and nowhere else) and start it:
 
 ```bash
 npm start -- --config /tmp/demo-config --role lead --lead lead-a
@@ -185,6 +194,17 @@ superagent only its own secret file. A process that is not the dispatcher cannot
 `agentd` client (`src/dispatcher/process.ts`), and the superagent's command line loads the code that uses the keys only
 under `--dispatcher`.
 
+**Slot accounts through the appservice.** With a `[matrix]` table in `dispatch.toml` (instead of `[koushi]`: the two are
+alternatives; see `examples/local/dispatch.toml`) the dispatcher makes a slot's account usable through the superagent's
+appservice registration: it registers the slot's user if it is missing, takes it out of every room but the job's, invites it
+to the lead's work room (`[lead.<name>] room`) as the superagent and joins it, logs it in (`m.login.application_service`)
+for its token, opens the job thread (a message in the work room as the superagent, mentioning the slot only: the brief that
+`worker_spawn` was given as `brief` and `step`), writes a 0600 runner config (`examples/channel/runner.json`: homeserver,
+slot user and token, room, thread root, the lead, the allowed senders, the wake budget) and hands it to `agentd prepare
+--runner-config`, deleting the file once `prepare` has copied it into the slot. The worker then starts as `worker-runner` in
+the prepared slot, the lead hears its answers in its work room, and the lead is woken. The token is the superagent's
+`as_token`, read from the environment variable `as_token_env` names; the dispatcher needs it and the superagent's model never
+sees it. This path needs a machine the dispatcher runs `agentd` on directly (`local = true`): the config file is passed by path.
 `worker_spawn` asks Koushi for a profile (`profile/create`: the kind's template, senders and rooms, on a free slot of its
 pool), then starts the agent through `agentd`. If the second half fails the first is revoked; a profile no worker owns is
 revoked at the next spawn and at start. Every request, granted or refused, is a line of `dispatch.jsonl` (caller, request,
@@ -248,9 +268,13 @@ appended live), `<name>/exit` (the exit code, or `killed`), `<name>/meta.json`, 
 name again replaces its directory. Sessions outlive SSH disconnects and `agentd`; an exited worker stays in `agentd list` as
 `exited <code>` (its screen readable with `tail`) until `agentd kill <name>`.
 
+`AGENTD_TMUX_SOCKET` names the tmux server (`tmux -L`, default `agentd`), for a second set of workers or a test.
+
 Tests: `npm test` runs `agentd` against a fake tmux (`test/agentd/fake-tmux.ts`) that runs each worker's wrapper with `sh`, so
-no test needs `tmux` and none is skipped when it is absent. The real tmux calls (`-t =name:` targets, `list-panes -F`, the
-config) are therefore not exercised by the suite; try the commands above once on each machine.
+the agentd cases need no `tmux`. The one end-to-end case, `test/e2e/flow.test.ts` (the whole flow with a fake homeserver, the
+superagent, a lead, the dispatcher, `agentd` and the runner with the fake CLI), starts real workers in a private tmux server
+(`AGENTD_TMUX_SOCKET`) and is skipped when `tmux` is absent; it is the only place the real tmux calls (`-t =name:` targets,
+`list-panes -F`, the config) are exercised, so try the commands above once on each machine as well.
 
 ### The task ledger (ledger v2)
 

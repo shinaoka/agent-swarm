@@ -1,0 +1,8 @@
+# ~/.config/agentd/workers.toml on this Mac. `agentd check` validates it.
+# `worker-runner` and `claude` must be found on the PATH of the tmux server that agentd starts (the first `agentd spawn`
+# starts it with that environment). A shell alias of `claude` does not count: give the program's path with --command.
+[kind.claude]
+command = ["worker-runner", "--cli", "claude", "--command", "/PATH/TO/claude",
+           "--permission-mode", "acceptEdits", "--allowed-tools", "Read", "--allowed-tools", "Bash(git *)",
+           "--turn-timeout-seconds", "1800"]
+cwd     = "~/projects/workers/{name}"
