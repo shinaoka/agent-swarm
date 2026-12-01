@@ -229,3 +229,61 @@ describe("agentd over SSH, against a fake exec", () => {
     expect(() => new Agentd({ machines: {} })).toThrow(/dispatcher's alone/);
   });
 });
+
+describe("worker_spawn: preparing the slot", () => {
+  const LEAD = '\n[lead.lead-a]\nrepos = ["org/repo-a", "org/repo-b"]\nupstream = ["org/up"]\n';
+  const prep = (a: object) => spawn({ lead: "lead-a", ...a });
+  beforeEach(() => { d = new Dispatcher({ cfg: parseDispatch(BASE + LEAD, { home: HOME }), owner, agentd, book: new WorkerBook(stateDir), approvals, home: HOME }); });
+  it("prepares the chosen slot before the agent starts, and records repository+SHA and the facts path", async () => {
+    const c = parseDispatch(BASE + LEAD, { home: HOME });
+    c.factsDir = "/cfg/rules/facts/shared";
+    d = new Dispatcher({ cfg: c, owner, agentd, book: new WorkerBook(stateDir), approvals, home: HOME });
+    const v = await prep({ repos: ["org/repo-a"], job: "job-17" });
+    expect(agentd.prepares).toEqual([{ machine: "evo", slot: "w1", repos: ["org/repo-a"], facts: "/cfg/rules/facts/shared", job: "job-17" }]);
+    expect(agentd.starts[0].cwd).toBe("/w/w1");
+    expect(v).toMatchObject({ outcome: "granted", result: { cwd: "/w/w1", facts_dir: "/w/w1/.agent/facts", clones: [{ repo: "org/repo-a", sha: "a".repeat(40) }] } });
+    expect(new WorkerBook(stateDir).get("w1")).toMatchObject({ job: "job-17", factsDir: "/w/w1/.agent/facts", clones: [{ repo: "org/repo-a", sha: "a".repeat(40) }] });
+  });
+
+  it("reports what the slot held to the superagent and the previous job's lead", async () => {
+    new WorkerBook(stateDir).add({ name: "old", kind: "claude", caller: "superagent", machine: "evo", profileId: "p0", slot: "@w1:x", startedAt: "2026-11-30T00:00:00Z", endedAt: "2026-11-30T01:00:00Z" });
+    agentd.archive = { path: "/w/.archive/w1-job-16-2026-12-01", previousJob: "job-16", leftovers: [{ dir: "repo-a", reasons: ["stash"] }] };
+    const v = await prep({ repos: ["org/repo-a"] });
+    expect(v).toMatchObject({ outcome: "granted", result: { leftover: { path: "/w/.archive/w1-job-16-2026-12-01", notify: ["superagent", "superagent"] } } });
+  });
+
+  it("a failed prepare starts nothing and revokes the profile", async () => {
+    agentd.prepareFails = new Error("disk full");
+    const v = await prep({ repos: ["org/repo-a"] });
+    expect(v).toMatchObject({ outcome: "failed", reason: "prepare_failed" });
+    expect(agentd.starts).toEqual([]);
+    expect(owner.revokes).toHaveLength(1);
+    expect(new WorkerBook(stateDir).get("w1")).toBeUndefined();
+  });
+
+  it("without repos nothing is prepared, and the agent starts in the slot's directory", async () => {
+    await prep({});
+    expect(agentd.prepares).toEqual([]);
+    expect(agentd.starts[0].cwd).toBe("/home/o/projects/workers/w1");
+  });
+
+  it("the job defaults to the slot; a lead's upstream repository is prepared too and recorded read-only", async () => {
+    const v = await prep({ repos: ["org/repo-b", "org/up"] });
+    expect(agentd.prepares).toMatchObject([{ slot: "w1", repos: ["org/repo-b", "org/up"], job: "w1" }]);
+    expect(v).toMatchObject({ outcome: "granted", result: { account: "@w1:x", read_only: ["org/up"] } });
+    expect(new WorkerBook(stateDir).get("w1")).toMatchObject({ lead: "lead-a", slot: "@w1:x", readOnly: ["org/up"], job: "w1" });
+  });
+
+  it("a repository outside the lead's refusal precedes any preparation", async () => {
+    expect(await prep({ repos: ["org/other"] })).toMatchObject({ outcome: "refused", reason: "repo_not_allowed" });
+    expect(agentd.prepares).toEqual([]);
+    expect(owner.creates).toEqual([]);
+  });
+
+  it("the Agentd client sends the prepare command as one quoted line", async () => {
+    const seen: string[][] = [];
+    const a = new Agentd({ machines: { evo: { name: "evo", local: true } }, exec: async (_c, args) => { seen.push(args); return JSON.stringify({ slot: "w1", dir: "/w/w1", job: "j", clones: [], factsDir: null, env: {} }); } });
+    await a.prepare("evo", { slot: "w1", repos: ["org/repo-a", "org/repo-b"], facts: "/f", job: "j" });
+    expect(seen[0]).toEqual(["prepare", "w1", "--repos", "org/repo-a,org/repo-b", "--facts", "/f", "--job", "j"]);
+  });
+});

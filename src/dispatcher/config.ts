@@ -53,6 +53,8 @@ export interface LeadRules {
 export interface DispatchConfig {
   /** Koushi's `owner_dir`: `owner.sock`, `delegate.json`, `delegate.secret`. */
   koushiOwnerDir: string;
+  /** The configuration's `rules/facts/shared/`, as the worker machines see it; copied into each prepared slot. */
+  factsDir?: string;
   machines: Record<string, MachineConfig>;
   kinds: Record<string, KindConfig>;
   callers: Record<string, CallerRules>;
@@ -113,10 +115,12 @@ export function parseDispatch(text: string, opts: { home?: string } = {}): Dispa
   } catch (e) {
     return fail(`not valid TOML: ${(e as Error).message}`);
   }
-  noExtra("top level", t, ["koushi", "machine", "kind", "caller", "lead"]);
+  noExtra("top level", t, ["koushi", "facts_dir", "machine", "kind", "caller", "lead"]);
 
   const koushiOwnerDir = absolutePath(table(t.koushi ?? fail("[koushi] is required (owner_dir)"), "[koushi]").owner_dir, "koushi.owner_dir", home);
   noExtra("[koushi]", t.koushi, ["owner_dir"]);
+
+  const factsDir = t.facts_dir === undefined ? undefined : absolutePath(t.facts_dir, "facts_dir", home);
 
   const machines: Record<string, MachineConfig> = {};
   for (const [name, raw] of Object.entries(table(t.machine ?? {}, "[machine]"))) {
@@ -199,7 +203,7 @@ export function parseDispatch(text: string, opts: { home?: string } = {}): Dispa
     if (l.user !== undefined && (typeof l.user !== "string" || !MATRIX_USER.test(l.user))) fail(`${where}.user must be a Matrix user id`);
     leads[name] = { name, repos, upstream, ...(l.room ? { room: l.room } : {}), ...(l.user ? { user: l.user } : {}) };
   }
-  return { koushiOwnerDir, machines, kinds, callers, leads };
+  return { koushiOwnerDir, ...(factsDir ? { factsDir } : {}), machines, kinds, callers, leads };
 }
 
 export function loadDispatch(file: string, opts: { home?: string } = {}): DispatchConfig {

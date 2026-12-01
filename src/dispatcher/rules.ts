@@ -24,6 +24,10 @@ export interface WorkerRecord {
   profileId: string;
   slot: string;
   startedAt: string;
+  /** What `agentd prepare` cloned for this job, and where the shared facts were copied (absent: no prepare, or none). */
+  clones?: Array<{ repo: string; sha: string }>;
+  factsDir?: string | null;
+  job?: string;
   /** Set when `agentd` no longer runs it: it keeps its record (to be read) but not its slot or its place in a limit. */
   endedAt?: string;
 }

@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { DispatchConfig } from "./config.js";
-import { AgentdPort } from "./agentd.js";
+import { AgentdPort, PrepareReport } from "./agentd.js";
 import { OwnerPort, OwnerSurfaceError } from "./koushi-owner.js";
 import { checkOwnership, checkSpawn, refuse, Refusal, WorkerRecord } from "./rules.js";
 import { Verdict } from "./server.js";
@@ -101,6 +101,7 @@ export class Dispatcher {
     if (a.repos !== undefined && (!Array.isArray(a.repos) || a.repos.some((r) => typeof r !== "string"))) return asVerdict(refuse("bad_request", "repos must be a list of owner/name"));
     const lead = a.lead as string | undefined;
     const repos = (a.repos as string[] | undefined) ?? [];
+    const job = str(a.job) ?? slot;
     const approval = str(a.approval);
     const approved = approval !== undefined && this.d.approvals.valid(approval, kind, slot);
     const check = () => checkSpawn(this.d.cfg, caller, { kind, slot, lead, repos, approved }, this.d.book.list());
@@ -118,7 +119,7 @@ export class Dispatcher {
       if ((await this.d.agentd.list(k.machine)).some((e) => e.state === "running" && e.name === slot)) return asVerdict(refuse("slot_busy", `agentd on ${k.machine} runs a worker named ${slot} that the book does not know`));
     } catch { /* stale book: at worst one rollback, as before */ }
     const name = slot;
-    const cwd = join(this.d.home ?? homedir(), WORKERS_DIR, slot);
+    let cwd = join(this.d.home ?? homedir(), WORKERS_DIR, slot);
 
     // A lead's worker is invited to the lead's work room and may be woken by the lead as well as by the kind's senders
     // (the superagent). Koushi's wake filter makes this hard; the lead's own instructions are the soft side.
@@ -135,8 +136,23 @@ export class Dispatcher {
       return this.koushiFailure(e, "no agent was started");
     }
 
+    // Between the halves: the superagent's order to prepare the slot it chose (clean directory, clones, facts, cache).
+    // A job with no repositories gets no preparation; the agent starts in the slot's directory as it is.
+    let prepared: PrepareReport | undefined;
+    let leftover: unknown;
+    if (repos.length) {
+      const previous = this.d.book.list().filter((w) => w.slot === decision.account && w.endedAt).sort((x, y) => y.startedAt.localeCompare(x.startedAt))[0];
+      try {
+        prepared = await this.d.agentd.prepare(k.machine, { slot, repos, job, ...(this.d.cfg.factsDir ? { facts: this.d.cfg.factsDir } : {}) });
+      } catch (e) {
+        return asVerdict(refuse("prepare_failed", `agentd on ${k.machine} could not prepare slot ${slot} (${errText(e)}); ${await this.undoProfile(profileId)}`), "failed");
+      }
+      if (prepared.archived) leftover = { ...prepared.archived, notify: ["superagent", ...(previous ? [previous.caller] : [])], message: `slot ${slot} held unpushed work from job ${prepared.archived.previousJob}; moved to ${prepared.archived.path}` };
+      cwd = prepared.dir;
+    }
+
     // Half two: the agent. The record is written first, so a crash after the start leaves a book that knows it.
-    const rec: WorkerRecord = { name, kind, caller, ...(lead ? { lead } : {}), machine: k.machine, cwd, ...(repos.length ? { repos, readOnly: decision.readOnly } : {}), profileId, slot: decision.account, startedAt: this.clock().toISOString() };
+    const rec: WorkerRecord = { name, kind, caller, ...(lead ? { lead } : {}), machine: k.machine, cwd, ...(repos.length ? { repos, readOnly: decision.readOnly } : {}), profileId, slot: decision.account, startedAt: this.clock().toISOString(), ...(prepared ? { clones: prepared.clones, factsDir: prepared.factsDir, job } : {}) };
     try {
       this.d.book.remove(name); // a slot is reused: the record of its previous (ended) worker gives way
       this.d.book.add(rec);
@@ -150,7 +166,7 @@ export class Dispatcher {
       return asVerdict(refuse("agentd_failed", `agentd on ${k.machine} did not start the worker (${errText(e)}); ${await this.undoProfile(profileId)}`), "failed");
     }
     if (decision.needsOwner && approval) this.d.approvals.consume(approval);
-    return granted({ name, kind, machine: k.machine, slot, account: decision.account, cwd, repos, read_only: decision.readOnly, profile_id: profileId });
+    return granted({ name, kind, machine: k.machine, slot, account: decision.account, cwd, repos, read_only: decision.readOnly, profile_id: profileId, ...(prepared ? { clones: prepared.clones, facts_dir: prepared.factsDir, env: prepared.env } : {}), ...(leftover ? { leftover } : {}) });
   }
 
   /** Revoke a profile made by a spawn that did not complete. Says what happened, so the reason the caller reads is true. */
