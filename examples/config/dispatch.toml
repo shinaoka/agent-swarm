@@ -40,5 +40,14 @@ rooms    = ["!workroom:example.org"]
 [caller.superagent]
 may_start      = ["claude", "codex", "advisor"]
 max_concurrent = { claude = 2, codex = 1 }
-cwd_under      = "~/work/koushi/"
+cwd_under      = "~/work/"          # the widest directory any worker of this caller may use
 needs_owner    = ["advisor"]       # a new advisor needs the owner's yes
+
+# One block per lead (the file name of leads/<name>.toml). A lead's workers work only under its cwd_under: the dispatcher
+# refuses any other directory, and the worker's directory defaults to it. `room` (the lead's work room, #sir-<lead>) is
+# where its workers are invited; `user` is the lead's Matrix account, which may wake them besides the kind's senders.
+# There is no per-lead quota here (a key such as max_concurrent stops the dispatcher): limits belong to kinds and machines.
+[lead.lead-a]
+cwd_under = "~/work/example-repo/"
+room      = "!sir-lead-a:example.org"
+user      = "@lead-a:example.org"

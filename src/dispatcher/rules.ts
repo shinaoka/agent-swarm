@@ -15,6 +15,8 @@ export interface WorkerRecord {
   name: string;
   kind: string;
   caller: string;
+  /** The lead it works for, when it was started for one. */
+  lead?: string;
   machine: string;
   cwd?: string;
   profileId: string;
@@ -30,6 +32,8 @@ export interface SpawnRequest {
   kind: string;
   name: string;
   cwd?: string;
+  /** The lead the worker is for: its workers work only under that lead's `cwd_under` (and still under the caller's). */
+  lead?: string;
   /** The owner's approval token was presented and is valid for this kind and name. */
   approved: boolean;
 }
@@ -48,13 +52,22 @@ export function checkSpawn(cfg: DispatchConfig, caller: string, req: SpawnReques
   if (typeof req.name !== "string" || !WORKER_NAME.test(req.name)) return refuse("bad_name", `a worker name is lower-case letters, digits, "-" and "_", starting with a letter, at most 32 characters`);
   if (running.some((w) => w.name === req.name)) return refuse("name_in_use", `a worker named ${req.name} already exists`);
 
-  let cwd = rules.cwdUnder;
+  let root = rules.cwdUnder;
+  let cwd = root;
+  if (req.lead !== undefined) {
+    const lead = typeof req.lead === "string" ? cfg.leads[req.lead] : undefined;
+    if (!lead) return refuse("unknown_lead", `no [lead.${String(req.lead)}] in dispatch.toml: workers are started only for a lead the rules know`);
+    // The lead's directory must lie inside the caller's, or no worker for it could start: say so rather than start one outside.
+    if (!isUnder(rules.cwdUnder, lead.cwdUnder)) return refuse("lead_outside_caller", `lead ${lead.name}'s directory ${lead.cwdUnder} is outside ${caller}'s ${rules.cwdUnder}`);
+    root = lead.cwdUnder;
+    cwd = root;
+  }
   if (req.cwd !== undefined) {
     if (typeof req.cwd !== "string" || !req.cwd) return refuse("cwd_not_absolute", "cwd must be a path");
     const p = expandHome(req.cwd, home ?? process.env.HOME ?? "/");
     if (!isAbsolute(p)) return refuse("cwd_not_absolute", `cwd must be an absolute path, not "${req.cwd}"`);
     cwd = resolve(p);
-    if (!isUnder(rules.cwdUnder, cwd)) return refuse("cwd_outside", `cwd ${cwd} is outside ${rules.cwdUnder}`);
+    if (!isUnder(root, cwd)) return refuse("cwd_outside", `cwd ${cwd} is outside ${root}${req.lead ? ` (lead ${req.lead}'s directory)` : ""}`);
   }
 
   const mine = running.filter((w) => !w.endedAt && w.caller === caller && w.kind === req.kind).length;

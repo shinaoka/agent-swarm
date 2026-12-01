@@ -1,0 +1,326 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { Daemon } from "../src/daemon.js";
+import { LeadDaemon } from "../src/lead.js";
+import { loadConfig } from "../src/config.js";
+import { parseDispatch } from "../src/dispatcher/config.js";
+import { Dispatcher } from "../src/dispatcher/dispatcher.js";
+import { declareProcess, resetProcessRole } from "../src/dispatcher/process.js";
+import { Approvals, WorkerBook } from "../src/dispatcher/state.js";
+import { Ledger } from "../src/ledger/ledger.js";
+import { Memory } from "../src/memory.js";
+import { ThreadLog } from "../src/matrix/threadlog.js";
+import { buildLeadTools } from "../src/tools/index.js";
+import { RequestBook, formatAnswer, parseRequest } from "../src/worker-requests.js";
+import { systemClock } from "../src/util.js";
+import { FakeAgentd, FakeOwner } from "./dispatcher-fakes.js";
+import { DISPATCH_BASE, FakeGh, FakeMatrix, faux, makeConfigDir, router, tmp } from "./helpers.js";
+
+const LEAD_A = `name = "lead-a"
+repos = ["org/repo"]
+model = "faux/m"
+askers = ["ACC"]
+account_id = "@lead-a:x"
+`;
+const MACHINES = `[machine.here]\nnote = "the superagent's own machine"\nkinds = ["claude"]\n`;
+const T0 = Date.parse("2026-03-01T10:00:00Z");
+const minutes = (n: number) => new Date(T0 + n * 60_000);
+
+// ---- the lead's side ---------------------------------------------------------------------------
+
+function leadCtx() {
+  const cfg = loadConfig(makeConfigDir());
+  const root = tmp();
+  const memory = new Memory(root);
+  memory.init();
+  const matrix = new FakeMatrix();
+  const ledger = new Ledger(root);
+  const ctx: any = {
+    cfg, memory, ledger, matrix, threadLog: new ThreadLog(tmp()), clock: systemClock, runId: "r1", actor: "lead:lead-a", gh: new FakeGh(), reader: new FakeGh(),
+    repos: ["org/repo"], upstream: [], scratchDir: tmp(), subagents: { start: async () => "s" }, onOwnerReply: () => {},
+  };
+  const call = async (name: string, args: object) => (await buildLeadTools(ctx).find((t) => t.name === name)!.execute("c", args as never)).content[0] as { text: string };
+  return { ctx, matrix, ledger, call };
+}
+
+describe("worker_request", () => {
+  it("posts in #sir mentioning the superagent, and records an event on the lead's own ledger", async () => {
+    const { matrix, ledger, call } = leadCtx();
+    const out = await call("worker_request", { kind: "claude", repo: "org/repo", priority: 2, brief: "Fix the flaky test." });
+    expect(matrix.sent).toHaveLength(1);
+    expect(matrix.sent[0]).toMatchObject({ roomId: "!owner:x", mentions: ["ACC"] });
+    expect(parseRequest(matrix.sent[0].body)).toEqual({ lead: "lead-a", kind: "claude", repo: "org/repo", priority: 2, brief: "Fix the flaky test." });
+    expect(ledger.workerRequests()).toMatchObject([{ id: "$sent1", kind: "claude", repo: "org/repo", priority: 2, brief: "Fix the flaky test." }]);
+    expect(ledger.events().map((e) => e.type)).toContain("worker_requested");
+    expect(out.text).toContain("$sent1");
+  });
+
+  it("a second identical request is neither lost nor duplicated; a different one is a new request", async () => {
+    const { matrix, ledger, call } = leadCtx();
+    const a = { kind: "claude", repo: "org/repo", brief: "Same job." };
+    await call("worker_request", a);
+    const again = await call("worker_request", a);
+    expect(JSON.parse(again.text)).toMatchObject({ requested: "$sent1", duplicate: true });
+    expect(matrix.sent).toHaveLength(1);
+    expect(ledger.workerRequests()).toHaveLength(1);
+    await call("worker_request", { ...a, brief: "Another job." });
+    expect(matrix.sent).toHaveLength(2);
+    expect(ledger.workerRequests().map((r) => r.id)).toEqual(["$sent1", "$sent2"]);
+    // once answered, the same request may be made again
+    ledger.answerWorkerRequest("$sent1", "started", "w1", "superagent");
+    await call("worker_request", a);
+    expect(matrix.sent).toHaveLength(3);
+  });
+
+  it("a failed post records nothing, so it can be asked again", async () => {
+    const { matrix, ledger, call } = leadCtx();
+    matrix.send = async () => { throw new Error("offline"); };
+    await expect(call("worker_request", { kind: "claude", repo: "org/repo", brief: "b" })).rejects.toThrow("offline");
+    expect(ledger.workerRequests()).toEqual([]);
+  });
+
+  it("the superagent's answer reaches the lead's program, which records it before the lead reads it", async () => {
+    const f = faux();
+    const dir = makeConfigDir({ "leads/lead-a.toml": LEAD_TOML_ASKERS });
+    const matrix = new FakeMatrix();
+    const d = new LeadDaemon({ configDir: dir, lead: "lead-a", memoryDir: tmp(), stateDir: tmp(), matrix, gh: new FakeGh(), resolveModel: () => f.reg.getModel(), log: () => {} });
+    d.ledger.recordWorkerRequest({ id: "$req", kind: "claude", repo: "org/repo", priority: 5, brief: "b" }, "lead:lead-a");
+    router(f, { parent: [f.say("ok"), f.say("ok")] });
+    await d.handleMention(matrix.incoming("$ans1", formatAnswer("$req", "waiting", "no free machine"), { sender: "ACC", room: "!owner:x", thread: "$req" }));
+    await d.lanes.idle();
+    expect(d.ledger.workerRequests()[0].outcome).toBeUndefined(); // told to wait: still open
+    await d.handleMention(matrix.incoming("$ans2", formatAnswer("$req", "started", "worker w1 started"), { sender: "ACC", room: "!owner:x", thread: "$req" }));
+    await d.lanes.idle();
+    expect(d.ledger.workerRequests()[0]).toMatchObject({ outcome: "started", note: "worker w1 started" });
+    f.reg.unregister();
+  });
+});
+const LEAD_TOML_ASKERS = LEAD_A;
+
+// ---- the superagent's dispatch lane ---------------------------------------------------------------
+
+function boot(f: ReturnType<typeof faux>, now: () => Date = () => minutes(0)) {
+  const matrix = new FakeMatrix();
+  const d = new Daemon({
+    configDir: makeConfigDir({ "leads/lead-a.toml": LEAD_A, "machines.toml": MACHINES }), memoryDir: tmp(), stateDir: tmp(), matrix, gh: new FakeGh(),
+    gateRunner: async () => ({ code: 0, out: "" }), packages: { published: async () => false }, resolveModel: () => f.reg.getModel(), log: () => {}, clock: now,
+  });
+  return { d, matrix };
+}
+const request = (priority: number, brief: string) =>
+  `dispatch-input: worker-request\nlead: lead-a\nkind: claude\nrepo: org/repo\nstep: p1.1\npriority: ${priority}\n\n${brief}`;
+const arrive = (matrix: FakeMatrix, id: string, ts: number, priority: number, brief: string, sender = "@lead-a:x") =>
+  matrix.incoming(id, request(priority, brief), { sender, room: "!owner:x", ts });
+
+describe("the dispatch lane", () => {
+  it("one run takes every pending request, orders them by priority then age, and answers each lead in #sir", async () => {
+    const f = faux();
+    const { d, matrix } = boot(f);
+    const seen: string[] = [];
+    const answer = (outcome: string, extra: object) => () => {
+      const id = d.requests.pending().find((r) => !seen.includes(r.id))!.id;
+      seen.push(id);
+      return f.call("dispatch_answer", { id, outcome, ...extra });
+    };
+    router(f, { parent: [
+      f.call("dispatch_pending", {}),
+      answer("started", { worker: "w1" }),
+      answer("waiting", { reason: "both claude slots are busy", look_again_minutes: 30 }),
+      answer("refused", { reason: "no such kind here" }),
+      f.say("done"),
+    ] });
+    // A: older, priority 5. B: newer, priority 5. C: newest, priority 1.
+    await Promise.all([
+      d.handleMention(arrive(matrix, "$A", 1000, 5, "job A")),
+      d.handleMention(arrive(matrix, "$B", 2000, 5, "job B")),
+      d.handleMention(arrive(matrix, "$C", 3000, 1, "job C")),
+    ]);
+    await d.lanes.idle();
+
+    expect(seen).toEqual(["$C", "$A", "$B"]); // priority first, then age
+    const answers = matrix.sent;
+    expect(answers).toHaveLength(3);
+    for (const a of answers) expect(a).toMatchObject({ roomId: "!owner:x", mentions: ["@lead-a:x"] });
+    expect(answers.map((a) => a.threadRoot)).toEqual(["$C", "$A", "$B"]);
+    expect(answers[0].body).toContain("worker w1 started");
+    expect(answers[0].body).toContain("claude for org/repo, step p1.1");
+    expect(answers[0].body.startsWith("lead-input: worker-answer $C started")).toBe(true);
+    expect(d.requests.pending().map((r) => r.id)).toEqual(["$A"]); // the one told to wait stays open, with its time
+    f.reg.unregister();
+  });
+
+  it("a request that cannot be satisfied is answered with a reason and a time, never silence", async () => {
+    const f = faux();
+    const { d, matrix } = boot(f);
+    router(f, { parent: [f.call("dispatch_answer", { id: "$A", outcome: "waiting", reason: "no free machine", look_again_minutes: 20 }), f.say("done")] });
+    await d.handleMention(arrive(matrix, "$A", T0, 3, "job"));
+    await d.lanes.idle();
+    expect(matrix.sent).toHaveLength(1);
+    expect(matrix.sent[0].body).toContain("no free machine");
+    expect(matrix.sent[0].body).toContain(`I will look again at ${minutes(20).toISOString()}`);
+    expect(matrix.sent[0]).toMatchObject({ roomId: "!owner:x", threadRoot: "$A", mentions: ["@lead-a:x"] });
+    // it stays open, with its time
+    expect(d.requests.get("$A")).toMatchObject({ until: minutes(20).toISOString() });
+    f.reg.unregister();
+  });
+
+  it("a request from someone who is not the lead it names is ignored; waiting without a time is refused by the tool", async () => {
+    const f = faux();
+    const { d, matrix } = boot(f);
+    await d.handleMention(arrive(matrix, "$F", T0, 1, "forged", "@someone:x"));
+    expect(d.requests.get("$F")).toBeUndefined();
+    expect(d.requests.pending()).toEqual([]);
+    d.requests.add({ id: "$A", lead: "lead-a", kind: "claude", repo: "org/repo", priority: 5, brief: "b", sender: "@lead-a:x", at: minutes(0).toISOString() });
+    const tool = (await import("../src/tools/index.js")).dispatchTools({ cfg: d.cfg, matrix, threadLog: new ThreadLog(tmp()), clock: () => minutes(0) }, d.requests).find((t) => t.name === "dispatch_answer")!;
+    await expect(tool.execute("c", { id: "$A", outcome: "waiting", reason: "busy" } as never)).rejects.toThrow(/look_again_minutes/);
+    expect(matrix.sent).toEqual([]);
+    f.reg.unregister();
+  });
+
+  it("the machines file and the queue are in the run's context; a replayed request is queued once", async () => {
+    const f = faux();
+    const { d, matrix } = boot(f);
+    let context = "";
+    router(f, { parent: [(ctx: any) => { context = JSON.stringify(ctx.messages); return f.say("looked"); }] });
+    const m = arrive(matrix, "$A", T0, 2, "job A");
+    await d.handleMention(m);
+    await d.handleMention(m);
+    await d.lanes.idle();
+    expect(d.requests.pending()).toHaveLength(1);
+    expect(context).toContain("the superagent's own machine");
+    expect(context).toContain("Pending worker requests (1");
+    f.reg.unregister();
+  });
+});
+
+describe("the stall check", () => {
+  const req = (id: string, at: Date, extra = {}) => ({ id, lead: "lead-a", kind: "claude", repo: "org/repo", priority: 5, brief: "b", sender: "@lead-a:x", at: at.toISOString(), ...extra });
+
+  it("reports a request unanswered for 10 minutes, and one past its stated wait; not an answered one", () => {
+    const book = new RequestBook(tmp());
+    book.add(req("$fresh", minutes(0)));
+    book.add(req("$old", minutes(-11)));
+    book.add(req("$waitPast", minutes(-60)));
+    book.add(req("$waitFuture", minutes(-60)));
+    book.add(req("$done", minutes(-60)));
+    book.add(req("$refused", minutes(-60)));
+    book.wait("$waitPast", minutes(-1), minutes(-30));
+    book.wait("$waitFuture", minutes(15), minutes(-30));
+    book.close("$done", "started", "w1", minutes(-5));
+    book.close("$refused", "refused", "no", minutes(-5));
+    const got = book.stalled(minutes(0)).map((s) => [s.request.id, s.why]);
+    expect(got.map(([id]) => id).sort()).toEqual(["$old", "$waitPast"]);
+    expect(got.find(([id]) => id === "$old")![1]).toMatch(/unanswered for 11 minutes/);
+    expect(got.find(([id]) => id === "$waitPast")![1]).toMatch(/told to wait until .* passed/);
+    // nine minutes is not yet ten
+    expect(new RequestBook(tmp()).stalled(minutes(0))).toEqual([]);
+    const b2 = new RequestBook(tmp());
+    b2.add(req("$nine", minutes(-9)));
+    expect(b2.stalled(minutes(0))).toEqual([]);
+  });
+
+  it("the ten-minute tick puts the stalled requests into the dispatch lane, and says nothing when there are none", async () => {
+    const f = faux();
+    let now = minutes(0);
+    const { d } = boot(f, () => now);
+    const sent: Array<[string, string, string]> = [];
+    const real = d.lanes.dispatch.bind(d.lanes);
+    d.lanes.dispatch = (lane, item, o) => { sent.push([lane, item.kind, item.text]); return real(lane, item, o); };
+    router(f, { parent: [f.say("ok"), f.say("ok")] });
+    await d.stallTick();
+    expect(sent).toEqual([]);
+    d.requests.add(req("$old", minutes(0)));
+    now = minutes(11);
+    await d.stallTick();
+    await d.lanes.idle();
+    expect(sent).toHaveLength(1);
+    expect(sent[0][0]).toBe("job:dispatch");
+    expect(sent[0][1]).toBe("dispatch");
+    expect(sent[0][2]).toMatch(/STALLED: worker request \$old of lead-a .* unanswered for 11 minutes/);
+    f.reg.unregister();
+  });
+});
+
+describe("a worker ends", () => {
+  it("wakes the dispatch lane once, not once per event; and not at all when nothing waits", async () => {
+    const f = faux();
+    const { d } = boot(f);
+    const sent: string[] = [];
+    const real = d.lanes.dispatch.bind(d.lanes);
+    d.lanes.dispatch = (lane, item, o) => { sent.push(`${lane}:${item.kind}`); return real(lane, item, o); };
+    router(f, { parent: [f.say("ok"), f.say("ok")] });
+    expect(d.workerEnded("w1")).toBe("idle");
+    expect(sent).toEqual([]);
+    d.requests.add({ id: "$A", lead: "lead-a", kind: "claude", repo: "org/repo", priority: 5, brief: "b", sender: "@lead-a:x", at: minutes(0).toISOString() });
+    d.requests.wait("$A", minutes(30), minutes(0));
+    expect([d.workerEnded("w1"), d.workerEnded("w2", "died"), d.workerEnded("w3")]).toEqual(["started", "coalesced", "coalesced"]);
+    expect(sent).toEqual(["job:dispatch:dispatch"]);
+    await d.lanes.idle();
+    f.reg.unregister();
+  });
+});
+
+// ---- the dispatcher's side -----------------------------------------------------------------------
+
+const HOME = "/home/o";
+const WITH_LEADS = `${DISPATCH_BASE}
+[lead.lead-a]
+cwd_under = "~/work/koushi/a/"
+room = "!sir-lead-a:x"
+user = "@lead-a:x"
+
+[lead.lead-b]
+cwd_under = "~/work/koushi/b/"
+`;
+
+describe("[lead.<name>] cwd_under", () => {
+  let owner: FakeOwner, agentd: FakeAgentd, d: Dispatcher;
+  const spawn = (a: object) => d.handle("superagent", "worker_spawn", { kind: "claude", name: "w1", lead: "lead-a", ...a });
+  beforeEach(() => {
+    resetProcessRole();
+    declareProcess("dispatcher");
+    owner = new FakeOwner();
+    agentd = new FakeAgentd();
+    d = new Dispatcher({ cfg: parseDispatch(WITH_LEADS, { home: HOME }), owner, agentd, book: new WorkerBook(tmp()), approvals: new Approvals(tmp()), home: HOME });
+  });
+
+  it("refuses a working directory outside the lead's root, and nothing is provisioned or started", async () => {
+    for (const cwd of ["/home/o/work/koushi/b/repo", "/home/o/work/koushi/a/../b", "/home/o/work/koushi/ab", "/home/o/work/koushi/", "/tmp/x"]) {
+      const v: any = await spawn({ cwd });
+      expect(v, cwd).toMatchObject({ outcome: "refused", reason: "cwd_outside" });
+      expect(v.message).toContain("/home/o/work/koushi/a");
+    }
+    expect(owner.creates).toEqual([]);
+    expect(agentd.starts).toEqual([]);
+  });
+
+  it("allows a directory inside it, and defaults to the root itself", async () => {
+    expect(await spawn({ cwd: "/home/o/work/koushi/a/repo" })).toMatchObject({ outcome: "granted", result: { cwd: "/home/o/work/koushi/a/repo" } });
+    expect(await spawn({ name: "w2" })).toMatchObject({ outcome: "granted", result: { cwd: "/home/o/work/koushi/a" } });
+    expect(agentd.starts.map((s) => s.cwd)).toEqual(["/home/o/work/koushi/a/repo", "/home/o/work/koushi/a"]);
+  });
+
+  it("refuses a lead the rules do not know; a worker without a lead keeps the caller's rule", async () => {
+    expect(await spawn({ lead: "lead-z" })).toMatchObject({ outcome: "refused", reason: "unknown_lead" });
+    expect(await d.handle("superagent", "worker_spawn", { kind: "claude", name: "w9", cwd: "/home/o/work/koushi/b/anything" })).toMatchObject({ outcome: "granted" });
+  });
+
+  it("invites the worker to the lead's room and lets the lead wake it, besides the kind's senders", async () => {
+    await spawn({});
+    expect(owner.creates[0]).toMatchObject({ rooms: ["!r:x", "!sir-lead-a:x"], senders: ["@sa:x", "@lead-a:x"] });
+    // a lead with no room or user of its own changes neither
+    await d.handle("superagent", "worker_spawn", { kind: "claude", name: "w2", lead: "lead-b" });
+    expect(owner.creates[1]).toMatchObject({ rooms: ["!r:x"], senders: ["@sa:x"] });
+  });
+
+  it("has no per-lead quota: the per-kind limit alone applies, whoever the lead is", async () => {
+    expect(() => parseDispatch(`${WITH_LEADS}\n[lead.lead-c]\ncwd_under = "~/work/koushi/c/"\nmax_concurrent = { claude = 1 }\n`, { home: HOME })).toThrow(/unknown key "max_concurrent"/);
+    expect(await spawn({ name: "a1" })).toMatchObject({ outcome: "granted" });
+    expect(await d.handle("superagent", "worker_spawn", { kind: "claude", name: "b1", lead: "lead-b" })).toMatchObject({ outcome: "granted" });
+    expect(await spawn({ name: "a2" })).toMatchObject({ outcome: "refused", reason: "concurrency_limit" }); // the kind's own limit (2)
+  });
+
+  it("is checked when the file is read: a lead outside cwd_root stops the dispatcher", () => {
+    expect(() => parseDispatch(`${DISPATCH_BASE}\n[lead.x]\ncwd_under = "/elsewhere/"\n`, { home: HOME })).toThrow(/outside cwd_root/);
+    expect(() => parseDispatch(`${DISPATCH_BASE}\n[lead.x]\n`, { home: HOME })).toThrow(/cwd_under is required/);
+  });
+});

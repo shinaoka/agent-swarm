@@ -42,7 +42,7 @@ ball. Scheduled patrols wake agents only when something changed.
 
 Koushi is the first project; its current superagent is building the rest.
 Others move after it runs well. The lead role (which replaced the advisor), the dispatcher and `agentd` are implemented (below); a lead's
-`worker_request` is declared and answers "not available yet" until its part lands; `pr_merge` is built (own repository, then GitHub's rules decide).
+`worker_request` and the superagent's dispatch lane (below) are built, and so is `pr_merge` (own repository, then GitHub's rules decide).
 
 ## Phase 1: running it
 
@@ -92,7 +92,7 @@ and its own task ledger. Its tools are `matrix_read`; `matrix_send` (a reply in 
 repositories only: comment, label, create/edit/close issues and PRs, tags, releases; never merge, review or delete); `task_*` and `memory_*` on its own ledger and memory; `scratch_*`;
 `config_read`; `subagent_start`; `worker_request`; `pr_merge`; `upstream_request` (a request in `#sir` that wakes the upstream lead, and a linked
 `waiting` step in its own ledger). No shell, and no `worker_spawn`: only the superagent
-starts workers. `worker_request` is declared but not built yet, and says so ("not available yet"). `pr_merge` merges a PR of its own repositories with the repository's own method; GitHub's rules decide and a refusal comes back with its reason.
+starts workers. `worker_request` (kind, repo, step, priority 1 to 9, brief) posts in `#sir` mentioning the superagent and records an event on the lead's own ledger. `pr_merge` merges a PR of its own repositories with the repository's own method; GitHub's rules decide and a refusal comes back with its reason.
 Describe the lead in `leads/<name>.toml` (see `examples/config/leads/lead-a.toml`: `name`, `repos`, `upstream`, `model`,
 and optionally `askers` and `account_id`) and start it:
 
@@ -120,6 +120,16 @@ every red CI on a default branch of its repositories is its work: the ten-minute
 It learns from messages on the same lane. A message whose first line is `lead-input: debrief <job>` (a worker's report),
 `lead-input: patrol-diff <gate>` (the difference a gate found) or `lead-input: worker-event <finished|died> <worker>` is recorded in its memory; any other message is a
 question or report and is answered in its thread.
+
+### Worker requests and the dispatch lane
+
+The superagent answers leads' worker requests in a lane of its own (`job:dispatch`), apart from the owner's threads. One run takes
+every pending request, orders them by priority then age, reads `machines.toml` (optional, in the configuration directory; see
+`examples/config/machines.toml`) and the workers running, calls the dispatcher with `worker_spawn` (naming the `lead`), and answers each
+lead in `#sir` with the worker's name, or a reason and when it will look again. The stall check reports a request unanswered for ten
+minutes or past its stated wait. `Daemon.workerEnded()` wakes the lane when a worker ends. In `dispatch.toml`, `[lead.<name>]` gives
+`cwd_under` (a lead's workers work only there; the dispatcher refuses otherwise), and optionally `room` and `user` (the worker is invited to
+the lead's room and the lead may wake it). There are no per-lead quotas.
 
 ### Running the dispatcher
 

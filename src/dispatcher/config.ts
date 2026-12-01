@@ -35,6 +35,19 @@ export interface CallerRules {
   needsOwner: string[];
 }
 
+/**
+ * `[lead.<name>]`: where one lead's workers may work, and the room and account that let the lead and its workers
+ * reach each other. There is deliberately no quota here: capacity belongs to kinds and machines.
+ */
+export interface LeadRules {
+  name: string;
+  cwdUnder: string;
+  /** The lead's work room (`#sir-<lead>`): its workers are invited to it. */
+  room?: string;
+  /** The lead's Matrix account: it may wake its workers, besides the kind's senders (the superagent). */
+  user?: string;
+}
+
 export interface DispatchConfig {
   /** Koushi's `owner_dir`: `owner.sock`, `delegate.json`, `delegate.secret`. */
   koushiOwnerDir: string;
@@ -43,6 +56,7 @@ export interface DispatchConfig {
   machines: Record<string, MachineConfig>;
   kinds: Record<string, KindConfig>;
   callers: Record<string, CallerRules>;
+  leads: Record<string, LeadRules>;
 }
 
 const NAME = /^[a-z][a-z0-9_-]{0,31}$/;
@@ -105,7 +119,7 @@ export function parseDispatch(text: string, opts: { home?: string } = {}): Dispa
   } catch (e) {
     return fail(`not valid TOML: ${(e as Error).message}`);
   }
-  noExtra("top level", t, ["koushi", "cwd_root", "machine", "kind", "caller"]);
+  noExtra("top level", t, ["koushi", "cwd_root", "machine", "kind", "caller", "lead"]);
 
   const koushiOwnerDir = absolutePath(table(t.koushi ?? fail("[koushi] is required (owner_dir)"), "[koushi]").owner_dir, "koushi.owner_dir", home);
   noExtra("[koushi]", t.koushi, ["owner_dir"]);
@@ -174,7 +188,21 @@ export function parseDispatch(text: string, opts: { home?: string } = {}): Dispa
     callers[name] = { name, mayStart, maxConcurrent, cwdUnder, needsOwner };
   }
   if (!Object.keys(callers).length) fail("no [caller.*]: nobody could start anything");
-  return { koushiOwnerDir, ...(cwdRoot ? { cwdRoot } : {}), machines, kinds, callers };
+
+  const leads: Record<string, LeadRules> = {};
+  for (const [name, raw] of Object.entries(table(t.lead ?? {}, "[lead]"))) {
+    if (!NAME.test(name)) fail(`lead name "${name}" is not a lower-case name`);
+    const l = table(raw, `[lead.${name}]`);
+    const where = `lead.${name}`;
+    // No max_concurrent here: with several machines only the superagent sees where capacity is, and a per-lead quota would strand it.
+    noExtra(`[${where}]`, l, ["cwd_under", "room", "user"]);
+    const cwdUnder = absolutePath(l.cwd_under, `${where}.cwd_under`, home);
+    if (cwdRoot && !isUnder(cwdRoot, cwdUnder)) fail(`${where}.cwd_under ${cwdUnder} is outside cwd_root ${cwdRoot}`);
+    if (l.room !== undefined && (typeof l.room !== "string" || !MATRIX_ROOM.test(l.room))) fail(`${where}.room must be a Matrix room id`);
+    if (l.user !== undefined && (typeof l.user !== "string" || !MATRIX_USER.test(l.user))) fail(`${where}.user must be a Matrix user id`);
+    leads[name] = { name, cwdUnder, ...(l.room ? { room: l.room } : {}), ...(l.user ? { user: l.user } : {}) };
+  }
+  return { koushiOwnerDir, ...(cwdRoot ? { cwdRoot } : {}), machines, kinds, callers, leads };
 }
 
 export function loadDispatch(file: string, opts: { home?: string } = {}): DispatchConfig {

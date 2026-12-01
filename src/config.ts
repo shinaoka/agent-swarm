@@ -97,6 +97,10 @@ export interface LoadedConfig {
   rulesHash: string;
   schedules: ScheduleJob[];
   subagents: Record<string, SubagentRole>;
+  /** `leads/<id>.toml`, by id: the superagent knows which leads exist and which Matrix account each runs as. */
+  leads: Record<string, LeadConfig>;
+  /** `machines.toml` as written (no secrets: the dispatcher alone holds keys): what the dispatch lane reads to choose a machine. Empty when absent. */
+  machines: string;
   /** Changes whenever anything the program reads from the configuration changes. */
   fingerprint: string;
 }
@@ -238,11 +242,19 @@ export function loadConfig(dir: string): LoadedConfig {
     const id = f.replace(/\.toml$/, "");
     subagents[id] = parseSubagent(id, readFileSync(join(dir, "subagents", f), "utf8"));
   }
+  const leads: Record<string, LeadConfig> = {};
+  for (const f of files(join(dir, "leads"), ".toml")) {
+    const id = f.replace(/\.toml$/, "");
+    leads[id] = parseLead(id, readFileSync(join(dir, "leads", f), "utf8"), project);
+  }
+  const machinesFile = join(dir, "machines.toml");
+  const machines = existsSync(machinesFile) ? readFileSync(machinesFile, "utf8") : "";
+  if (machines) { try { parse(machines); } catch (e) { throw new Error(`config: machines.toml is not valid TOML: ${(e as Error).message}`); } }
   const rulesHash = rulesTreeHash(dir);
   const fingerprint = createHash("sha1")
-    .update(JSON.stringify({ project, schedules, subagents, rulesHash }))
+    .update(JSON.stringify({ project, schedules, subagents, leads, machines, rulesHash }))
     .digest("hex");
-  return { dir, project, rules, rulesHash, schedules, subagents, fingerprint };
+  return { dir, project, rules, rulesHash, schedules, subagents, leads, machines, fingerprint };
 }
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;

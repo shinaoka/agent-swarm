@@ -299,7 +299,7 @@ What wakes a run, and which **lane** it runs in:
 | --- | --- | --- |
 | a message in the owner's room | the message's thread | one run per thread; threads run in parallel |
 | a worker's message (to its lead) | the job's thread | same |
-| a lead's worker request (to the superagent) | that lead's request lane | one run per lead; requests from different leads in parallel |
+| a lead's worker request (to the superagent), a worker that ended, or a stalled request | the **dispatch lane** (`job:dispatch`) | one run at a time; it takes every pending request together (a per-lead lane would let two leads' runs choose the same machine); a wake that arrives while one is waiting for its run adds nothing |
 | a scheduled job fired | that job | one run per job; if the last run is still going, this one is skipped |
 | a step became ready, or the stall check reported | the plan's thread | one run per thread, as above |
 
@@ -968,7 +968,33 @@ superagent can see where capacity is, and it moves it to where the work is.
   requires the owner to have joined the slot to them (owner-surface D15).
 - The agent is stopped before its profile is revoked, and its record is written before it is started, so a crash
   leaves a record the dispatcher can reconcile. It relies on `agentd list --json`.
-- `[lead.*]` (`cwd_under` per lead) is new with leads and not implemented yet.
+- `[lead.<name>]` is `cwd_under` (required, absolute, inside `cwd_root`), and optionally `room` (the lead's work room,
+  `#sir-<lead>`) and `user` (the lead's Matrix account). A spawn that names a `lead` is checked against that lead's
+  `cwd_under` as well as the caller's, defaults its working directory to it, and is refused with `cwd_outside`,
+  `unknown_lead` or `lead_outside_caller`. The worker's profile gets the kind's rooms plus `room`, and the kind's senders
+  plus `user` (so the lead and the superagent can wake it). A key such as `max_concurrent` in `[lead.*]` stops the
+  dispatcher: there is no per-lead quota. A spawn without a `lead` is checked against the caller's rule alone.
+- **The request, in `#sir`.** `worker_request` (kind, repo, step, `priority` 1 to 9 with 1 the most urgent and 5 the
+  default, brief) posts a message that starts with the line `dispatch-input: worker-request`, then `lead:`, `kind:`,
+  `repo:`, `step:` and `priority:` lines, a blank line and the brief, mentioning the superagent. Its Matrix event id is
+  the request's id. The request is also an event on the **lead's own ledger** (`worker_requested`, then
+  `worker_request_answered`): a lead's ledger is the record of what that lead waits for and survives its restart, and no
+  lead writes another's. The superagent's program keeps its own queue (`worker-requests.json` in its state directory),
+  built from the messages, so a replayed feed adds nothing twice. The lead's tool does not post a request identical to one
+  still open; it names the open one.
+- **The answer.** The dispatch run answers with `dispatch_answer` (`started` with the worker's name, `waiting` with a
+  reason and `look_again_minutes`, or `refused` with a reason). The program posts it in the room and thread of the
+  request, mentioning the lead, and its first line (`lead-input: worker-answer <id> <outcome>`) lets the lead's program
+  close the request on its ledger before the lead reads it. `started` and `refused` close a request; `waiting` keeps it
+  open with its time.
+- **Order and stall.** `dispatch_pending` and the run's context list the open requests by priority, then age. The stall
+  check reports a request never answered after ten minutes, and one waiting past the time it was given, by waking the
+  dispatch lane with that report. A priority is the request's own: steps have no priority field until the ledger v2.
+- **Waking on a worker end.** `Daemon.workerEnded(worker, finished|died)` is the entry point (the superagent's side of the
+  `wakeForWorker` the leads have); nothing yet calls it from a watcher of `agentd`. It wakes the lane only when a request is
+  open, and only once while the lane's wake is unanswered.
+- **`machines.toml`** (project configuration, read by the superagent, no secrets: the dispatcher alone has keys) is free
+  TOML the dispatch run reads to choose a machine: a note and the kinds each machine suits. It is optional.
 
 ### Where permissions are enforced
 

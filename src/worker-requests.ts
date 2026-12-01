@@ -1,0 +1,147 @@
+import { join } from "node:path";
+import { JsonState } from "./state.js";
+
+/** What a lead asks for in `#sir`. The message is the durable form: the superagent rebuilds its queue from it. */
+export interface RequestFields {
+  lead: string;
+  kind: string;
+  repo: string;
+  step?: string;
+  /** 1 is the most urgent. */
+  priority: number;
+  brief: string;
+}
+
+export const DEFAULT_PRIORITY = 5;
+const REQUEST_HEADER = "dispatch-input: worker-request";
+const ANSWER_HEADER = /^\s*lead-input:\s*worker-answer\s+(\S+)\s+(started|waiting|refused)\b[ \t]*\n?/i;
+
+/** The body of the request a lead posts in `#sir`: a header line, `key: value` lines, a blank line, the brief. */
+export function formatRequest(r: RequestFields): string {
+  return [
+    REQUEST_HEADER,
+    `lead: ${r.lead}`, `kind: ${r.kind}`, `repo: ${r.repo}`, ...(r.step ? [`step: ${r.step}`] : []), `priority: ${r.priority}`,
+    "", r.brief,
+  ].join("\n");
+}
+
+/** The fields of a request message, or undefined when the message is not one (or is malformed: it is then just a message). */
+export function parseRequest(body: string): RequestFields | undefined {
+  const lines = body.split("\n");
+  if (lines[0]?.trim() !== REQUEST_HEADER) return undefined;
+  const blank = lines.indexOf("");
+  const head = new Map<string, string>();
+  for (const l of lines.slice(1, blank < 0 ? lines.length : blank)) {
+    const i = l.indexOf(":");
+    if (i > 0) head.set(l.slice(0, i).trim(), l.slice(i + 1).trim());
+  }
+  const priority = Number(head.get("priority") ?? DEFAULT_PRIORITY);
+  const { lead, kind, repo } = { lead: head.get("lead"), kind: head.get("kind"), repo: head.get("repo") };
+  if (!lead || !kind || !repo || !Number.isInteger(priority) || priority < 1) return undefined;
+  return { lead, kind, repo, ...(head.get("step") ? { step: head.get("step") } : {}), priority, brief: blank < 0 ? "" : lines.slice(blank + 1).join("\n").trim() };
+}
+
+/** The superagent's answer, headed so the lead's program can record it before the lead's model reads it. */
+export function formatAnswer(id: string, outcome: "started" | "waiting" | "refused", text: string): string {
+  return `lead-input: worker-answer ${id} ${outcome}\n${text}`;
+}
+
+export function parseAnswer(body: string): { id: string; outcome: "started" | "waiting" | "refused"; text: string } | undefined {
+  const m = ANSWER_HEADER.exec(body);
+  return m ? { id: m[1], outcome: m[2].toLowerCase() as "started" | "waiting" | "refused", text: body.slice(m[0].length) } : undefined;
+}
+
+/** A request as the superagent keeps it. */
+export interface QueuedRequest extends RequestFields {
+  /** The Matrix event id of the request message; the answer is a reply in its thread. */
+  id: string;
+  /** The Matrix account that sent it: whom the answer mentions. */
+  sender: string;
+  at: string;
+  /** Set when a lead was told to wait: the time the superagent said it would look again. */
+  until?: string;
+  closed?: { at: string; outcome: "started" | "refused"; text: string };
+  /** The superagent has answered at least once (started, refused, or told to wait). */
+  answeredAt?: string;
+}
+
+export interface RequestData { requests: QueuedRequest[] }
+
+const MIN = 60_000;
+/** A request nobody answered for this long is reported by the stall check. */
+export const UNANSWERED_MINUTES = 10;
+
+/**
+ * The superagent's queue of worker requests: one JSON file in its state directory. The truth is the messages in
+ * `#sir` (the feed replays them after a crash, and `add` ignores an id it already holds); this is what the
+ * dispatch lane reads.
+ */
+export class RequestBook {
+  private s: JsonState<RequestData>;
+  constructor(stateDir: string) {
+    this.s = new JsonState<RequestData>(join(stateDir, "worker-requests.json"), { requests: [] });
+  }
+
+  add(r: QueuedRequest): boolean {
+    if (this.s.value.requests.some((x) => x.id === r.id)) return false;
+    this.s.value.requests.push(r);
+    this.prune();
+    this.s.save();
+    return true;
+  }
+
+  get(id: string): QueuedRequest | undefined {
+    return this.s.value.requests.find((x) => x.id === id);
+  }
+
+  /** Not closed: unanswered, or told to wait. Highest priority (lowest number) first, then oldest. */
+  pending(): QueuedRequest[] {
+    return this.s.value.requests.filter((r) => !r.closed)
+      .sort((a, b) => a.priority - b.priority || Date.parse(a.at) - Date.parse(b.at) || (a.id < b.id ? -1 : 1));
+  }
+
+  /** The superagent told the lead to wait, and when it will look again. */
+  wait(id: string, until: Date, now: Date): boolean {
+    const r = this.get(id);
+    if (!r || r.closed) return false;
+    r.until = until.toISOString();
+    r.answeredAt = now.toISOString();
+    this.s.save();
+    return true;
+  }
+
+  close(id: string, outcome: "started" | "refused", text: string, now: Date): boolean {
+    const r = this.get(id);
+    if (!r || r.closed) return false;
+    r.closed = { at: now.toISOString(), outcome, text };
+    r.answeredAt = now.toISOString();
+    delete r.until;
+    this.s.save();
+    return true;
+  }
+
+  /** Requests the stall check reports: never answered for ten minutes, or past the time the superagent gave. */
+  stalled(now: Date): Array<{ request: QueuedRequest; why: string }> {
+    const t = now.getTime();
+    const out: Array<{ request: QueuedRequest; why: string }> = [];
+    for (const r of this.pending()) {
+      if (r.until) {
+        if (Date.parse(r.until) <= t) out.push({ request: r, why: `told to wait until ${r.until}, which has passed` });
+      } else if (!r.answeredAt && t - Date.parse(r.at) >= UNANSWERED_MINUTES * MIN) {
+        out.push({ request: r, why: `unanswered for ${Math.floor((t - Date.parse(r.at)) / MIN)} minutes` });
+      }
+    }
+    return out;
+  }
+
+  /** Closed requests older than a week go; the messages in `#sir` remain. */
+  private prune(): void {
+    const cutoff = Date.now() - 7 * 86_400_000;
+    this.s.value.requests = this.s.value.requests.filter((r) => !r.closed || Date.parse(r.closed.at) > cutoff);
+  }
+}
+
+/** One line per request, in the order given: what the dispatch lane reads. */
+export function describeRequest(r: QueuedRequest): string {
+  return `- ${r.id} [priority ${r.priority}] ${r.lead} wants a ${r.kind} for ${r.repo}${r.step ? `, step ${r.step}` : ""} (asked ${r.at}${r.until ? `; told to wait until ${r.until}` : ""})\n  brief: ${r.brief.replace(/\n/g, "\n  ")}`;
+}

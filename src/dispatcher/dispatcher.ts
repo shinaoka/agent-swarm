@@ -96,9 +96,11 @@ export class Dispatcher {
     const kind = str(a.kind), name = str(a.name);
     if (!kind || !name) return asVerdict(refuse("bad_request", "worker_spawn needs kind and name"));
     if (a.cwd !== undefined && typeof a.cwd !== "string") return asVerdict(refuse("bad_request", "cwd must be a string"));
+    if (a.lead !== undefined && typeof a.lead !== "string") return asVerdict(refuse("bad_request", "lead must be a string"));
+    const lead = a.lead as string | undefined;
     const approval = str(a.approval);
     const approved = approval !== undefined && this.d.approvals.valid(approval, kind, name);
-    const check = () => checkSpawn(this.d.cfg, caller, { kind, name, cwd: a.cwd as string | undefined, approved }, this.d.book.list(), this.d.home);
+    const check = () => checkSpawn(this.d.cfg, caller, { kind, name, cwd: a.cwd as string | undefined, lead, approved }, this.d.book.list(), this.d.home);
     // A refusal by rule must not touch Koushi (prepare() lists, and may revoke, there). Only a verdict that depends on
     // the book being current is worth a second look after reconciling: a stale book can only overcount.
     let decision = check();
@@ -111,11 +113,17 @@ export class Dispatcher {
     const free = k.slots.filter((s) => !used.has(s));
     if (!free.length) return asVerdict(refuse("no_free_slot", `all ${k.slots.length} slot account(s) of kind ${kind} are in use`));
 
+    // A lead's worker is invited to the lead's work room and may be woken by the lead as well as by the kind's senders
+    // (the superagent). Koushi's wake filter makes this hard; the lead's own instructions are the soft side.
+    const leadRules = lead ? this.d.cfg.leads[lead] : undefined;
+    const rooms = leadRules?.room && !k.rooms.includes(leadRules.room) ? [...k.rooms, leadRules.room] : k.rooms;
+    const senders = leadRules?.user && !k.senders.includes(leadRules.user) ? [...k.senders, leadRules.user] : k.senders;
+
     // Half one: the profile. Nothing has been started, so a refusal here leaves nothing to undo.
     let profileId: string | undefined, slot: string | undefined, lastSlotRefusal: OwnerSurfaceError | undefined;
     for (const s of free) {
       try {
-        ({ profileId } = await this.d.owner.create({ slotAccount: s, template: k.template, label: name, senders: k.senders, rooms: k.rooms, spaces: k.spaces }));
+        ({ profileId } = await this.d.owner.create({ slotAccount: s, template: k.template, label: name, senders, rooms, spaces: k.spaces }));
         slot = s;
         break;
       } catch (e) {
@@ -126,7 +134,7 @@ export class Dispatcher {
     if (!profileId || !slot) return this.koushiFailure(lastSlotRefusal!, "no agent was started");
 
     // Half two: the agent. The record is written first, so a crash after the start leaves a book that knows it.
-    const rec: WorkerRecord = { name, kind, caller, machine: k.machine, cwd: decision.cwd, profileId, slot, startedAt: this.clock().toISOString() };
+    const rec: WorkerRecord = { name, kind, caller, ...(lead ? { lead } : {}), machine: k.machine, cwd: decision.cwd, profileId, slot, startedAt: this.clock().toISOString() };
     try {
       this.d.book.add(rec);
     } catch (e) {
@@ -217,6 +225,7 @@ export class Dispatcher {
     try { koushi = await this.d.owner.status(); } catch (e) { koushi = { error: errText(e) }; }
     return granted({
       caller, may_start: rules.mayStart, max_concurrent: rules.maxConcurrent, cwd_under: rules.cwdUnder, needs_owner: rules.needsOwner,
+      leads: Object.keys(this.d.cfg.leads),
       running: Object.fromEntries(rules.mayStart.map((k) => [k, mine.filter((w) => w.kind === k).length])), koushi,
     });
   }

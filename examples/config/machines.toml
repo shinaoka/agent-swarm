@@ -1,0 +1,9 @@
+# Read by the superagent (not the dispatcher, which has its own [machine.*] with the keys). Free notes the dispatch run reads
+# to choose a machine for a request; no secrets here. Names match [machine.*] in dispatch.toml. Optional.
+[machine.here]
+note  = "the superagent's own machine; light jobs and anything that needs the local checkout"
+kinds = ["advisor"]
+
+[machine.evo]
+note  = "the big box: builds, benchmarks, long test runs; two claude slots and one codex slot"
+kinds = ["claude", "codex"]
