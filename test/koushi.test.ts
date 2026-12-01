@@ -56,6 +56,11 @@ describe("Koushi adapter, against the CLI's real envelope", () => {
     const script = "echo 'koushi: room_not_found' >&2; exit 3";
     await expect(execWithStdin("sh", ["-c", script, "send_message"], "{}")).rejects.toMatchObject({ code: "room_not_found" });
   });
+
+  it("a command that exits without reading its large input is an ordinary failure, not an asynchronous EPIPE", async () => {
+    const script = "echo 'koushi: room_not_found' >&2; exit 3";
+    for (let i = 0; i < 40; i++) await expect(execWithStdin("sh", ["-c", script, "send_message"], "x".repeat(200_000))).rejects.toMatchObject({ code: "room_not_found" });
+  });
 });
 
 describe("example configuration", () => {

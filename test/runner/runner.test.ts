@@ -39,6 +39,7 @@ describe("runner turns", () => {
     expect(posted()).toEqual([{ body: `done 1: ${turn(LEAD, "$m1", "start the job")}`, to: [LEAD] }]);
     expect(hs.sent[0]["m.relates_to"]).toEqual({ rel_type: "m.thread", event_id: ROOT, is_falling_back: true, "m.in_reply_to": { event_id: "$m1" } });
     expect(JSON.parse(hs.syncQueries[1].get("filter")!).room.rooms).toEqual([ROOM]);
+    await until(() => logs.some((l) => l.startsWith("out $e1 (mentions @lead:test)"))); // the log line follows the post
     expect(logs.some((l) => l.startsWith("cli: tool_use Read"))).toBe(true);
     expect(logs.some((l) => l.startsWith("out $e1 (mentions @lead:test)"))).toBe(true);
   });

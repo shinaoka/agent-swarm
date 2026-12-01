@@ -18,6 +18,8 @@ export const execWithStdin: Exec = (cmd, args, stdin, signal) =>
     const child = execFile(cmd, args, { maxBuffer: 16 * 1024 * 1024, signal }, (err, stdout, stderr) =>
       err ? reject(new KoushiError(args[0] ?? "", koushiErrorCode(String(stderr)) ?? "exec_failed", String(stderr || err.message).trim().slice(0, 300))) : resolve(stdout),
     );
+    // The CLI may exit (or fail) without reading its input: the write then fails with EPIPE. The exit is reported through the callback above.
+    child.stdin?.on("error", () => {});
     child.stdin?.end(stdin);
   });
 
