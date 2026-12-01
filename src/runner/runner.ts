@@ -121,7 +121,7 @@ export class Runner {
           return;
         }
         let text = e.text || "(the turn ended with no text)";
-        if (e.denials.length) text += `\n\nNot allowed to use: ${[...new Set(e.denials)].join(", ")} (the kind's permissions do not include it).`;
+        if (e.denials.length) text += `\n\nNot allowed to use: ${[...new Set(e.denials)].join(", ")} — the CLI's permission rules refused it for this job. A compound command (with &&, ; or a pipe), a command outside the allowed patterns, or a tool this kind does not have is refused as a whole: try one simple allowed command instead.`;
         this.log("turn end");
         void this.post(text, true).then(pump);
       });

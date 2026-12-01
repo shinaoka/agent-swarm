@@ -70,14 +70,15 @@ else `tuwunel` on the PATH); without them it skips. It is not part of `npm test`
 also when it fails. The e2e's worker CLI is a fake Claude Code (`e2e/fake-claude.mjs`); `npm run real-run` (see below) drives the real `claude` and the real `pi`.
 `.github/workflows/e2e.yml` runs it on Linux.
 
-**The real run** (`npm run real-run [-- claude|pi|both] [--scenario hello|dm|fail|cost|dual] [--logs <dir>] [--minutes N]`, not part of `npm test` or `npm run e2e`) uses the
+**The real run** (`npm run real-run [-- claude|pi|both] [--scenario hello|dm|fail|cost|dual] [--repeat N] [--logs <dir>] [--minutes N]`, not part of `npm test` or `npm run e2e`) uses the
 same harness with real models: the superagent and the lead on Ollama Cloud through `[models.custom]` (the key from `OLLAMA_API_KEY`
 in the environment: `set -a; . secrets.env; set +a`), the worker the real `claude` (logged in) or the real `pi`, a local bare
 repository as the scratch repository. The owner asks for a `HELLO.md` commit and its hash; the script prints a pass/fail per step
 of the chain, the ledgers, wall time and model calls, and writes the transcripts to `.real-run-logs/`. It spends money and depends
 on the models: see `docs/reports/` for what it found. Scenarios: `hello` (default); `dm` (the owner writes to the lead in a DM, no
 mention); `fail` (the worker's CLI is killed mid-turn: the failure is posted and the lead reacts); `cost` (a tiny `daily_cost`: the
-agent stops and tells the owner once); `dual` (two tasks to one lead, a claude and a pi worker on two slots).
+agent stops and tells the owner once); `dual` (two tasks to one lead, a claude and a pi worker on two slots). `--repeat N` runs
+each kind N times (`--repeat 3` is the three-in-a-row check); the script exits 0 only if every run passed every check.
 
 ### A model pi-ai does not know
 

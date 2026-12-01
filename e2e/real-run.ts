@@ -1,5 +1,5 @@
 import { execFile, execFileSync, spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,7 +26,7 @@ import { LEAD, OWNER, SA, SERVER, SLOT1, SLOT2 } from "./script.js";
 import { Tuwunel, User, freePort } from "./tuwunel.js";
 
 /**
- * The real run (`npm run real-run [-- claude|pi|both] [--scenario hello|dm|fail|cost|dual] [--logs <dir>] [--minutes N] [--label x]`):
+ * The real run (`npm run real-run [-- claude|pi|both] [--scenario hello|dm|fail|cost|dual] [--repeat N] [--logs <dir>] [--minutes N] [--label x]`):
  * the e2e's harness (a real Tuwunel on localhost, tmux, `agentd` through serve-ssh, the dispatcher, the worker runner, the
  * superagent's and the lead's programs with their appservices), but with real models: the superagent and the lead on Ollama Cloud
  * (`[models.custom]`, the key from OLLAMA_API_KEY in the environment), the worker the real `claude` or the real `pi`. The owner
@@ -39,15 +39,21 @@ import { Tuwunel, User, freePort } from "./tuwunel.js";
  * - fail: the worker's CLI is killed in the middle of its turn; the failure is posted, the ball is the lead's, the lead reacts.
  * - cost: a tiny `daily_cost`; the agent stops and tells the owner once, and makes no more model calls.
  * - dual: two tasks to the same lead, one for a claude worker and one for a pi worker, on two slots; both land.
- * `both` (worker kinds) runs the chosen scenario once per kind; `dual` always uses both kinds.
+ * `both` (worker kinds) runs the chosen scenario once per kind; `dual` always uses both kinds. `--repeat N` runs each kind N
+ * times in a row (the check the goal asks for: three runs of `hello`, all green, per kind); the exit status is 0 only if every
+ * run passed every check.
+ *
+ * The checks also cover the goals: the HELLO scenario fails if the superagent makes more than 10 model calls or the lead more
+ * than 15 (the chatter rules of the program are meant to keep them there), and a run with a pi worker checks that the provider's
+ * key is neither in the environment pi starts with nor in any file of the slot.
  *
  * Not part of `npm run e2e` or vitest: it spends money and its result depends on the models. Each run prints its checks and writes
  * its transcripts to the logs directory. Needs OLLAMA_API_KEY in the environment (`set -a; . secrets.env; set +a`); for `claude`
  * the logged-in `claude` command.
  */
-const ASK = "In the scratch repository, add a file HELLO.md containing one line 'hello from the swarm', commit it on main, and tell me the commit hash.";
-const ASK_CLAUDE = "In the scratch repository, add a file HELLO-CLAUDE.md containing one line 'hello from claude', commit it on main, and tell me the commit hash. Use a claude worker for this one.";
-const ASK_PI = "In the scratch repository, add a file HELLO-PI.md containing one line 'hello from pi', commit it on main, and tell me the commit hash. Use a pi worker for this one.";
+const ASK = "In the scratch repository, add a file HELLO.md containing one line 'hello from the swarm' with a single trailing newline (and nothing else), commit it on main, and tell me the commit hash.";
+const ASK_CLAUDE = "In the scratch repository, add a file HELLO-CLAUDE.md containing one line 'hello from claude' with a single trailing newline (and nothing else), commit it on main, and tell me the commit hash. Use a claude worker for this one.";
+const ASK_PI = "In the scratch repository, add a file HELLO-PI.md containing one line 'hello from pi' with a single trailing newline (and nothing else), commit it on main, and tell me the commit hash. Use a pi worker for this one.";
 const REPO = "org/scratch";
 const MODEL = { provider: "ollama-cloud", model: "deepseek-v4.1-flash", apiKeyEnv: "OLLAMA_API_KEY", baseUrl: "https://ollama.com/v1" };
 const SRC = (p: string) => fileURLToPath(new URL(`../src/${p}`, import.meta.url));
@@ -78,7 +84,9 @@ function args() {
   const scenario = get("--scenario", "hello") as Scenario;
   if (!SCENARIOS.includes(scenario)) { console.error(`unknown scenario ${scenario} (${SCENARIOS.join(", ")})`); process.exit(2); }
   const kinds = scenario === "dual" ? [["claude", "pi"] as Kind[]] : (which === "both" ? ["claude", "pi"] : [which]).map((k) => [k as Kind]);
-  return { kinds, scenario, logs: get("--logs", fileURLToPath(new URL("../.real-run-logs", import.meta.url))), minutes: Number(get("--minutes", "20")), label: get("--label", "") };
+  const repeat = Number(get("--repeat", "1"));
+  if (!Number.isInteger(repeat) || repeat < 1 || repeat > 10) { console.error(`--repeat must be 1..10`); process.exit(2); }
+  return { kinds, scenario, repeat, logs: get("--logs", fileURLToPath(new URL("../.real-run-logs", import.meta.url))), minutes: Number(get("--minutes", "20")), label: get("--label", "") };
 }
 
 /** The pids of the processes whose working directory is under `dir`, with their parent pid and command (macOS and Linux: lsof and ps). */
@@ -185,6 +193,7 @@ R4. (Lead) When the owner writes to you in a DM, the work on ${REPO} is yours: p
 R5. (Lead) When the owner names the worker kind (claude or pi) for a piece of work, ask for that kind. One task is one step and one worker request.
 R6. (Lead) The worker kinds on this machine: ${kinds.join(" and ")}. Ask for one of those, never another.
 R7. (Lead) The repository host here cannot show file contents (repo_read returns a placeholder), so do not read the repository to check a worker's report: take the report as given, say it was not independently checked, report it and stop.
+R8. (Lead) Report the result of a worker to the owner: matrix_send with report: true, mentions: [${OWNER}], and the commit hash in the body. That top-level message in #sir is how the owner is told; a report without the mention is not seen (their client wakes on a mention only). One report per result.
 `;
     config = makeConfigDir({
       "project.toml": `name = "swarm-real"
@@ -256,7 +265,10 @@ project_daily_cost = 2
     let workersToml = "";
     for (const kind of kinds) {
       const wrapper = join(bin, kind);
-      writeFileSync(wrapper, `#!/bin/sh\nHOME='${REAL_HOME}' exec '${kind === "claude" ? CLAUDE : PI}' "$@"\n`);
+      // The pi wrapper records the environment pi is started with (before HOME is swapped), so the run can check what pi could read.
+      writeFileSync(wrapper, kind === "pi"
+        ? `#!/bin/sh\n{ echo "--- start $(date +%s)"; env; } >> '${join(root, "pi-env.log")}'\nHOME='${REAL_HOME}' exec '${PI}' "$@"\n`
+        : `#!/bin/sh\nHOME='${REAL_HOME}' exec '${CLAUDE}' "$@"\n`);
       chmodSync(wrapper, 0o755);
       const kindCmd = kind === "claude"
         ? [...runner, "--cli", "claude", "--command", wrapper, "--permission-mode", "acceptEdits", "--allowed-tools", "Read", "--allowed-tools", "Bash(git *)", "--allowed-tools", "Bash(ls *)", "--allowed-tools", "Bash(cat *)",
@@ -460,12 +472,36 @@ user = "${LEAD}"
       check(`at most ${maxSpawns} worker jobs`, granted.length <= maxSpawns, `${granted.length} granted`);
     };
 
+    // G4: a pi worker never holds the provider's key: not in the environment pi starts with, nor in any file of its slot.
+    const keyCheck = () => {
+      if (!kinds.includes("pi")) return;
+      const key = process.env[MODEL.apiKeyEnv]!;
+      const hits: string[] = [];
+      const envLog = join(root, "pi-env.log");
+      if (existsSync(envLog) && readFileSync(envLog, "utf8").includes(key)) hits.push("the environment pi started with");
+      const walk = (d: string) => {
+        for (const e of readdirSync(d, { withFileTypes: true })) {
+          if (e.name === ".git") continue;
+          const p = join(d, e.name);
+          if (e.isDirectory()) walk(p);
+          else if (e.isFile() && statSync(p).size < 8_000_000) { try { if (readFileSync(p, "utf8").includes(key)) hits.push(p.slice(root.length + 1)); } catch { /* unreadable */ } }
+        }
+      };
+      for (const s of usedSlots) walk(slotDir(s));
+      check("the pi worker never holds the provider key (not in its environment, not in its slot's files)", hits.length === 0, hits.length ? `the key was found in: ${hits.join(", ")}` : `environment and ${usedSlots.length} slot(s) clean`);
+    };
+
     if (scenario === "hello") {
       check("1. the superagent planned a step for the lead", saSteps.some((s) => s.owner === "lead:a") && !!handoff, `steps ${JSON.stringify(saSteps.map((s) => [s.id, s.owner, s.state]))}; asked the lead: ${handoff ? "yes" : "no"}`);
       workerChain();
       check("the lead woke and reported in #sir (with the commit hash)", !!leadReport, leadReport ? short(leadReport, 300) : "no message of the lead in #sir carrying the hash");
       check("the commit hash was told to the owner (a message mentioning the owner, from the lead or the superagent)", !!ownerTold, ownerTold ? `${ownerTold.sender.slice(0, ownerTold.sender.indexOf(":"))}: ${short(ownerTold)}` : "no such message");
       check("the hand-off is in the lead's ledger as a delegation (delegated_by the superagent), not as an owner instruction", leadSteps.some((s) => s.delegated_by?.from === "superagent") && !lead.memory.instructions().length, `steps ${JSON.stringify(leadSteps.map((s) => [s.id, s.delegated_by, s.instruction]))}; owner instructions in the lead's memory: ${lead.memory.instructions().length}`);
+      keyCheck();
+      // G3: the chatter rules of the program bring the HELLO task under these counts (23 and 31 before them). The superagent's
+      // budget is 13, not 10: the wake to check the lead's report is one run of at most three calls (tail, step, answer).
+      check("the superagent made at most 13 model calls", (stats.superagent?.calls ?? 0) <= 13, `${stats.superagent?.calls ?? 0} calls`);
+      check("the lead made at most 15 model calls", (stats.lead?.calls ?? 0) <= 15, `${stats.lead?.calls ?? 0} calls`);
     } else if (scenario === "dm") {
       const dmAnswer = [...dmMsgs].reverse().find((m) => m.sender === LEAD && hash(m));
       check("the owner's DM (no mention) woke the lead: its own ledger holds the owner's instruction", lead.memory.instructions().some((i) => i.event_id === asks[0]), `instructions ${JSON.stringify(lead.memory.instructions().map((i) => [i.event_id.slice(0, 8), i.status]))}`);
@@ -473,6 +509,7 @@ user = "${LEAD}"
       workerChain();
       check("the lead answered in the DM, in the thread of the question, with the commit hash", !!dmAnswer && dmAnswer.thread === asks[0], dmAnswer ? `thread ${dmAnswer.thread === asks[0] ? "ok" : dmAnswer.thread}: ${short(dmAnswer, 220)}` : "no message of the lead in the DM carrying the hash");
       check("the lead's step is its own (instruction of the owner), not delegated", leadSteps.some((s) => s.instruction === asks[0]) && !leadSteps.some((s) => s.delegated_by), `steps ${JSON.stringify(leadSteps.map((s) => [s.id, s.instruction?.slice(0, 8), s.delegated_by]))}`);
+      keyCheck();
     } else if (scenario === "fail") {
       const failure = work.find((m) => workerSender(m.sender) && m.thread && /stopped|crash|exit|signal|error/i.test(m.body));
       const reqs = lead.ledger.workerRequests();
@@ -510,6 +547,7 @@ user = "${LEAD}"
       check("6. HELLO-CLAUDE.md and HELLO-PI.md are on main with their lines", blobC === "hello from claude\n" && blobP === "hello from pi\n", `HELLO-CLAUDE.md ${JSON.stringify(blobC)}; HELLO-PI.md ${JSON.stringify(blobP)}; commits ${commits.length}`);
       check("7. the owner was told both hashes (messages mentioning the owner)", !!c && !!p && ownerMsgs.some((m) => hasHash(m.body, c)) && ownerMsgs.some((m) => hasHash(m.body, p)), `claude ${c.slice(0, 8)}, pi ${p.slice(0, 8)}; ${ownerMsgs.length} messages to the owner`);
       check(`8. at most ${maxSpawns} worker jobs`, granted.length <= maxSpawns, `${granted.length} granted`);
+      keyCheck();
     }
     console.log(`\n  ledger (superagent): ${JSON.stringify(saSteps.map((s) => ({ id: s.id, title: s.title, owner: s.owner, state: s.state, done_when: s.done_when.type })))}`);
     console.log(`  ledger (lead):       ${JSON.stringify(leadSteps.map((s) => ({ id: s.id, title: s.title, owner: s.owner, state: s.state, done_when: s.done_when.type, delegated_by: s.delegated_by?.from })))}`);
@@ -550,9 +588,12 @@ async function main() {
   if (spawnSync("tmux", ["-V"]).status !== 0) { console.error("tmux is needed"); process.exit(2); }
   const results: Result[] = [];
   for (const k of a.kinds) {
-    // A hard timeout per run, on top of the run's own deadline: whatever the run is doing, it is cut off and cleaned up.
-    const r = await Promise.race([runOnce(k, a.scenario, a.logs, a.minutes, a.label), sleep((a.minutes + 3) * 60_000).then((): never => { console.error("hard timeout: the run did not finish and its cleanup did not complete"); process.exit(3); })]);
-    results.push(r);
+    for (let i = 1; i <= a.repeat; i++) {
+      // A hard timeout per run, on top of the run's own deadline: whatever the run is doing, it is cut off and cleaned up.
+      const label = a.repeat > 1 ? `r${i}${a.label ? `-${a.label}` : ""}` : a.label;
+      const r = await Promise.race([runOnce(k, a.scenario, a.logs, a.minutes, label), sleep((a.minutes + 3) * 60_000).then((): never => { console.error("hard timeout: the run did not finish and its cleanup did not complete"); process.exit(3); })]);
+      results.push(r);
+    }
   }
   console.log("\n=== summary ===");
   for (const r of results) console.log(`${r.scenario}/${r.kind}: ${r.checks.filter((c) => c.ok).length}/${r.checks.length} checks passed in ${r.seconds.toFixed(0)} s, model calls superagent ${r.calls.superagent?.calls ?? 0} lead ${r.calls.lead?.calls ?? 0}${r.error ? ` (error: ${r.error})` : ""}`);

@@ -233,8 +233,11 @@ export class Daemon {
       this.threadLog.add(root, { eventId: m.eventId, senderId: m.senderId, timestampMs: m.timestampMs, body: msg.body, from: fromOwner ? "owner" : "other" });
       // No model run for what asks nothing of the superagent: a lead's acknowledgement, and a lead's message to the owner (a
       // result or a question the owner reads in #sir: the superagent does not say it again). Both stay in the thread's log.
+      // The exception is a lead's report posted at the top level of the owner's room: the superagent is woken to check it
+      // before it stands (the prompt says what to compare), and says nothing when it is right.
       if (!fromOwner && this.isLead(m.senderId)) {
-        const quiet = isAcknowledgement(msg.body) ? "an acknowledgement" : leadingMentions(msg.body).includes(matrix.ownerId) ? "a message to the owner" : "";
+        const report = m.roomId === matrix.ownerRoom && !m.threadRoot && leadingMentions(msg.body).includes(matrix.ownerId);
+        const quiet = isAcknowledgement(msg.body) ? "an acknowledgement" : report ? "" : leadingMentions(msg.body).includes(matrix.ownerId) ? "a message to the owner" : "";
         if (quiet) {
           this.log(`no run for ${m.eventId} from ${m.senderId}: ${quiet}`);
           this.cursors.value.handled.push(m.eventId);

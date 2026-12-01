@@ -31,12 +31,12 @@ function fakeServer(answers: Array<{ status: number; json: any }> = []) {
 let open: AppserviceMatrix[] = [];
 afterEach(async () => { await Promise.all(open.map((m) => m.stop())); open = []; });
 
-function make(o: { stateDir?: string; fetch?: typeof fetch; clock?: () => Date; budget?: { max: number; windowMs: number } } = {}) {
+function make(o: { stateDir?: string; fetch?: typeof fetch; clock?: () => Date; budget?: { max: number; windowMs: number }; reportsIn?: string } = {}) {
   const t = { now: 1_000 };
   const clock = o.clock ?? (() => new Date(t.now));
   const m = new AppserviceMatrix({
-    homeserverUrl: "http://hs.test", userId: ME, asToken: AS, hsToken: HS, namespaces: [ME.replace(/\./g, "\\."), namespaceRegexes("x").workers],
-    listen: { host: "127.0.0.1", port: 0 }, stateDir: o.stateDir ?? tmp(), clock, fetch: o.fetch ?? fakeServer().fetch, sleep: async () => {}, log: () => {},
+    homeserverUrl: "http://hs.test", userId: ME, asToken: AS, hsToken: HS, ownerId: OWNER, namespaces: [ME.replace(/\./g, "\\."), namespaceRegexes("x").workers],
+    listen: { host: "127.0.0.1", port: 0 }, stateDir: o.stateDir ?? tmp(), clock, fetch: o.fetch ?? fakeServer().fetch, sleep: async () => {}, log: () => {}, ...(o.reportsIn ? { reportsIn: o.reportsIn } : {}),
     filter: new WakeFilter({ role: "superagent", selfId: ME, ownerId: OWNER, budget: o.budget, clock }),
   });
   open.push(m);
@@ -107,6 +107,20 @@ describe("mentions in, from m.mentions only", () => {
     expect(r.mentions).toEqual([{ cursor: "1", roomId: "!sir:x", eventId: "$a", senderId: OWNER, timestampMs: 500, threadRoot: "$root", kind: "mention", receivedMs: 9_000 }]);
     expect(r.cursor).toBe("1");
     expect(await m.getMessage("!sir:x", "$a")).toEqual({ eventId: "$a", roomId: "!sir:x", senderId: OWNER, timestampMs: 500, body: "body $a", threadRoot: "$root" });
+  });
+
+  it("wakes the superagent by program rule for a lead's top-level report to the owner, with no mention of the superagent", async () => {
+    const { m } = make({ reportsIn: "!sir:x" });
+    await m.start();
+    const lead = "@lead-a:x";
+    await push(m, "t1", [
+      msg("$rep", lead, [OWNER]),                                                              // a report to the owner: delivered
+      msg("$thr", lead, [OWNER], { "m.relates_to": { rel_type: "m.thread", event_id: "$root" } }), // a reply in the thread: not a report
+      msg("$none", lead, undefined),                                                           // no owner mention: not delivered
+      msg("$w", "@mac1-w1:x", [OWNER]),                                                        // a worker's message: not delivered
+      msg("$self", ME, [OWNER]),                                                               // its own message
+    ]);
+    expect((await m.waitForMentions(undefined, 0)).mentions.map((x) => [x.eventId, x.kind])).toEqual([["$rep", "report"]]);
   });
 
   it("applies the sender list and the wake budget before storing anything", async () => {

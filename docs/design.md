@@ -1373,15 +1373,17 @@ A daemon that keeps CLI agents running in pseudo-terminals, and nothing else.
      build;
   5. copies the configuration's `rules/facts/shared/` into
      `<slot>/.agent/facts/` (read-only) and writes the slot's agent
-     instructions file (for Claude Code, `CLAUDE.md`) pointing to it, so a
-     worker on any machine knows the cluster without asking. What only one
-     job needs goes into the lead's brief instead.
+     instructions file (`AGENTS.md`, read by both worker kinds: Claude Code
+     takes it as its project instructions and pi reads it too) pointing to it,
+     so a worker on any machine knows the cluster without asking, and names
+     the repositories checked out in the slot with their directories. What
+     only one job needs goes into the lead's brief instead.
 - **Command.** `agentd prepare <slot> --repos a/b,c/d [--facts <dir>] [--job <id>]`
   does the file work on the slot's machine and prints the result as JSON
   (clones with SHAs, facts directory or null, `CARGO_TARGET_DIR`). It
   refuses a slot that is not one directory name directly under
   `~/projects/workers/` (and a symlinked slot) before deleting anything.
-  Empty or absent `rules/facts/shared/` makes no `.agent/facts/`; `CLAUDE.md`
+  Empty or absent `rules/facts/shared/` makes no `.agent/facts/`; `AGENTS.md`
   then says there are none.
 - **Only the lead's repositories are cloned.** A request names repositories;
   the dispatcher refuses one that is not the lead's, except the lead's
@@ -1477,12 +1479,25 @@ Koushi. They talk to the server directly.
   not sent to a colleague, and one that arrives from a colleague makes no run.
   (3) A message identical to one the agent sent into the same room and thread
   in the last 30 minutes is not sent. (4) The superagent makes no run for a
-  lead's message that mentions the owner (it already reached them): no second
-  confirmation. (5) A lead makes no run for the superagent's answer "started" to
-  a worker request: the program records it in the ledger. (6) The program's own
-  sentence for an unanswered question (and the "I cannot answer today" one)
-  mentions the owner only, never a colleague. Messages that make no run are
-  kept in the thread's log and their events are marked handled.
+  lead's reply in the owner's thread, but a lead's **report** — a top-level
+  message in the owner's room that mentions the owner — is woken for it once,
+  not to repeat it but to check it (below). (5) A lead makes no run for the
+  superagent's answer "started" to a worker request: the program records it in
+  the ledger. (6) The program's own sentence for an unanswered question (and
+  the "I cannot answer today" one) mentions the owner only, never a colleague.
+  Messages that make no run are kept in the thread's log and their events are
+  marked handled.
+- **The superagent checks a lead's report.** The transport delivers a lead's
+  top-level report to the owner to the superagent even though the superagent is
+  not mentioned (the program's rule, not the sender's). The superagent then
+  compares the report with the worker's answer (`worker_tail`) and the lead's
+  step (`task_query leads`) — the commit hash, what was actually done, a
+  failure reported as success, whether the owner was told — and, when something
+  is wrong or missing, says exactly what to fix to the lead, once. When it is
+  right it says nothing: the report itself reached the owner, and a second
+  confirmation is chatter. This is where a mistake by a lead or a worker is
+  caught before the owner acts on it; it costs the superagent one run per
+  report (about two model calls).
 - **DMs** are found by membership, not by the `is_direct` flag: a room whose
   joined members are exactly the owner and this agent. The transport asks the
   server for the members (cached per room, forgotten at a member event of the

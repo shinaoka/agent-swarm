@@ -300,10 +300,11 @@ user = "${LEAD}"
 
     it("the scripted runs are exactly these, in this order of arrival", () => {
       const mine = calls.filter((c) => !/crash|retry|leftover|dm|note/i.test(c) && c !== "sa-dispatch:here-w2");
-      expect(mine.slice().sort()).toEqual(["lead-ask", "lead-report", "sa-dispatch:here-w1", "sa-owner"]);
+      expect(mine.slice().sort()).toEqual(["lead-ask", "lead-report", "sa-check", "sa-dispatch:here-w1", "sa-owner"]);
       expect(calls.indexOf("sa-owner")).toBeLessThan(calls.indexOf("lead-ask"));
       expect(calls.indexOf("lead-ask")).toBeLessThan(calls.indexOf("sa-dispatch:here-w1"));
       expect(calls.indexOf("sa-dispatch:here-w1")).toBeLessThan(calls.indexOf("lead-report"));
+      expect(calls.indexOf("lead-report")).toBeLessThan(calls.indexOf("sa-check"));
     });
 
     it("the ledgers: the superagent's step is the lead's; the lead's own step carries the request, answered as started; the request queue is closed", async () => {

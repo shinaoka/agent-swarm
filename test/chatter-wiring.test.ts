@@ -23,15 +23,21 @@ function bootLead(f: ReturnType<typeof faux>) {
 }
 
 describe("the superagent makes no run for what asks nothing of it", () => {
-  it("a lead's message that mentions the owner (a result, a question for them) is not said again; a lead's acknowledgement wakes nothing", async () => {
+  it("a lead's report at the top level of #sir is checked by one run that says nothing when it is right; a reply in the owner's thread and an acknowledgement wake nothing", async () => {
     const f = faux();
     const { d, matrix } = bootSa(f);
-    router(f, { parent: [] }); // any model call would fail the run and post a fallback
-    await d.handleMention(matrix.incoming("$r1", `${OWNER} Report: the worker finished the job.`, { sender: LEAD }));
-    await d.handleMention(matrix.incoming("$r2", `${SA} Thanks, noted.`, { sender: LEAD }));
+    let calls = 0;
+    f.reg.setResponses(Array.from({ length: 20 }, () => () => {
+      calls++;
+      return calls === 1 ? f.call("task_query", { view: "leads" }) : f.say("The report matches the lead's step and the worker's answer; nothing to say.");
+    }));
+    await d.handleMention(matrix.incoming("$r1", `${OWNER} Report: the worker finished the job.`, { sender: LEAD })); // top-level: a report
+    await d.handleMention(matrix.incoming("$r2", `${OWNER} Thanks, noted.`, { sender: LEAD, thread: "$r1" })); // an acknowledgement
+    await d.handleMention(matrix.incoming("$r3", `${OWNER} Report: done.`, { sender: LEAD, thread: "$r1" })); // a reply, not a report
     await d.lanes.idle();
+    expect(calls).toBe(2); // one run (read, judge), and it posted nothing
     expect(matrix.sent).toEqual([]);
-    expect((d as any).cursors.value.handled).toEqual(["$r1", "$r2"]);
+    expect((d as any).cursors.value.handled.slice().sort()).toEqual(["$r1", "$r2", "$r3"]);
     f.reg.unregister();
   });
 

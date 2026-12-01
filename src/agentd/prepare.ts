@@ -59,11 +59,11 @@ const AGENT_OWN = new Set(["facts", "env.json", "job.json", "runner.json"]);
 /** Ignored paths that are build products, not work. */
 const IGNORED_OK = /^(target|node_modules)\//;
 
-/** `.agent` is ours only when it is a real directory holding nothing but what prepare writes; CLAUDE.md only when it is a regular file. */
+/** `.agent` is ours only when it is a real directory holding nothing but what prepare writes; AGENTS.md only when it is a regular file (CLAUDE.md too: slots prepared by an older version still hold one). */
 function isOwn(dir: string, name: string): boolean {
   const p = join(dir, name);
   const st = lstatSync(p);
-  if (name === "CLAUDE.md") return st.isFile();
+  if (name === "AGENTS.md" || name === "CLAUDE.md") return st.isFile();
   if (name === ".agent") {
     if (!st.isDirectory()) return false;
     return readdirSync(p).every((e) => {
@@ -236,7 +236,8 @@ export function prepareSlot(i: PrepareInput): PrepareResult {
     writeFileSync(f, i.runner.endsWith("\n") ? i.runner : i.runner + "\n", { mode: 0o600 });
     chmodSync(f, 0o600); // the file holds a token
   }
-  writeFileSync(join(dir, "CLAUDE.md"), instructions(factsDir));
+  // AGENTS.md, read by both worker kinds (Claude Code reads it as its project instructions, pi reads it as the project file).
+  writeFileSync(join(dir, "AGENTS.md"), instructions(factsDir, clones));
   const result: PrepareResult = { slot: i.slot, dir, job, ...(archived ? { archived } : {}), clones, factsDir, env };
   writeFileSync(join(dir, ".agent", "job.json"), JSON.stringify({ job, preparedAt: now.toISOString(), clones, factsDir }, null, 2) + "\n");
   return result;
@@ -265,7 +266,8 @@ function copyFacts(src: string | undefined, dest: string): string | null {
   return dest;
 }
 
-function instructions(factsDir: string | null): string {
+function instructions(factsDir: string | null, clones: Clone[]): string {
+  const dirOf = (repo: string) => repo.slice(repo.lastIndexOf("/") + 1);
   return [
     "# Instructions for this worker slot",
     "",
@@ -273,8 +275,15 @@ function instructions(factsDir: string | null): string {
       ? "The cluster's facts (machines, tools, conventions) are in `.agent/facts/` in this directory. They are read-only. Read them before asking anyone about the cluster."
       : "No cluster facts were provided for this slot (`.agent/facts/` does not exist). Ask your lead if you need to know about the cluster.",
     "",
+    ...(clones.length
+      ? [
+          "The repositories of this job are checked out in this directory, one directory each. Work inside them; the remote `origin` of each is the repository to push to (there is no need to reach GitHub, and no credentials for it).",
+          ...clones.map((c) => `- \`${dirOf(c.repo)}/\` is ${c.repo} (the clone starts at ${c.sha.slice(0, 12)}).`),
+          "",
+        ]
+      : []),
     "What this job needs is in your lead's brief, not here.",
-    "You run headless: the final answer of every turn is posted to your lead for you, so make it complete (what you did, what is left, any question). There is no terminal to answer on and nobody to approve a permission; if something you need is not allowed, say so in that answer.",
+    "You run headless: the final answer of every turn is posted to your lead for you, so make it complete (what you did, what is left, any question). There is no terminal to answer on and nobody to approve a permission; if something you need is not allowed, say so in that answer. A compound shell command (with &&, ; or a pipe) is refused as a whole when any part of it is outside the allowed patterns: run one simple command at a time.",
     "The build cache is outside this directory (`CARGO_TARGET_DIR`); do not move it here.",
     "",
   ].join("\n");

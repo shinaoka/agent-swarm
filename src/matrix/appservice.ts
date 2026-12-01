@@ -4,7 +4,7 @@ import { createServer, IncomingMessage, Server, ServerResponse } from "node:http
 import { join } from "node:path";
 import { Clock, ensureDir, readJsonl, sleep, systemClock } from "../util.js";
 import { MatrixMessage, MatrixPort, Mention, SendRequest } from "./types.js";
-import { Verdict } from "./wake.js";
+import { Verdict, agentKind } from "./wake.js";
 
 export class MatrixError extends Error {
   constructor(readonly status: number, readonly errcode: string, detail?: string) {
@@ -28,6 +28,8 @@ export interface AppserviceOptions {
   ownerId?: string;
   /** Decides, per pushed message, whether the sender may wake this agent (list and budget). */
   filter: { check(senderId: string, roomId: string): Verdict; allowed(senderId: string, roomId: string): Verdict };
+  /** The owner's room. Set for the superagent: a lead's top-level report there that mentions the owner wakes it to be checked. */
+  reportsIn?: string;
   clock?: Clock;
   fetch?: typeof fetch;
   /** Waits between retries of a rate-limited or failed request; tests pass a no-op. */
@@ -45,8 +47,8 @@ interface StoredMention {
   threadRoot: string | null;
   body: string | null;
   receivedMs: number;
-  /** `dm`: the owner wrote in a room of exactly the two of us, which wakes without a mention. Absent in rows from before DMs: a mention. */
-  k?: "mention" | "dm";
+  /** `dm`: the owner wrote in a room of exactly the two of us; `report`: a lead posted a result to the owner at the top level. Absent in rows from before: a mention. */
+  k?: "mention" | "dm" | "report";
 }
 
 const MAX_BODY = 10 * 1024 * 1024;
@@ -202,17 +204,22 @@ export class AppserviceMatrix implements MatrixPort {
           dm = true;
         }
       }
-      if (!mentioned && !dm) continue;
+      // A lead's report to the owner (a top-level message in the owner's room that mentions the owner) is woken for the
+      // superagent to check it, though the superagent is not mentioned: the program decides this, not the sender.
+      const rel = c["m.relates_to"];
+      const topLevel = !(rel?.rel_type === "m.thread" && typeof rel.event_id === "string");
+      const report = !mentioned && !dm && this.o.reportsIn !== undefined && ev.room_id === this.o.reportsIn && topLevel &&
+        Array.isArray(c["m.mentions"]?.user_ids) && this.o.ownerId !== undefined && c["m.mentions"].user_ids.includes(this.o.ownerId) && agentKind(ev.sender) === "lead";
+      if (!mentioned && !dm && !report) continue;
       if (c["m.relates_to"]?.rel_type === "m.replace") continue; // an edit does not wake again
       if (!dm) {
         const v = this.o.filter.check(ev.sender, ev.room_id);
         if (!v.ok) { this.log(`dropped ${ev.event_id} from ${ev.sender}: ${v.reason}`); continue; }
       }
-      const rel = c["m.relates_to"];
       fresh.push({
         t: "m", seq: ++seq, roomId: ev.room_id, eventId: ev.event_id, senderId: ev.sender, ts: typeof ev.origin_server_ts === "number" ? ev.origin_server_ts : now,
         threadRoot: rel?.rel_type === "m.thread" && typeof rel.event_id === "string" ? rel.event_id : null,
-        body: typeof c.body === "string" ? c.body : null, receivedMs: now, ...(dm ? { k: "dm" as const } : {}),
+        body: typeof c.body === "string" ? c.body : null, receivedMs: now, ...(dm ? { k: "dm" as const } : report ? { k: "report" as const } : {}),
       });
     }
     // One write: the mentions and the transaction mark reach the disk together, or a torn tail is dropped on the next read

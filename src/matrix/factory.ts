@@ -43,7 +43,7 @@ export function makeMatrix(c: MatrixChoice): MatrixPort {
   return new AppserviceMatrix({
     homeserverUrl: a.homeserverUrl, userId: selfId, asToken: token(a.asTokenEnv), hsToken: token(a.hsTokenEnv),
     namespaces: lead ? [reEscape(selfId)] : [reEscape(selfId), ns.workers],
-    listen, stateDir: c.stateDir, log: c.log, ownerId: m.ownerId,
+    listen, stateDir: c.stateDir, log: c.log, ownerId: m.ownerId, ...(lead ? {} : { reportsIn: m.ownerRoom }),
     filter: new WakeFilter({
       role: lead ? "lead" : "superagent", selfId, ownerId: m.ownerId, workRooms: (lead?.workRoom ?? m.workRoom) ? [(lead?.workRoom ?? m.workRoom)!] : [],
       askers: lead?.askers, budget: { max: a.wake.max, windowMs: a.wake.windowMinutes * 60_000 },

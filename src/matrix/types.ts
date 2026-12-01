@@ -7,7 +7,7 @@ export interface Mention {
   timestampMs: number;
   /** Null for a top-level message: it starts its own thread. */
   threadRoot: string | null;
-  kind: "mention" | "dm" | "invite";
+  kind: "mention" | "dm" | "invite" | "report";
   /** When the program received the push (ms since the epoch), if the transport pushes: the start of the mention-to-run time. */
   receivedMs?: number;
 }

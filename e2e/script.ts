@@ -52,6 +52,11 @@ export function script(f: Faux, calls: string[]): void {
         },
         () => (/ATTENTION/.test(text(results[0])) ? f.call("dispatch_answer", { id: id(/^- (\$\S+) \[priority/m), outcome: "started", worker: slot }) : f.say("done")),
       ];
+    } else if (!lead && users.includes(`[${LEAD}, event`)) {
+      // a lead's report to the owner at the top level of #sir: the program wakes the superagent to check it, and the check
+      // says nothing when the report stands
+      kind = "sa-check";
+      steps = [f.call("task_query", { view: "leads" }), f.say("checked: the report matches the worker's answer and the lead's step")];
     } else if (!lead && users.includes("[owner, event") && users.includes("Note ")) {
       kind = "sa-note";
       const m = [...users.matchAll(/\[owner, event (\$\S+)\]\nNote (\w+):/g)].pop()!; // the item this run was woken with: the last one

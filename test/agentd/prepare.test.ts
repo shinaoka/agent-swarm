@@ -200,12 +200,12 @@ describe("races and reserved directories", () => {
     expect(readFileSync(join(r.archived!.path, ".agent", "mywork", "notes"), "utf8")).toBe("mine");
   });
 
-  it("a CLAUDE.md that is a directory counts as work", () => {
+  it("an AGENTS.md that is a directory counts as work", () => {
     prep();
-    rmSync(join(root, "s1", "CLAUDE.md"));
-    mkdirSync(join(root, "s1", "CLAUDE.md"));
-    writeFileSync(join(root, "s1", "CLAUDE.md", "n"), "mine");
-    expect(prep().archived!.leftovers).toEqual([{ dir: "CLAUDE.md", reasons: ["not a git repository"] }]);
+    rmSync(join(root, "s1", "AGENTS.md"));
+    mkdirSync(join(root, "s1", "AGENTS.md"));
+    writeFileSync(join(root, "s1", "AGENTS.md", "n"), "mine");
+    expect(prep().archived!.leftovers).toEqual([{ dir: "AGENTS.md", reasons: ["not a git repository"] }]);
   });
 
   it("a gitignored file in a clean pushed repository is work; target/ is not", () => {
@@ -249,6 +249,15 @@ describe("mirror and clone", () => {
     const j = JSON.parse(readFileSync(join(root, "s1", ".agent", "job.json"), "utf8"));
     expect(j).toMatchObject({ job: "job-1", clones: r.clones });
   });
+
+  it("names each checkout in AGENTS.md, with its directory, so the worker need not look for the repository", () => {
+    const r = prep();
+    const md = readFileSync(join(root, "s1", "AGENTS.md"), "utf8");
+    expect(md).toContain("checked out in this directory");
+    expect(md).toContain("`repo-a/` is org/repo-a");
+    expect(md).toContain(r.clones[0].sha.slice(0, 12));
+    expect(md).toContain("no need to reach GitHub");
+  });
 });
 
 describe("build cache", () => {
@@ -286,7 +295,7 @@ describe("shared facts", () => {
     return d;
   };
 
-  it("lands in <slot>/.agent/facts, read-only, and CLAUDE.md points at it", () => {
+  it("lands in <slot>/.agent/facts, read-only, and AGENTS.md points at it", () => {
     const r = prep({ facts: factsSrc() });
     const dest = join(root, "s1", ".agent", "facts");
     expect(r.factsDir).toBe(dest);
@@ -294,7 +303,7 @@ describe("shared facts", () => {
     expect(readFileSync(join(dest, "sub", "tools.md"), "utf8")).toBe("gh\n");
     expect(statSync(join(dest, "machines.md")).mode & 0o222).toBe(0);
     expect(statSync(join(dest, "sub")).mode & 0o222).toBe(0);
-    expect(readFileSync(join(root, "s1", "CLAUDE.md"), "utf8")).toContain(".agent/facts/");
+    expect(readFileSync(join(root, "s1", "AGENTS.md"), "utf8")).toContain(".agent/facts/");
   });
 
   it("the next prepare can empty a slot whose facts are read-only", () => {
@@ -308,11 +317,11 @@ describe("shared facts", () => {
     ["empty", () => { const d = join(tmp, "empty"); mkdirSync(d); mkdirSync(join(d, "sub")); return d; }],
     ["absent", () => join(tmp, "does-not-exist")],
     ["not given", () => undefined],
-  ])("facts %s: no facts directory is made, and CLAUDE.md says so", (_n, src) => {
+  ])("facts %s: no facts directory is made, and AGENTS.md says so", (_n, src) => {
     const r = prep({ facts: src() });
     expect(r.factsDir).toBeNull();
     expect(existsSync(join(root, "s1", ".agent", "facts"))).toBe(false);
-    const md = readFileSync(join(root, "s1", "CLAUDE.md"), "utf8");
+    const md = readFileSync(join(root, "s1", "AGENTS.md"), "utf8");
     expect(md).toContain("No cluster facts were provided");
     expect(md).not.toContain("are in `.agent/facts/`");
   });
@@ -326,7 +335,7 @@ describe("runner config", () => {
     const f = join(root, "s1", ".agent", "runner.json");
     expect(readFileSync(f, "utf8")).toBe(good + "\n");
     expect(statSync(f).mode & 0o777).toBe(0o600);
-    expect(readFileSync(join(root, "s1", "CLAUDE.md"), "utf8")).toContain("final answer of every turn is posted to your lead");
+    expect(readFileSync(join(root, "s1", "AGENTS.md"), "utf8")).toContain("final answer of every turn is posted to your lead");
     expect(prep({ runner: good }).archived).toBeUndefined();
   });
 

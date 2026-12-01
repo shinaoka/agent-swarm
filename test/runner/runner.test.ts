@@ -108,7 +108,7 @@ describe("runner turns", () => {
     await until(() => hs.syncQueries.length >= 2);
     hs.add(LEAD, thread("DENY"), "$d");
     await until(() => hs.sent.length === 1);
-    expect(hs.sent[0].body).toBe("I could not run it.\n\nNot allowed to use: Bash (the kind's permissions do not include it).");
+    expect(hs.sent[0].body).toBe("I could not run it.\n\nNot allowed to use: Bash — the CLI's permission rules refused it for this job. A compound command (with &&, ; or a pipe), a command outside the allowed patterns, or a tool this kind does not have is refused as a whole: try one simple allowed command instead.");
     hs.add(LEAD, thread("again"), "$e");
     await until(() => hs.sent.length === 2);
   });
