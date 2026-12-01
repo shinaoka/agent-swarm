@@ -55,7 +55,7 @@ export class FakeAgentd implements AgentdPort {
   async prepare(machine: string, a: PrepareArgs): Promise<PrepareReport> {
     if (this.prepareFails) throw this.prepareFails;
     this.prepares.push({ machine, ...a });
-    if (a.runnerConfig) this.runnerConfigs.push(readFileSync(a.runnerConfig, "utf8"));
+    if (a.runner !== undefined) this.runnerConfigs.push(a.runner);
     return { slot: a.slot, dir: `/w/${a.slot}`, job: a.job ?? "unknown", ...(this.archive ? { archived: this.archive } : {}), clones: a.repos.map((repo) => ({ repo, sha: "a".repeat(40) })), factsDir: a.facts ? `/w/${a.slot}/.agent/facts` : null, env: { CARGO_TARGET_DIR: `/w/.cache/${a.slot}/target` } };
   }
   async list(machine: string): Promise<AgentdEntry[]> {

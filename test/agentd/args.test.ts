@@ -14,8 +14,9 @@ describe("agentd arguments", () => {
     expect(parseCommand(["send", "j", "-1; y"])).toEqual({ cmd: "send", name: "j", text: "-1; y" });
     expect(parseCommand(["kill", "j"])).toEqual({ cmd: "kill", name: "j" });
     expect(parseCommand(["serve-ssh"])).toEqual({ cmd: "serve-ssh" });
-    expect(parseCommand(["prepare", "s1", "--repos", "o/r", "--runner-config", "/tmp/r.json"])).toEqual({ cmd: "prepare", slot: "s1", repos: ["o/r"], runnerConfig: "/tmp/r.json" });
-    expect(() => parseCommand(["prepare", "s1", "--repos", "o/r", "--runner-config", "r.json"])).toThrow(UsageError);
+    expect(parseCommand(["prepare", "s1", "--repos", "o/r", "--runner-config-stdin"])).toEqual({ cmd: "prepare", slot: "s1", repos: ["o/r"], runnerStdin: true });
+    expect(() => parseCommand(["prepare", "s1", "--repos", "o/r", "--runner-config", "/tmp/r.json"])).toThrow(UsageError); // a path is gone: the config is not named in an argument
+    expect(() => parseCommand(["prepare", "s1", "--repos", "o/r", "--runner-config-stdin", "--runner-config-stdin"])).toThrow(UsageError);
   });
 
   it.each([

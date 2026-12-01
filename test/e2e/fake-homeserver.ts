@@ -186,6 +186,14 @@ export class FakeHomeserver {
       this.tokens.set(token, id);
       return { user_id: id, access_token: token, device_id: `D${this.n++}` };
     }
+    if (method === "POST" && path === `${C}/logout/all`) {
+      // an appservice acting for a user of its namespace: every token of that user stops working
+      const reg = this.registrations.find((r) => r.asToken === (req.headers.authorization ?? "").slice(7));
+      const id = u.searchParams.get("user_id") ?? "";
+      if (!reg || !reg.users.some((re) => re.test(id))) throw new HsError(403, "M_FORBIDDEN", "not a user of this appservice");
+      for (const [t, user] of [...this.tokens]) if (user === id) this.tokens.delete(t);
+      return {};
+    }
     if (method === "GET" && path === `${C}/sync`) return this.sync(this.who(req, u), u);
     const me = this.who(req, u);
     if (method === "GET" && path === `${C}/joined_rooms`) return { joined_rooms: [...this.rooms].filter(([, r]) => r.members.get(me) === "join").map(([id]) => id) };

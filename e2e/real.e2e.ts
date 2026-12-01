@@ -8,7 +8,7 @@ import { build } from "esbuild";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { loadConfig, loadLead } from "../src/config.js";
 import { Daemon } from "../src/daemon.js";
-import { Agentd } from "../src/dispatcher/agentd.js";
+import { Agentd, shq } from "../src/dispatcher/agentd.js";
 import { DispatchAudit } from "../src/dispatcher/audit.js";
 import { DispatcherClient } from "../src/dispatcher/client.js";
 import { parseDispatch } from "../src/dispatcher/config.js";
@@ -177,11 +177,16 @@ tool_calls_per_message = 8
     writeFileSync(workersToml, `[kind.claude]\ncommand = ["${process.execPath}", "${join(bin, "runner.mjs")}", "--cli", "claude", "--command", "${wrapper}", "--no-matrix-tools", "--turn-timeout-seconds", "30"]\ncwd = "~/projects/workers/{name}"\n`);
     const agentdEnv = { PATH: process.env.PATH!, HOME: home, AGENTD_STATE: join(home, "state"), AGENTD_CONFIG: workersToml, AGENTD_GIT_BASE: base, AGENTD_TMUX_SOCKET: sock };
     cleanup.push(() => { spawnSync("tmux", ["-L", sock, "kill-server"]); dropSocket(); });
-    const exec = (_cmd: string, args: string[], o: { timeoutMs: number }) => new Promise<string>((resolve, reject) =>
-      execFile(process.execPath, [join(bin, "agentd.mjs"), ...args], { env: agentdEnv, timeout: o.timeoutMs }, (err, stdout, stderr) => {
+    // Every command goes the way it goes over SSH: through `agentd serve-ssh` (the restricted key's forced command), the command line in
+    // SSH_ORIGINAL_COMMAND as the dispatcher quotes it and the runner's config on standard input.
+    const exec = (_cmd: string, args: string[], o: { timeoutMs: number; stdin?: string }) => new Promise<string>((resolve, reject) => {
+      const child = execFile(process.execPath, [join(bin, "agentd.mjs"), "serve-ssh"], { env: { ...agentdEnv, SSH_ORIGINAL_COMMAND: args.map(shq).join(" ") }, timeout: o.timeoutMs }, (err, stdout, stderr) => {
         agentdOut.push(`agentd ${args.slice(0, 2).join(" ")}: ${err ? `FAILED ${stderr.trim()}` : "ok"}`);
         err ? reject(new Error(String(stderr || err.message).trim().slice(0, 300))) : resolve(stdout);
-      }));
+      });
+      child.stdin!.on("error", () => {});
+      child.stdin!.end(o.stdin ?? "");
+    });
 
     // The dispatcher, built as the program builds it: slot accounts through the superagent's registration, agentd the real client of the real command.
     declareProcess("dispatcher");

@@ -1,4 +1,3 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { DispatchConfig } from "./config.js";
@@ -30,8 +29,6 @@ export interface RunnerSetup {
   /** Posts a note in the job's thread as the superagent, mentioning `mentions` (the lead): the thread of a job that did not start says so. */
   noteInThread(roomId: string, threadRoot: string, body: string, mentions: string[]): Promise<void>;
   wake: { max: number; windowSeconds: number };
-  /** Where the runner's config file is written (mode 0600) for the moment `agentd prepare` copies it into the slot. */
-  dir: string;
 }
 
 export interface DispatcherDeps {
@@ -149,13 +146,10 @@ export class Dispatcher {
     const rooms = leadRules?.room && !k.rooms.includes(leadRules.room) ? [...k.rooms, leadRules.room] : k.rooms;
     const senders = leadRules?.user && !k.senders.includes(leadRules.user) ? [...k.senders, leadRules.user] : k.senders;
 
-    // A worker under the runner needs a lead (its work room and account), a repository to work in (prepare writes the config
-    // into the slot) and a machine this process can write the config for. Refused before anything is touched.
+    // A worker under the runner needs a lead (its work room and account) and a repository to work in (prepare writes the config
+    // into the slot). Refused before anything is touched.
     const runner = this.d.runner && repos.length ? this.d.runner : undefined;
-    if (runner) {
-      if (!leadRules?.room || !leadRules.user) return asVerdict(refuse("runner_needs_lead", `a worker for lead ${lead ?? "(none)"} needs room and user in [lead.<name>] of dispatch.toml: the runner is told the work room and whom to report to`));
-      if (!this.d.cfg.machines[k.machine]?.local) return asVerdict(refuse("runner_remote_machine", `machine ${k.machine} is reached over SSH; the runner's config file (it holds the slot's token) is handed to agentd prepare by path, which works on this machine only`));
-    }
+    if (runner && (!leadRules?.room || !leadRules.user)) return asVerdict(refuse("runner_needs_lead", `a worker for lead ${lead ?? "(none)"} needs room and user in [lead.<name>] of dispatch.toml: the runner is told the work room and whom to report to`));
 
     // Half one: the profile, on the slot's own account. Nothing has been started, so a refusal here leaves nothing to
     // undo, and no other slot is tried: the superagent chose this one.
@@ -168,8 +162,8 @@ export class Dispatcher {
     }
 
     // The runner's config: the job's thread is opened first (the brief, as the superagent, mentioning the slot), so the
-    // runner starts with a thread to follow. The file is private, lives only until prepare has copied it, and holds the token.
-    let runnerDir: string | undefined;
+    // runner starts with a thread to follow. The config holds the token: it goes to `agentd prepare` on its standard input
+    // (also over SSH) and is never written to a file here; agentd writes it into the slot with mode 0600.
     let threadRoot: string | undefined;
     let runnerConfig: string | undefined;
     if (runner) {
@@ -177,15 +171,11 @@ export class Dispatcher {
         if (!accessToken) throw new Error("the owner port issued no access token for the slot");
         const room = leadRules!.room!;
         threadRoot = await runner.openJob(room, `Job ${job} for ${lead}${step ? ` (step ${step})` : ""}.${brief ? `\n\n${brief}` : ""}`, [decision.account]);
-        runnerDir = mkdtempSync(join(runner.dir, "runner-"));
-        runnerConfig = join(runnerDir, "runner.json");
-        writeFileSync(runnerConfig, JSON.stringify({
+        runnerConfig = JSON.stringify({
           homeserver: runner.homeserverUrl, user_id: decision.account, access_token: accessToken, room_id: room, thread_root: threadRoot, lead: leadRules!.user,
           allowed_senders: [...new Set([leadRules!.user!, runner.superagent])], wake_budget: { max: runner.wake.max, window_seconds: runner.wake.windowSeconds },
-        }, null, 2) + "\n", { mode: 0o600 });
-        chmodSync(runnerConfig, 0o600);
+        }, null, 2) + "\n";
       } catch (e) {
-        if (runnerDir) rmSync(runnerDir, { recursive: true, force: true });
         return asVerdict(refuse("runner_setup_failed", `could not set up the runner for ${slot} (${errText(e)}); ${await this.undoProfile(profileId)}${await this.abandonThread(runner, leadRules?.room, threadRoot, leadRules?.user, job, "the runner could not be set up")}`), "failed");
       }
     }
@@ -197,12 +187,10 @@ export class Dispatcher {
     if (repos.length) {
       const previous = this.d.book.list().filter((w) => w.slot === decision.account && w.endedAt).sort((x, y) => y.startedAt.localeCompare(x.startedAt))[0];
       try {
-        prepared = await this.d.agentd.prepare(k.machine, { slot, repos, job, ...(this.d.cfg.factsDir ? { facts: this.d.cfg.factsDir } : {}), ...(runnerConfig ? { runnerConfig } : {}) });
+        prepared = await this.d.agentd.prepare(k.machine, { slot, repos, job, ...(this.d.cfg.factsDir ? { facts: this.d.cfg.factsDir } : {}), ...(runnerConfig ? { runner: runnerConfig } : {}) });
       } catch (e) {
-        if (runnerDir) rmSync(runnerDir, { recursive: true, force: true });
         return asVerdict(refuse("prepare_failed", `agentd on ${k.machine} could not prepare slot ${slot} (${errText(e)}); ${await this.undoProfile(profileId)}${await this.abandonThread(runner, leadRules?.room, threadRoot, leadRules?.user, job, `slot ${slot} could not be prepared (${errText(e)})`)}`), "failed");
       }
-      if (runnerDir) rmSync(runnerDir, { recursive: true, force: true });
       if (prepared.archived) leftover = { ...prepared.archived, notify: ["superagent", ...(previous?.lead ? [`lead:${previous.lead}`] : [])], message: `slot ${slot} held unpushed work from job ${prepared.archived.previousJob}; moved to ${prepared.archived.path}` };
       cwd = prepared.dir;
     }

@@ -337,14 +337,35 @@ describe("runner config", () => {
     expect(readFileSync(join(root, "s1", "mine"), "utf8")).toBe("x");
   });
 
-  it("agentd prepare --runner-config reads the file", async () => {
-    const src = join(tmp, "runner-src.json");
-    writeFileSync(src, good);
-    const r = await main(["prepare", "s1", "--repos", "org/repo-a", "--runner-config", src], { HOME: home, AGENTD_STATE: join(tmp, "st"), AGENTD_GIT_BASE: origins }, { workers: () => ({}) });
+  const env = () => ({ HOME: home, AGENTD_STATE: join(tmp, "st"), AGENTD_GIT_BASE: origins });
+  const noWorkers = () => ({});
+
+  it("agentd prepare --runner-config-stdin reads the config from standard input and writes the file with mode 0600; a bad one is refused (exit 2) before anything is touched", async () => {
+    const r = await main(["prepare", "s1", "--repos", "org/repo-a", "--runner-config-stdin"], env(), { workers: noWorkers, stdin: () => good });
     expect(r.code).toBe(0);
     expect(statSync(join(root, "s1", ".agent", "runner.json")).mode & 0o777).toBe(0o600);
-    const bad = await main(["prepare", "s2", "--repos", "org/repo-a", "--runner-config", join(tmp, "missing.json")], { HOME: home, AGENTD_STATE: join(tmp, "st"), AGENTD_GIT_BASE: origins }, { workers: () => ({}) });
-    expect(bad.code).toBe(2);
+    expect(readFileSync(join(root, "s1", ".agent", "runner.json"), "utf8")).toBe(good + "\n");
+    for (const bad of ["", "not json", good.replace('"lead"', '"lead_"')]) {
+      const r2 = await main(["prepare", "s2", "--repos", "org/repo-a", "--runner-config-stdin"], env(), { workers: noWorkers, stdin: () => bad });
+      expect(r2.code).toBe(2);
+      expect(r2.stderr).toMatch(/bad_runner_config/);
+    }
+    expect(existsSync(join(root, "s2"))).toBe(false);
+  });
+
+  it("the restricted SSH entry point takes the same input: serve-ssh with the dispatcher's quoted line and the config on stdin", async () => {
+    const line = "'prepare' 's3' '--repos' 'org/repo-a' '--runner-config-stdin'";
+    const r = await main(["serve-ssh"], { ...env(), SSH_ORIGINAL_COMMAND: line }, { workers: noWorkers, stdin: () => good });
+    expect(r.code).toBe(0);
+    expect(JSON.parse(r.stdout)).toMatchObject({ slot: "s3" });
+    expect(statSync(join(root, "s3", ".agent", "runner.json")).mode & 0o777).toBe(0o600);
+    expect(JSON.parse(readFileSync(join(root, "s3", ".agent", "runner.json"), "utf8")).access_token).toBe("secret");
+  });
+
+  it("without the flag, standard input is not read at all", async () => {
+    const r = await main(["prepare", "s4", "--repos", "org/repo-a"], env(), { workers: noWorkers, stdin: () => { throw new Error("read"); } });
+    expect(r.code).toBe(0);
+    expect(existsSync(join(root, "s4", ".agent", "runner.json"))).toBe(false);
   });
 });
 

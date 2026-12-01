@@ -3,14 +3,17 @@ import { MachineConfig } from "./config.js";
 import { requireDispatcher } from "./process.js";
 
 /** Runs a program and returns its stdout; rejects on a non-zero exit or a timeout. Tests replace it: no SSH happens in them. */
-export type Exec = (cmd: string, args: string[], opts: { timeoutMs: number }) => Promise<string>;
+export type Exec = (cmd: string, args: string[], opts: { timeoutMs: number; /** Written to the program's standard input, which is then closed. */ stdin?: string }) => Promise<string>;
 
-export const execFileText: Exec = (cmd, args, { timeoutMs }) =>
-  new Promise((resolve, reject) =>
-    execFile(cmd, args, { timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) =>
+export const execFileText: Exec = (cmd, args, { timeoutMs, stdin }) =>
+  new Promise((resolve, reject) => {
+    const child = execFile(cmd, args, { timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) =>
       err ? reject(new Error(String(stderr || err.message).trim().slice(0, 300))) : resolve(stdout),
-    ),
-  );
+    );
+    // A program that exits without reading its input is reported through its exit, not as an asynchronous EPIPE.
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(stdin ?? "");
+  });
 
 export interface AgentdEntry {
   name: string;
@@ -18,7 +21,7 @@ export interface AgentdEntry {
   state: string;
 }
 
-export interface PrepareArgs { slot: string; repos: string[]; facts?: string; job?: string; /** A file on the worker machine that `agentd prepare` copies into the slot as the runner's config. */ runnerConfig?: string }
+export interface PrepareArgs { slot: string; repos: string[]; facts?: string; job?: string; /** The runner's configuration (JSON text, it holds the slot's token): handed to `agentd prepare` on its standard input, never in an argument or a file, so it reaches a machine over SSH too. */ runner?: string }
 /** What `agentd prepare` prints: see src/agentd/prepare.ts. */
 export interface PrepareReport {
   slot: string;
@@ -53,11 +56,11 @@ export class Agentd implements AgentdPort {
     requireDispatcher("the agentd client (it holds the SSH keys)");
   }
 
-  private async run(machine: string, args: string[]): Promise<string> {
+  private async run(machine: string, args: string[], stdin?: string): Promise<string> {
     const m = this.o.machines[machine];
     if (!m) throw new Error(`unknown machine ${machine}`);
     const exec = this.o.exec ?? execFileText;
-    const opts = { timeoutMs: args[0] === "prepare" ? 600_000 : (this.o.timeoutMs ?? 30_000) };
+    const opts = { timeoutMs: args[0] === "prepare" ? 600_000 : (this.o.timeoutMs ?? 30_000), ...(stdin !== undefined ? { stdin } : {}) };
     if (m.local) return exec("agentd", args, opts);
     return exec("ssh", ["-i", m.key!, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=10", m.ssh!, args.map(shq).join(" ")], opts);
   }
@@ -66,7 +69,7 @@ export class Agentd implements AgentdPort {
     await this.run(machine, ["spawn", a.kind, "--name", a.name, ...(a.cwd ? ["--cwd", a.cwd] : [])]);
   }
   async prepare(machine: string, a: PrepareArgs): Promise<PrepareReport> {
-    const out = await this.run(machine, ["prepare", a.slot, "--repos", a.repos.join(","), ...(a.facts ? ["--facts", a.facts] : []), ...(a.job ? ["--job", a.job] : []), ...(a.runnerConfig ? ["--runner-config", a.runnerConfig] : [])]);
+    const out = await this.run(machine, ["prepare", a.slot, "--repos", a.repos.join(","), ...(a.facts ? ["--facts", a.facts] : []), ...(a.job ? ["--job", a.job] : []), ...(a.runner !== undefined ? ["--runner-config-stdin"] : [])], a.runner);
     const j = JSON.parse(out);
     if (!j || !Array.isArray(j.clones) || typeof j.dir !== "string") throw new Error("agentd prepare: unexpected output");
     return j as PrepareReport;

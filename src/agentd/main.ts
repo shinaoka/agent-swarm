@@ -17,6 +17,8 @@ export interface MainDeps {
   workers?: () => Workers;
   /** Replaces git in `prepare`. */
   git?: import("./prepare.js").Git;
+  /** Standard input, read only when the command takes its input from it (`prepare --runner-config-stdin`). Tests replace it. */
+  stdin?: () => string;
 }
 
 /** $AGENTD_TMUX_SOCKET names the tmux server (`tmux -L`), default `agentd`: a test or a second set of workers uses another. */
@@ -47,7 +49,8 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv, deps: MainDep
   });
   const a = new Agentd({ tmux: new Tmux(deps.run ?? execRun, tmuxConfPath(state), env.AGENTD_TMUX_SOCKET || undefined), record: new DiskRecord(state), workers, stateDir: state, home: env.HOME, ...(env.AGENTD_GIT_BASE ? { gitBase: env.AGENTD_GIT_BASE } : {}), ...(deps.git ? { git: deps.git } : {}) });
   try {
-    return { code: 0, stdout: await a.execute(c), stderr: "" };
+    const stdin = c.cmd === "prepare" && c.runnerStdin ? (deps.stdin ?? (() => readFileSync(0, "utf8")))() : undefined;
+    return { code: 0, stdout: await a.execute(c, { stdin }), stderr: "" };
   } catch (e) {
     return fail(e instanceof Refused ? 2 : 3, (e as Error).message);
   }

@@ -212,12 +212,12 @@ alternatives; see `examples/local/dispatch.toml`) the dispatcher makes a slot's 
 appservice registration: it registers the slot's user if it is missing, takes it out of every room but the job's, invites it
 to the lead's work room (`[lead.<name>] room`) as the superagent and joins it, logs it in (`m.login.application_service`)
 for its token, opens the job thread (a message in the work room as the superagent, mentioning the slot only: the brief that
-`worker_spawn` was given as `brief` and `step`), writes a 0600 runner config (`examples/channel/runner.json`: homeserver,
+`worker_spawn` was given as `brief` and `step`), builds the runner config (`examples/channel/runner.json`: homeserver,
 slot user and token, room, thread root, the lead, the allowed senders, the wake budget) and hands it to `agentd prepare
---runner-config`, deleting the file once `prepare` has copied it into the slot. The worker then starts as `worker-runner` in
+--runner-config-stdin` on its standard input (no file on the dispatcher's disk, no argument); `agentd` writes it into the slot with mode 0600. The worker then starts as `worker-runner` in
 the prepared slot, the lead hears its answers in its work room, and the lead is woken. The token is the superagent's
 `as_token`, read from the environment variable `as_token_env` names; the dispatcher needs it and the superagent's model never
-sees it. This path needs a machine the dispatcher runs `agentd` on directly (`local = true`): the config file is passed by path.
+sees it. Because the config travels on standard input, machines over SSH work too (the restricted key's `agentd serve-ssh` passes it on).
 `worker_spawn` asks Koushi for a profile (`profile/create`: the kind's template, senders and rooms, on a free slot of its
 pool), then starts the agent through `agentd`. If the second half fails the first is revoked; a profile no worker owns is
 revoked at the next spawn and at start. Every request, granted or refused, is a line of `dispatch.jsonl` (caller, request,
@@ -343,8 +343,8 @@ headless and the runner reports for it:
   `resume`) and pi (RPC) are to be added as adapters.
 
 Its configuration is one JSON file in the slot, `.agent/runner.json` (the default for `--config`), with the slot's token: see
-`examples/channel/runner.json`, placeholders only. `agentd prepare <slot> --repos ... --runner-config <file>` checks a file on the
-worker machine and copies it into the slot with mode 0600.
+`examples/channel/runner.json`, placeholders only. `agentd prepare <slot> --repos ... --runner-config-stdin` reads such a config from standard input, checks it
+and writes it into the slot with mode 0600.
 
 The worker may also post on its own: the runner gives `claude` an MCP server (`matrix-tools`, `dist/channel/cli.js`, the same
 config file) with `matrix_send` (into the thread; `mentions` is a required argument) and `matrix_read`. It is optional (turn it

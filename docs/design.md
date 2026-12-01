@@ -1468,14 +1468,15 @@ Koushi. They talk to the server directly.
   runner will hold; open the job thread (above). A repeated dispatch makes a new
   token and leaves the old ones to the server's own cleanup. The token is
   written into the runner's config only (below).
-- **The runner's config** is one JSON file the dispatcher writes for `agentd
-  prepare --runner-config`: the homeserver URL, the slot's user id and token,
+- **The runner's config** is one JSON document the dispatcher builds and hands to `agentd
+  prepare --runner-config-stdin` on its standard input: the homeserver URL, the slot's user id and token,
   the job's room and thread root, the lead (whom every answer mentions), the
-  allowed senders (the lead and the superagent) and the wake budget. The file
-  is mode 0600 while it exists and is deleted after `prepare` has copied it into
-  the slot. It is passed by path, so this works for a machine the dispatcher
-  runs `agentd` on directly; a machine over SSH is refused until `prepare` can
-  take it on its standard input.
+  allowed senders (the lead and the superagent) and the wake budget. It is never
+  written to a file by the dispatcher and never in an argument (a command line is
+  visible to other users and logged); `agentd` checks it and writes
+  `<slot>/.agent/runner.json` with mode 0600. Because it travels on standard input it
+  reaches a machine over SSH as well (the forced command `agentd serve-ssh` passes
+  its input on), so there is no `runner_remote_machine` refusal any more.
 - **Workers run headless, under a runner that reports for them.** A worker
   in an interactive terminal answers on its screen; it reaches Matrix only
   if it remembers to call a send tool, and "finished, but only said so in

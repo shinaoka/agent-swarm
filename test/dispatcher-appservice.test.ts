@@ -73,40 +73,36 @@ describe("a worker under the runner", () => {
     agentd = new FakeAgentd();
     opened = [];
     notes = [];
-    runner = { homeserverUrl: "http://hs.test", superagent: "@superagent:x", wake: { max: 5, windowSeconds: 600 }, dir, openJob: async (room, body, mentions) => { opened.push({ room, body, mentions }); return "$root"; }, noteInThread: async (room, root, body, mentions) => { notes.push({ room, root, body, mentions }); } };
+    runner = { homeserverUrl: "http://hs.test", superagent: "@superagent:x", wake: { max: 5, windowSeconds: 600 }, openJob: async (room, body, mentions) => { opened.push({ room, body, mentions }); return "$root"; }, noteInThread: async (room, root, body, mentions) => { notes.push({ room, root, body, mentions }); } };
     d = new Dispatcher({ cfg: parseDispatch(MATRIX, { home: HOME }), owner, runner, agentd, book: new WorkerBook(dir), approvals: new Approvals(dir), home: HOME });
   });
   const spawn = (a: object) => d.handle("superagent", "worker_spawn", { kind: "claude", slot: "here-w1", lead: "a", repos: ["org/repo"], ...a });
 
-  it("opens the job thread with the brief, hands prepare a private config naming the thread and the token, and removes the file after", async () => {
+  it("opens the job thread with the brief and hands prepare the config naming the thread and the token (as text for its standard input, no file)", async () => {
     const v: any = await spawn({ step: "p1.1", brief: "Do the thing." });
     expect(v.outcome).toBe("granted");
     expect(opened).toEqual([{ room: "!w:x", body: "Job here-w1 for a (step p1.1).\n\nDo the thing.", mentions: ["@here-w1:x"] }]);
     expect(owner.creates[0]).toMatchObject({ slotAccount: "@here-w1:x", rooms: ["!w:x"] });
-    expect(agentd.prepares[0].runnerConfig).toMatch(/runner-[^/]+\/runner\.json$/);
+    expect(agentd.prepares[0].runner).toBe(agentd.runnerConfigs[0]);
     expect(JSON.parse(agentd.runnerConfigs[0])).toEqual({
       homeserver: "http://hs.test", user_id: "@here-w1:x", access_token: "syt_slot", room_id: "!w:x", thread_root: "$root", lead: "@lead-a:x",
       allowed_senders: ["@lead-a:x", "@superagent:x"], wake_budget: { max: 5, window_seconds: 600 },
     });
-    expect(existsSync(agentd.prepares[0].runnerConfig!)).toBe(false);
-    expect(readdirSync(dir).filter((n) => n.startsWith("runner-"))).toEqual([]);
+    expect(readdirSync(dir).filter((n) => n.startsWith("runner"))).toEqual([]); // nothing was written to the dispatcher's own disk
     expect(v.result).toMatchObject({ room: "!w:x", thread_root: "$root" });
     expect(agentd.starts).toHaveLength(1);
   });
 
-  it("the file is mode 0600 while it exists (checked from inside prepare)", async () => {
-    let mode = 0;
-    const prepare = agentd.prepare.bind(agentd);
-    agentd.prepare = async (m, a) => { mode = statSync(a.runnerConfig!).mode & 0o777; return prepare(m, a); };
-    await spawn({});
-    expect(mode).toBe(0o600);
+  it("a machine over SSH gets the config the same way: the prepare call carries it, the thread is opened as for a local machine", async () => {
+    const v: any = await d.handle("superagent", "worker_spawn", { kind: "remote", slot: "evo-w1", lead: "a", repos: ["org/repo"] });
+    expect(v.outcome).toBe("granted");
+    expect(agentd.prepares[0]).toMatchObject({ machine: "evo", slot: "evo-w1" });
+    expect(JSON.parse(agentd.prepares[0].runner!)).toMatchObject({ user_id: "@evo-w1:x", access_token: "syt_slot", thread_root: "$root" });
   });
 
-  it("a lead without room and user in dispatch.toml, and a machine over SSH, are refused before any account is touched", async () => {
+  it("a lead without room and user in dispatch.toml is refused before any account is touched", async () => {
     const a: any = await spawn({ lead: "bare", repos: ["org/bare"] });
     expect([a.outcome, a.reason]).toEqual(["refused", "runner_needs_lead"]);
-    const b: any = await d.handle("superagent", "worker_spawn", { kind: "remote", slot: "evo-w1", lead: "a", repos: ["org/repo"] });
-    expect([b.outcome, b.reason]).toEqual(["refused", "runner_remote_machine"]);
     expect(owner.creates).toEqual([]);
     expect(opened).toEqual([]);
   });

@@ -86,14 +86,14 @@ function script(f: ReturnType<typeof faux>, calls: string[]) {
 /** `agentd`, in-process: the dispatcher's port over the command's own `main`, with real tmux (a private server) and a local git base. */
 class AgentdOverMain implements AgentdPort {
   constructor(private env: NodeJS.ProcessEnv, private workers: ReturnType<typeof parseWorkers>, private log: string[] = []) {}
-  private async run(argv: string[]): Promise<string> {
-    const r = await agentdMain(argv, this.env, { workers: () => this.workers });
+  private async run(argv: string[], stdin?: string): Promise<string> {
+    const r = await agentdMain(argv, this.env, { workers: () => this.workers, ...(stdin !== undefined ? { stdin: () => stdin } : {}) });
     if (r.code !== 0) { this.log.push(`[agentd] ${argv[0]} exited ${r.code}: ${r.stderr.trim()}`); throw new Error(`agentd ${argv[0]} exited ${r.code}: ${r.stderr.trim()}`); }
     return r.stdout;
   }
   async spawn(_m: string, a: { kind: string; name: string; cwd?: string }) { await this.run(["spawn", a.kind, "--name", a.name, ...(a.cwd ? ["--cwd", a.cwd] : [])]); }
   async prepare(_m: string, a: PrepareArgs): Promise<PrepareReport> {
-    return JSON.parse(await this.run(["prepare", a.slot, "--repos", a.repos.join(","), ...(a.facts ? ["--facts", a.facts] : []), ...(a.job ? ["--job", a.job] : []), ...(a.runnerConfig ? ["--runner-config", a.runnerConfig] : [])]));
+    return JSON.parse(await this.run(["prepare", a.slot, "--repos", a.repos.join(","), ...(a.facts ? ["--facts", a.facts] : []), ...(a.job ? ["--job", a.job] : []), ...(a.runner !== undefined ? ["--runner-config-stdin"] : [])], a.runner));
   }
   async list(): Promise<AgentdEntry[]> { return JSON.parse(await this.run(["list", "--json"])); }
   tail(_m: string, name: string, lines?: number) { return this.run(["tail", name, ...(lines ? ["--lines", String(lines)] : [])]); }

@@ -46,26 +46,24 @@ export class Agentd {
   constructor(private d: Deps) {}
 
   /** Runs one parsed command and returns what to print. Throws Refused (exit 2) or any other Error (exit 3). */
-  async execute(c: Command): Promise<string> {
+  async execute(c: Command, input: { stdin?: string } = {}): Promise<string> {
     switch (c.cmd) {
       case "spawn": return this.spawn(c.kind, c.name, c.cwd);
       case "list": return this.list(c.json);
       case "tail": return this.tail(c.name, c.lines);
       case "send": return this.send(c.name, c.text);
       case "kill": return this.kill(c.name);
-      case "prepare": return this.prepare(c);
+      case "prepare": return this.prepare(c, input.stdin);
       case "check": return `ok: ${Object.keys(this.d.workers()).join(", ") || "(no kinds)"}\n`;
       case "serve-ssh": throw new Error("serve-ssh is handled by main");
     }
   }
 
-  private prepare(c: Extract<Command, { cmd: "prepare" }>): string {
+  private prepare(c: Extract<Command, { cmd: "prepare" }>, stdin?: string): string {
     const root = join(this.d.home ?? homedir(), "projects", "workers");
     const base = (this.d.gitBase ?? "https://github.com/").replace(/\/?$/, "/");
-    let runner: string | undefined;
-    if (c.runnerConfig !== undefined) {
-      try { runner = readFileSync(c.runnerConfig, "utf8"); } catch (e) { throw new Refused(`bad_runner_config: cannot read ${c.runnerConfig} (${(e as Error).message})`); }
-    }
+    // The runner's configuration holds the slot's token: it arrives on standard input, never as a path or an argument.
+    const runner = c.runnerStdin ? (stdin ?? "") : undefined;
     try {
       const r = prepareSlot({ root, slot: c.slot, repos: c.repos, facts: c.facts, job: c.job, runner, git: this.d.git ?? execGit, now: this.d.now?.(), urlFor: (repo) => `${base}${repo}.git` });
       return JSON.stringify(r) + "\n";

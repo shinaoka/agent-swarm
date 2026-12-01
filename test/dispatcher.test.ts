@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { Agentd, shq } from "../src/dispatcher/agentd.js";
+import { Agentd, execFileText, shq } from "../src/dispatcher/agentd.js";
 import { parseDispatch } from "../src/dispatcher/config.js";
 import { Dispatcher } from "../src/dispatcher/dispatcher.js";
 import { OwnerSurfaceError, OwnerUnreachable } from "../src/dispatcher/koushi-owner.js";
@@ -285,6 +285,23 @@ describe("worker_spawn: preparing the slot", () => {
     const a = new Agentd({ machines: { evo: { name: "evo", local: true } }, exec: async (_c, args) => { seen.push(args); return JSON.stringify({ slot: "w1", dir: "/w/w1", job: "j", clones: [], factsDir: null, env: {} }); } });
     await a.prepare("evo", { slot: "w1", repos: ["org/repo-a", "org/repo-b"], facts: "/f", job: "j" });
     expect(seen[0]).toEqual(["prepare", "w1", "--repos", "org/repo-a,org/repo-b", "--facts", "/f", "--job", "j"]);
+  });
+
+  it("the runner's config goes to prepare on standard input, locally and over SSH, and is in no argument", async () => {
+    const seen: Array<{ cmd: string; args: string[]; stdin?: string }> = [];
+    const a = new Agentd({ machines: cfg().machines, exec: async (cmd, args, o) => { seen.push({ cmd, args, stdin: o.stdin }); return JSON.stringify({ slot: "w1", dir: "/w/w1", job: "j", clones: [], factsDir: null, env: {} }); } });
+    await a.prepare("here", { slot: "w1", repos: ["org/repo-a"], runner: '{"access_token":"secret"}\n' });
+    await a.prepare("evo", { slot: "w1", repos: ["org/repo-a"], runner: '{"access_token":"secret"}\n' });
+    expect(seen.map((c) => c.stdin)).toEqual(['{"access_token":"secret"}\n', '{"access_token":"secret"}\n']);
+    expect(seen[0].args).toEqual(["prepare", "w1", "--repos", "org/repo-a", "--runner-config-stdin"]);
+    expect(seen[1].cmd).toBe("ssh");
+    expect(seen[1].args.at(-1)).toBe("'prepare' 'w1' '--repos' 'org/repo-a' '--runner-config-stdin'");
+    expect(JSON.stringify(seen.map((c) => c.args))).not.toContain("secret");
+  });
+
+  it("the real exec writes the input to the program's standard input, and a program that never reads it is an ordinary exit", async () => {
+    expect(await execFileText(process.execPath, ["-e", "process.stdin.pipe(process.stdout)"], { timeoutMs: 10_000, stdin: "hello" })).toBe("hello");
+    for (let i = 0; i < 5; i++) await expect(execFileText("sh", ["-c", "exit 3"], { timeoutMs: 10_000, stdin: "x".repeat(200_000) })).rejects.toThrow();
   });
 });
 
