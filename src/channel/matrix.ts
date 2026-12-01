@@ -61,7 +61,7 @@ export class MatrixClient {
 
   /** Send into the job thread. `replyTo` is the thread fallback (latest thread event, else the root). */
   async sendToThread(body: string, mentions: string[], replyTo: string): Promise<string> {
-    const html = matrixHtml(body);
+    const html = matrixHtml(body, mentions);
     const content = {
       msgtype: "m.text",
       body,

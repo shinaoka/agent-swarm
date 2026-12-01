@@ -23,8 +23,8 @@ function inline(s: string): string {
 const isTableSeparator = (l: string): boolean => /^\s*\|?[\s:|-]+\|?\s*$/.test(l) && l.includes("-");
 const cells = (l: string): string[] => l.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
 
-/** The HTML form of a message body, or undefined when it has no Markdown worth rendering. */
-export function matrixHtml(body: string): string | undefined {
+/** The HTML form of a message body, or undefined when it has no Markdown worth rendering. Mentions become pills. */
+export function matrixHtml(body: string, mentions: string[] = []): string | undefined {
   if (!RICH.test(body)) return undefined;
   const lines = body.split("\n");
   const out: string[] = [];
@@ -66,6 +66,8 @@ export function matrixHtml(body: string): string | undefined {
     while (i < lines.length && lines[i]!.trim() !== "" && !/^\s*```/.test(lines[i]!) && !/^#{1,6}\s+/.test(lines[i]!) && !/^\s*[-*+]\s+/.test(lines[i]!) && !/^\s*\d+\.\s+/.test(lines[i]!)) para.push(inline(lines[i++]!));
     out.push(`<p>${para.join("<br>")}</p>`);
   }
-  const html = out.join("\n");
+  let html = out.join("\n");
+  // A mention is a pill only when the HTML carries the matrix.to link; the text stays the id.
+  for (const id of mentions) html = html.split(esc(id)).join(`<a href="https://matrix.to/#/${id}">${esc(id)}</a>`);
   return html || undefined;
 }

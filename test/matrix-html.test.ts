@@ -16,6 +16,11 @@ describe("the HTML form of a message", () => {
     expect(matrixHtml("[doc](https://example.org/a)")).toBe('<p><a href="https://example.org/a">doc</a></p>');
   });
 
+  it("turns a mention id into a matrix.to link (a pill), not bare text", () => {
+    const html = matrixHtml("@owner:swarm.shinaoka | a |\n| --- | --- |\n| 1 | 2 |", ["@owner:swarm.shinaoka"])!;
+    expect(html).toContain('<a href="https://matrix.to/#/@owner:swarm.shinaoka">@owner:swarm.shinaoka</a>');
+  });
+
   it("escapes HTML in the body, and returns undefined for a plain sentence", () => {
     expect(matrixHtml("a <b> & c")).toBeUndefined();
     expect(matrixHtml("use **<b>**")).toBe("<p>use <strong>&lt;b&gt;</strong></p>");

@@ -298,7 +298,7 @@ export class AppserviceMatrix implements MatrixPort {
     const body = req.mentions.length ? `${req.mentions.join(" ")} ${req.body}` : req.body;
     const content: Record<string, unknown> = { msgtype: "m.text", body, "m.mentions": { user_ids: req.mentions } };
     // Markdown the agents write (tables, code, lists) renders only with the HTML form attached.
-    const html = matrixHtml(body);
+    const html = matrixHtml(body, req.mentions);
     if (html) { content.format = "org.matrix.custom.html"; content.formatted_body = html; }
     if (req.threadRoot) content["m.relates_to"] = { rel_type: "m.thread", event_id: req.threadRoot, is_falling_back: true, "m.in_reply_to": { event_id: req.threadRoot } };
     // The same transaction id on every retry: the server de-duplicates, so a retry never sends twice.
