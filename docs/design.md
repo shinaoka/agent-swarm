@@ -1086,6 +1086,13 @@ A daemon that keeps CLI agents running in pseudo-terminals, and nothing else.
      instructions file (for Claude Code, `CLAUDE.md`) pointing to it, so a
      worker on any machine knows the cluster without asking. What only one
      job needs goes into the lead's brief instead.
+- **Command.** `agentd prepare <slot> --repos a/b,c/d [--facts <dir>] [--job <id>]`
+  does the file work on the slot's machine and prints the result as JSON
+  (clones with SHAs, facts directory or null, `CARGO_TARGET_DIR`). It
+  refuses a slot that is not one directory name directly under
+  `~/projects/workers/` (and a symlinked slot) before deleting anything.
+  Empty or absent `rules/facts/shared/` makes no `.agent/facts/`; `CLAUDE.md`
+  then says there are none.
 - **Only the lead's repositories are cloned.** A request names repositories;
   the dispatcher refuses one that is not the lead's, except the lead's
   upstream, which may be cloned to read.

@@ -1,5 +1,5 @@
 import { DispatchConfig } from "./config.js";
-import { AgentdPort } from "./agentd.js";
+import { AgentdPort, PrepareReport } from "./agentd.js";
 import { OwnerPort, OwnerSurfaceError } from "./koushi-owner.js";
 import { checkOwnership, checkSpawn, refuse, Refusal, WorkerRecord } from "./rules.js";
 import { Verdict } from "./server.js";
@@ -96,6 +96,10 @@ export class Dispatcher {
     const kind = str(a.kind), name = str(a.name);
     if (!kind || !name) return asVerdict(refuse("bad_request", "worker_spawn needs kind and name"));
     if (a.cwd !== undefined && typeof a.cwd !== "string") return asVerdict(refuse("bad_request", "cwd must be a string"));
+    const reposArg = a.repos ?? [];
+    if (!Array.isArray(reposArg) || reposArg.some((r) => typeof r !== "string")) return asVerdict(refuse("bad_request", "repos must be a list of owner/repo strings"));
+    const repos = reposArg as string[];
+    const job = str(a.job) ?? name;
     const approval = str(a.approval);
     const approved = approval !== undefined && this.d.approvals.valid(approval, kind, name);
     const check = () => checkSpawn(this.d.cfg, caller, { kind, name, cwd: a.cwd as string | undefined, approved }, this.d.book.list(), this.d.home);
@@ -125,21 +129,37 @@ export class Dispatcher {
     }
     if (!profileId || !slot) return this.koushiFailure(lastSlotRefusal!, "no agent was started");
 
+    // Between the halves: the superagent's order to prepare the slot it chose (clean directory, clones, facts, cache).
+    // A job with no repositories gets no preparation and the cwd it asked for.
+    let prepared: PrepareReport | undefined;
+    let leftover: unknown;
+    if (repos.length) {
+      const slotDirName = slot.replace(/^@/, "").split(":")[0];
+      const previous = this.d.book.list().filter((w) => w.slot === slot && w.endedAt).sort((x, y) => y.startedAt.localeCompare(x.startedAt))[0];
+      try {
+        prepared = await this.d.agentd.prepare(k.machine, { slot: slotDirName, repos, job, ...(this.d.cfg.factsDir ? { facts: this.d.cfg.factsDir } : {}) });
+      } catch (e) {
+        return asVerdict(refuse("prepare_failed", `agentd on ${k.machine} could not prepare slot ${slotDirName} (${errText(e)}); ${await this.undoProfile(profileId)}`), "failed");
+      }
+      if (prepared.archived) leftover = { ...prepared.archived, notify: ["superagent", ...(previous ? [previous.caller] : [])], message: `slot ${slotDirName} held unpushed work from job ${prepared.archived.previousJob}; moved to ${prepared.archived.path}` };
+    }
+    const cwd = prepared?.dir ?? decision.cwd;
+
     // Half two: the agent. The record is written first, so a crash after the start leaves a book that knows it.
-    const rec: WorkerRecord = { name, kind, caller, machine: k.machine, cwd: decision.cwd, profileId, slot, startedAt: this.clock().toISOString() };
+    const rec: WorkerRecord = { name, kind, caller, machine: k.machine, cwd, profileId, slot, startedAt: this.clock().toISOString(), ...(prepared ? { clones: prepared.clones, factsDir: prepared.factsDir, job } : {}) };
     try {
       this.d.book.add(rec);
     } catch (e) {
       return asVerdict(refuse("state_unwritable", `could not record the worker (${errText(e)}); ${await this.undoProfile(profileId)}`), "failed");
     }
     try {
-      await this.d.agentd.spawn(k.machine, { kind, name, cwd: decision.cwd });
+      await this.d.agentd.spawn(k.machine, { kind, name, cwd });
     } catch (e) {
       this.d.book.remove(name);
       return asVerdict(refuse("agentd_failed", `agentd on ${k.machine} did not start the worker (${errText(e)}); ${await this.undoProfile(profileId)}`), "failed");
     }
     if (decision.needsOwner && approval) this.d.approvals.consume(approval);
-    return granted({ name, kind, machine: k.machine, slot, cwd: decision.cwd, profile_id: profileId });
+    return granted({ name, kind, machine: k.machine, slot, cwd, profile_id: profileId, ...(prepared ? { clones: prepared.clones, facts_dir: prepared.factsDir, env: prepared.env } : {}), ...(leftover ? { leftover } : {}) });
   }
 
   /** Revoke a profile made by a spawn that did not complete. Says what happened, so the reason the caller reads is true. */

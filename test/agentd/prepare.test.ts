@@ -1,0 +1,256 @@
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { main } from "../../src/agentd/main.js";
+import { execGit, prepareSlot, PrepareRefused, type Git } from "../../src/agentd/prepare.js";
+import { parseWorkers } from "../../src/agentd/workers.js";
+import { FakeTmux } from "./fake-tmux.js";
+
+const sh = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd, encoding: "utf8" }).trim();
+const NOW = new Date("2026-12-01T10:00:00Z");
+
+let tmp: string, home: string, root: string, origins: string, calls: string[][], git: Git;
+
+/** A bare "remote" at <origins>/org/<name>.git with one commit; returns the work clone used to add more. */
+function makeRemote(name: string): string {
+  const work = join(tmp, "work-" + name);
+  mkdirSync(work);
+  sh(work, "init", "-q", "-b", "main");
+  writeFileSync(join(work, "f.txt"), "1\n");
+  sh(work, "add", "."); sh(work, "commit", "-qm", "one");
+  mkdirSync(join(origins, "org"), { recursive: true });
+  sh(tmp, "clone", "-q", "--bare", work, join(origins, "org", `${name}.git`));
+  sh(work, "remote", "add", "origin", join(origins, "org", `${name}.git`));
+  return work;
+}
+const urlFor = (repo: string) => join(origins, `${repo}.git`);
+const prep = (o: Partial<Parameters<typeof prepareSlot>[0]> = {}) => prepareSlot({ root, slot: "s1", repos: ["org/repo-a"], job: "job-1", git, now: NOW, urlFor, ...o });
+
+beforeEach(() => {
+  tmp = mkdtempSync(join(tmpdir(), "prep-"));
+  home = join(tmp, "home");
+  root = join(home, "projects", "workers");
+  origins = join(tmp, "origins");
+  mkdirSync(root, { recursive: true });
+  calls = [];
+  git = (args, opts) => { calls.push(args); return execGit(args, opts); };
+  makeRemote("repo-a");
+});
+afterEach(() => {
+  // facts are read-only: make them removable
+  execFileSync("chmod", ["-R", "u+w", tmp]);
+  rmSync(tmp, { recursive: true, force: true });
+});
+
+describe("path refusals: nothing is deleted", () => {
+  const outside = () => {
+    const d = join(tmp, "precious");
+    mkdirSync(d);
+    writeFileSync(join(d, "keep.txt"), "x");
+    return d;
+  };
+  const intact = (d: string) => expect(readFileSync(join(d, "keep.txt"), "utf8")).toBe("x");
+
+  it.each([
+    ["..", "slot_not_a_name"],
+    ["../precious", "slot_not_a_name"],
+    ["a/b", "slot_not_a_name"],
+    ["a\\b", "slot_not_a_name"],
+    ["", "bad_slot"],
+    ["-rf", "bad_slot"],
+  ])("slot %j is refused as %s", (slot, reason) => {
+    const d = outside();
+    mkdirSync(join(root, "s1"));
+    writeFileSync(join(root, "s1", "keep.txt"), "x");
+    expect(() => prep({ slot })).toThrowError(expect.objectContaining({ reason }));
+    intact(d);
+    intact(join(root, "s1"));
+    expect(calls).toEqual([]);
+  });
+
+  it("an absolute path outside the root is refused, and the directory is intact", () => {
+    const d = outside();
+    expect(() => prep({ slot: d })).toThrowError(expect.objectContaining({ reason: "slot_not_a_name" }));
+    intact(d);
+  });
+
+  it("a slot directory that is a symlink is refused and what it points at is intact", () => {
+    const d = outside();
+    symlinkSync(d, join(root, "s1"));
+    expect(() => prep()).toThrowError(expect.objectContaining({ reason: "slot_is_symlink" }));
+    intact(d);
+    expect(lstatSync(join(root, "s1")).isSymbolicLink()).toBe(true);
+  });
+
+  it("a bad repository or job is refused before the slot is touched", () => {
+    mkdirSync(join(root, "s1"));
+    writeFileSync(join(root, "s1", "keep.txt"), "x");
+    expect(() => prep({ repos: ["../evil"] })).toThrowError(expect.objectContaining({ reason: "bad_repo" }));
+    expect(() => prep({ repos: [] })).toThrowError(expect.objectContaining({ reason: "no_repos" }));
+    expect(() => prep({ job: "../x" })).toThrowError(expect.objectContaining({ reason: "bad_job" }));
+    intact(join(root, "s1"));
+  });
+
+  it("through agentd the refusal is exit 2 with the reason", async () => {
+    const r = await main(["prepare", "..", "--repos", "org/repo-a"], { HOME: home, AGENTD_STATE: join(tmp, "st") }, { workers: () => ({}) });
+    expect(r.code).toBe(2);
+    expect(r.stderr).toContain("slot_not_a_name");
+  });
+});
+
+describe("what the previous job left", () => {
+  const first = () => { prep(); return join(root, "s1", "repo-a"); };
+
+  it.each([
+    ["uncommitted changes", (r: string) => writeFileSync(join(r, "new.txt"), "wip")],
+    ["stash", (r: string) => { writeFileSync(join(r, "f.txt"), "2\n"); sh(r, "stash"); }],
+    ["commits on no remote branch", (r: string) => { writeFileSync(join(r, "f.txt"), "3\n"); sh(r, "commit", "-qam", "local"); }],
+  ])("%s: the directory is archived, not deleted", (reason, leave) => {
+    const repo = first();
+    leave(repo);
+    const r = prep({ job: "job-2" });
+    const expected = join(root, ".archive", "s1-job-1-2026-12-01");
+    expect(r.archived).toMatchObject({ path: expected, previousJob: "job-1", leftovers: [{ dir: "repo-a", reasons: [reason] }] });
+    expect(existsSync(join(expected, "repo-a", ".git"))).toBe(true);
+    // the work itself is still there
+    if (reason === "uncommitted changes") expect(readFileSync(join(expected, "repo-a", "new.txt"), "utf8")).toBe("wip");
+    if (reason === "commits on no remote branch") expect(sh(join(expected, "repo-a"), "log", "-1", "--format=%s")).toBe("local");
+    // and the slot is fresh
+    expect(existsSync(join(root, "s1", "repo-a", "new.txt"))).toBe(false);
+    expect(readdirSync(join(root, "s1", "repo-a")).sort()).toContain("f.txt");
+  });
+
+  it("a second archive on the same day gets a distinct directory", () => {
+    writeFileSync(join(first(), "a"), "1");
+    const a = prep();
+    writeFileSync(join(root, "s1", "repo-a", "b"), "2");
+    const b = prep();
+    expect(new Set([a.archived!.path, b.archived!.path]).size).toBe(2);
+    expect(existsSync(join(a.archived!.path, "repo-a", "a"))).toBe(true);
+  });
+
+  it("a stray file that is not a repository is treated as work", () => {
+    first();
+    writeFileSync(join(root, "s1", "notes.txt"), "mine");
+    const r = prep();
+    expect(r.archived!.leftovers).toEqual([{ dir: "notes.txt", reasons: ["not a git repository"] }]);
+    expect(readFileSync(join(r.archived!.path, "notes.txt"), "utf8")).toBe("mine");
+  });
+
+  it("a clean slot is emptied without archiving", () => {
+    first();
+    const r = prep({ facts: undefined, job: "job-2" });
+    expect(r.archived).toBeUndefined();
+    expect(existsSync(join(root, ".archive"))).toBe(false);
+  });
+});
+
+describe("mirror and clone", () => {
+  it("creates the mirror when missing and fetches it when present; the clone uses --reference", () => {
+    const r1 = prep();
+    const mirror = join(root, ".mirrors", "org", "repo-a.git");
+    expect(calls.some((a) => a[0] === "clone" && a[1] === "--mirror" && a[2] === urlFor("org/repo-a") && a[3] === mirror)).toBe(true);
+    expect(calls.some((a) => a.includes("fetch"))).toBe(false);
+    expect(calls).toContainEqual(["clone", "--reference", mirror, urlFor("org/repo-a"), join(root, "s1", "repo-a")]);
+
+    // upstream moves on
+    const work = join(tmp, "work-repo-a");
+    writeFileSync(join(work, "f.txt"), "new\n");
+    sh(work, "commit", "-qam", "two");
+    sh(work, "push", "-q", "origin", "main");
+    calls.length = 0;
+    const r2 = prep();
+    expect(calls).toContainEqual(["-C", mirror, "fetch", "--prune", "origin"]);
+    expect(calls.some((a) => a[1] === "--mirror")).toBe(false);
+    expect(r2.clones[0].sha).not.toBe(r1.clones[0].sha);
+    expect(r2.clones).toEqual([{ repo: "org/repo-a", sha: sh(mirror, "rev-parse", "HEAD") }]);
+  });
+
+  it("records repository and SHA in the slot's job file", () => {
+    const r = prep();
+    const j = JSON.parse(readFileSync(join(root, "s1", ".agent", "job.json"), "utf8"));
+    expect(j).toMatchObject({ job: "job-1", clones: r.clones });
+  });
+});
+
+describe("build cache", () => {
+  it("CARGO_TARGET_DIR points outside the slot and reaches the worker's environment", async () => {
+    const r = prep();
+    const target = join(root, ".cache", "s1", "target");
+    expect(r.env).toEqual({ CARGO_TARGET_DIR: target });
+    expect(statSync(target).isDirectory()).toBe(true);
+    expect(target.startsWith(join(root, "s1"))).toBe(false);
+
+    const tmux = new FakeTmux();
+    const workers = parseWorkers(`[kind.envy]\ncommand = ["sh", "-c", "echo target=$CARGO_TARGET_DIR"]\n`);
+    const env = { HOME: home, AGENTD_STATE: join(tmp, "st") };
+    expect((await main(["spawn", "envy", "--name", "j1", "--cwd", r.dir], env, { run: tmux.run, workers: () => workers })).code).toBe(0);
+    await tmux.finished("j1");
+    expect(readFileSync(join(tmp, "st/j1/log"), "utf8")).toContain(`target=${target}`);
+  });
+
+  it("a directory that is not a slot gets no such variable", async () => {
+    const tmux = new FakeTmux();
+    const workers = parseWorkers(`[kind.envy]\ncommand = ["sh", "-c", "echo target=[$CARGO_TARGET_DIR]"]\n`);
+    const env = { HOME: home, AGENTD_STATE: join(tmp, "st") };
+    await main(["spawn", "envy", "--name", "j2", "--cwd", tmp], env, { run: tmux.run, workers: () => workers });
+    await tmux.finished("j2");
+    expect(readFileSync(join(tmp, "st/j2/log"), "utf8")).toContain("target=[]");
+  });
+});
+
+describe("shared facts", () => {
+  const factsSrc = () => {
+    const d = join(tmp, "facts");
+    mkdirSync(join(d, "sub"), { recursive: true });
+    writeFileSync(join(d, "machines.md"), "m1: 8 cores\n");
+    writeFileSync(join(d, "sub", "tools.md"), "gh\n");
+    return d;
+  };
+
+  it("lands in <slot>/.agent/facts, read-only, and CLAUDE.md points at it", () => {
+    const r = prep({ facts: factsSrc() });
+    const dest = join(root, "s1", ".agent", "facts");
+    expect(r.factsDir).toBe(dest);
+    expect(readFileSync(join(dest, "machines.md"), "utf8")).toBe("m1: 8 cores\n");
+    expect(readFileSync(join(dest, "sub", "tools.md"), "utf8")).toBe("gh\n");
+    expect(statSync(join(dest, "machines.md")).mode & 0o222).toBe(0);
+    expect(statSync(join(dest, "sub")).mode & 0o222).toBe(0);
+    expect(readFileSync(join(root, "s1", "CLAUDE.md"), "utf8")).toContain(".agent/facts/");
+  });
+
+  it("the next prepare can empty a slot whose facts are read-only", () => {
+    prep({ facts: factsSrc() });
+    const r = prep({ facts: factsSrc(), job: "job-2" });
+    expect(r.archived).toBeUndefined();
+    expect(existsSync(join(root, "s1", ".agent", "facts", "machines.md"))).toBe(true);
+  });
+
+  it.each([
+    ["empty", () => { const d = join(tmp, "empty"); mkdirSync(d); mkdirSync(join(d, "sub")); return d; }],
+    ["absent", () => join(tmp, "does-not-exist")],
+    ["not given", () => undefined],
+  ])("facts %s: no facts directory is made, and CLAUDE.md says so", (_n, src) => {
+    const r = prep({ facts: src() });
+    expect(r.factsDir).toBeNull();
+    expect(existsSync(join(root, "s1", ".agent", "facts"))).toBe(false);
+    const md = readFileSync(join(root, "s1", "CLAUDE.md"), "utf8");
+    expect(md).toContain("No cluster facts were provided");
+    expect(md).not.toContain("are in `.agent/facts/`");
+  });
+});
+
+describe("agentd prepare command", () => {
+  it("prints the result as JSON and honours AGENTD_GIT_BASE", async () => {
+    const r = await main(["prepare", "s1", "--repos", "org/repo-a", "--job", "job-9"], { HOME: home, AGENTD_STATE: join(tmp, "st"), AGENTD_GIT_BASE: origins }, { workers: () => ({}) });
+    expect(r.code).toBe(0);
+    const j = JSON.parse(r.stdout);
+    expect(j).toMatchObject({ slot: "s1", job: "job-9", dir: join(root, "s1") });
+    expect(j.clones[0].repo).toBe("org/repo-a");
+  });
+  it("PrepareRefused carries its reason", () => {
+    expect(new PrepareRefused("x", "y").reason).toBe("x");
+  });
+});

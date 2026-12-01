@@ -40,6 +40,8 @@ export interface DispatchConfig {
   koushiOwnerDir: string;
   /** When set, every caller's `cwd_under` must lie inside it. */
   cwdRoot?: string;
+  /** The configuration's `rules/facts/shared/`, as the worker machines see it; copied into each prepared slot. */
+  factsDir?: string;
   machines: Record<string, MachineConfig>;
   kinds: Record<string, KindConfig>;
   callers: Record<string, CallerRules>;
@@ -105,11 +107,13 @@ export function parseDispatch(text: string, opts: { home?: string } = {}): Dispa
   } catch (e) {
     return fail(`not valid TOML: ${(e as Error).message}`);
   }
-  noExtra("top level", t, ["koushi", "cwd_root", "machine", "kind", "caller"]);
+  noExtra("top level", t, ["koushi", "cwd_root", "facts_dir", "machine", "kind", "caller"]);
 
   const koushiOwnerDir = absolutePath(table(t.koushi ?? fail("[koushi] is required (owner_dir)"), "[koushi]").owner_dir, "koushi.owner_dir", home);
   noExtra("[koushi]", t.koushi, ["owner_dir"]);
   const cwdRoot = t.cwd_root === undefined ? undefined : absolutePath(t.cwd_root, "cwd_root", home);
+
+  const factsDir = t.facts_dir === undefined ? undefined : absolutePath(t.facts_dir, "facts_dir", home);
 
   const machines: Record<string, MachineConfig> = {};
   for (const [name, raw] of Object.entries(table(t.machine ?? {}, "[machine]"))) {
@@ -174,7 +178,7 @@ export function parseDispatch(text: string, opts: { home?: string } = {}): Dispa
     callers[name] = { name, mayStart, maxConcurrent, cwdUnder, needsOwner };
   }
   if (!Object.keys(callers).length) fail("no [caller.*]: nobody could start anything");
-  return { koushiOwnerDir, ...(cwdRoot ? { cwdRoot } : {}), machines, kinds, callers };
+  return { koushiOwnerDir, ...(cwdRoot ? { cwdRoot } : {}), ...(factsDir ? { factsDir } : {}), machines, kinds, callers };
 }
 
 export function loadDispatch(file: string, opts: { home?: string } = {}): DispatchConfig {

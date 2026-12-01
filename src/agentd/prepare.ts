@@ -1,0 +1,207 @@
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, copyFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { dirname, join, resolve, sep } from "node:path";
+
+/** Refused (exit 2) with a reason that names what was wrong. Nothing has been deleted when this is thrown by a path check. */
+export class PrepareRefused extends Error {
+  constructor(public reason: string, message: string) { super(message); }
+}
+
+/** Runs git and returns stdout; throws on a non-zero exit. Tests record the argv. */
+export type Git = (args: string[], opts?: { cwd?: string }) => string;
+
+export const execGit: Git = (args, opts) =>
+  execFileSync("git", args, { cwd: opts?.cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 8 * 1024 * 1024 });
+
+export interface PrepareInput {
+  /** `<home>/projects/workers`: the only tree this function may empty. */
+  root: string;
+  /** The slot as the caller wrote it: a name like `mac1-w1`. Anything that is not exactly one directory name is refused. */
+  slot: string;
+  repos: string[];
+  /** The configuration's `rules/facts/shared/` as this machine sees it. */
+  facts?: string;
+  job?: string;
+  git?: Git;
+  now?: Date;
+  /** Where a mirror comes from the first time. Default: GitHub. */
+  urlFor?: (repo: string) => string;
+}
+
+export interface Leftover { dir: string; reasons: string[] }
+export interface Clone { repo: string; sha: string }
+export interface PrepareResult {
+  slot: string;
+  dir: string;
+  job: string;
+  /** Set when the slot held unpushed work: where it was moved, what was found, and the job that left it. */
+  archived?: { path: string; previousJob: string; leftovers: Leftover[] };
+  clones: Clone[];
+  /** `<slot>/.agent/facts`, or null when there was nothing to copy. */
+  factsDir: string | null;
+  env: Record<string, string>;
+}
+
+const SLOT_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+const JOB_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+const REPO_RE = /^([A-Za-z0-9][A-Za-z0-9_.-]*)\/([A-Za-z0-9][A-Za-z0-9_.-]*)$/;
+/** In the slot root but not work: what `prepare` itself writes. */
+const OWN = new Set([".agent", "CLAUDE.md"]);
+
+/** The slot's directory, only if `slot` is exactly one directory name and the directory is not a symlink. Touches nothing. */
+export function slotDir(root: string, slot: string): string {
+  if (slot === "" || slot.includes("\0")) throw new PrepareRefused("bad_slot", "empty slot name");
+  if (slot.includes("/") || slot.includes("\\") || slot === "." || slot === ".." || slot.includes("..")) {
+    throw new PrepareRefused("slot_not_a_name", `slot ${JSON.stringify(slot)} is not a single directory name (no separator, no "..")`);
+  }
+  if (!SLOT_RE.test(slot)) throw new PrepareRefused("bad_slot", `slot ${JSON.stringify(slot)} must match ${SLOT_RE}`);
+  const r = resolve(root);
+  const d = join(r, slot);
+  if (dirname(d) !== r || !d.startsWith(r + sep)) throw new PrepareRefused("outside_root", `${d} is not directly under ${r}`);
+  try {
+    if (lstatSync(d).isSymbolicLink()) throw new PrepareRefused("slot_is_symlink", `${d} is a symlink; refusing to empty what it points at`);
+  } catch (e) {
+    if (e instanceof PrepareRefused) throw e;
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+  }
+  return d;
+}
+
+/** Facts are copied read-only; this undoes that (not following symlinks) so a slot can be emptied. */
+function makeWritable(p: string): void {
+  const st = lstatSync(p);
+  if (st.isSymbolicLink()) return;
+  if (st.isDirectory()) {
+    chmodSync(p, 0o700);
+    for (const e of readdirSync(p)) makeWritable(join(p, e));
+  }
+}
+
+function isGitDir(d: string): boolean {
+  return existsSync(join(d, ".git"));
+}
+
+/** What the previous job left that exists nowhere else: uncommitted changes, stashes, commits on no remote branch, and files that are not a repository. */
+export function findLeftovers(dir: string, git: Git): Leftover[] {
+  const out: Leftover[] = [];
+  for (const e of readdirSync(dir)) {
+    if (OWN.has(e)) continue;
+    const p = join(dir, e);
+    if (!lstatSync(p).isDirectory() || !isGitDir(p)) { out.push({ dir: e, reasons: ["not a git repository"] }); continue; }
+    const reasons: string[] = [];
+    try {
+      if (git(["status", "--porcelain"], { cwd: p }).trim()) reasons.push("uncommitted changes");
+      if (git(["stash", "list"], { cwd: p }).trim()) reasons.push("stash");
+      if (git(["log", "--branches", "HEAD", "--not", "--remotes", "--oneline"], { cwd: p }).trim()) reasons.push("commits on no remote branch");
+    } catch (err) {
+      reasons.push(`git could not be read (${(err as Error).message.slice(0, 100)})`);
+    }
+    if (reasons.length) out.push({ dir: e, reasons });
+  }
+  return out;
+}
+
+const isoDate = (d: Date) => d.toISOString().slice(0, 10);
+
+export function prepareSlot(i: PrepareInput): PrepareResult {
+  const git = i.git ?? execGit;
+  const now = i.now ?? new Date();
+  const job = i.job ?? "unknown";
+  if (!JOB_RE.test(job)) throw new PrepareRefused("bad_job", `job ${JSON.stringify(job)} must match ${JOB_RE}`);
+  const root = resolve(i.root);
+  // Every check that can refuse runs before the first byte is touched.
+  const dir = slotDir(root, i.slot);
+  const repos = i.repos.map((r) => {
+    const m = REPO_RE.exec(r);
+    if (!m || r.includes("..")) throw new PrepareRefused("bad_repo", `repository ${JSON.stringify(r)} must be <owner>/<repo>`);
+    return { full: r, owner: m[1], name: m[2].replace(/\.git$/, "") };
+  });
+  if (!repos.length) throw new PrepareRefused("no_repos", "no repositories given");
+  const names = repos.map((r) => r.name);
+  if (new Set(names).size !== names.length) throw new PrepareRefused("bad_repo", "two repositories would be cloned to the same directory name");
+  const urlFor = i.urlFor ?? ((r: string) => `https://github.com/${r}.git`);
+
+  mkdirSync(root, { recursive: true });
+  let archived: PrepareResult["archived"];
+  if (existsSync(dir)) {
+    makeWritable(dir);
+    const leftovers = findLeftovers(dir, git);
+    if (leftovers.length) {
+      let previousJob = "unknown";
+      try { previousJob = String(JSON.parse(readFileSync(join(dir, ".agent/job.json"), "utf8")).job ?? "unknown"); } catch { /* none */ }
+      if (!JOB_RE.test(previousJob)) previousJob = "unknown";
+      mkdirSync(join(root, ".archive"), { recursive: true });
+      const base = join(root, ".archive", `${i.slot}-${previousJob}-${isoDate(now)}`);
+      let path = base;
+      for (let n = 2; existsSync(path); n++) path = `${base}-${n}`;
+      renameSync(dir, path);
+      archived = { path, previousJob, leftovers };
+    } else {
+      for (const e of readdirSync(dir)) rmSync(join(dir, e), { recursive: true, force: true });
+    }
+  }
+  mkdirSync(dir, { recursive: true });
+
+  const clones: Clone[] = [];
+  for (const r of repos) {
+    const mirror = join(root, ".mirrors", r.owner, `${r.name}.git`);
+    if (existsSync(mirror)) {
+      git(["-C", mirror, "fetch", "--prune", "origin"]);
+    } else {
+      mkdirSync(dirname(mirror), { recursive: true });
+      git(["clone", "--mirror", urlFor(r.full), mirror]);
+    }
+    const dest = join(dir, r.name);
+    git(["clone", "--reference", mirror, urlFor(r.full), dest]);
+    clones.push({ repo: r.full, sha: git(["rev-parse", "HEAD"], { cwd: dest }).trim() });
+  }
+
+  const target = join(root, ".cache", i.slot, "target");
+  mkdirSync(target, { recursive: true });
+  const env = { CARGO_TARGET_DIR: target };
+  mkdirSync(join(dir, ".agent"), { recursive: true });
+
+  const factsDir = copyFacts(i.facts, join(dir, ".agent", "facts"));
+  writeFileSync(join(dir, ".agent", "env.json"), JSON.stringify(env, null, 2) + "\n");
+  writeFileSync(join(dir, "CLAUDE.md"), instructions(factsDir));
+  const result: PrepareResult = { slot: i.slot, dir, job, ...(archived ? { archived } : {}), clones, factsDir, env };
+  writeFileSync(join(dir, ".agent", "job.json"), JSON.stringify({ job, preparedAt: now.toISOString(), clones, factsDir }, null, 2) + "\n");
+  return result;
+}
+
+/** Copies a directory tree read-only. A missing or empty source makes no directory at all: there is nothing to point at. */
+function copyFacts(src: string | undefined, dest: string): string | null {
+  if (!src || !existsSync(src) || !lstatSync(src).isDirectory()) return null;
+  const files: string[] = [];
+  const walk = (rel: string) => {
+    for (const e of readdirSync(join(src, rel), { withFileTypes: true })) {
+      const r = join(rel, e.name);
+      if (e.isDirectory()) walk(r);
+      else if (e.isFile()) files.push(r);
+    }
+  };
+  walk("");
+  if (!files.length) return null;
+  for (const f of files) {
+    mkdirSync(dirname(join(dest, f)), { recursive: true });
+    copyFileSync(join(src, f), join(dest, f));
+    chmodSync(join(dest, f), 0o444);
+  }
+  const lock = (d: string) => { for (const e of readdirSync(d, { withFileTypes: true })) if (e.isDirectory()) lock(join(d, e.name)); chmodSync(d, 0o555); };
+  lock(dest);
+  return dest;
+}
+
+function instructions(factsDir: string | null): string {
+  return [
+    "# Instructions for this worker slot",
+    "",
+    factsDir
+      ? "The cluster's facts (machines, tools, conventions) are in `.agent/facts/` in this directory. They are read-only. Read them before asking anyone about the cluster."
+      : "No cluster facts were provided for this slot (`.agent/facts/` does not exist). Ask your lead if you need to know about the cluster.",
+    "",
+    "What this job needs is in your lead's brief, not here.",
+    "The build cache is outside this directory (`CARGO_TARGET_DIR`); do not move it here.",
+    "",
+  ].join("\n");
+}
