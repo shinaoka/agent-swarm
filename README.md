@@ -233,7 +233,7 @@ claude --dangerously-load-development-channels server:matrix
 (Custom channels are not on Anthropic's allowlist during the research preview; the flag skips only that, shows a confirmation
 once at start, and is ignored with `-p`, so the worker must be an interactive session, which `agentd` provides. Team and
 Enterprise organizations must also enable channels. The first start in a directory asks to approve the `.mcp.json` server.)
-It uses the classic `/sync` with a filter limited to the job's room, not sliding sync: see the pull request that added it.
+It uses the classic `/sync` with a filter limited to the job's room rather than sliding sync: every homeserver serves it with the same long-poll behaviour, and the filter keeps the response to one room.
 
 ### Where things are
 
