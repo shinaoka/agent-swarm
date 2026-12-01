@@ -54,10 +54,10 @@ const FORMAT = ["#{session_name}", "#{@agentd_kind}", "#{pane_dead}", "#{pane_de
 
 /** Thin wrapper over `tmux -L agentd`. A session is one worker; its one pane is the terminal. */
 export class Tmux {
-  constructor(private run: Run, private conf: string) {}
+  constructor(private run: Run, private conf: string, private socket: string = SOCKET) {}
 
   private async t(args: string[], input?: string): Promise<RunResult> {
-    const r = await this.run("tmux", ["-L", SOCKET, "-f", this.conf, ...args], input === undefined ? undefined : { input });
+    const r = await this.run("tmux", ["-L", this.socket, "-f", this.conf, ...args], input === undefined ? undefined : { input });
     if (r.code === 127) throw new TmuxError("tmux is not installed or not on PATH");
     return r;
   }

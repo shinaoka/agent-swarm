@@ -50,9 +50,21 @@ export interface LeadRules {
   user?: string;
 }
 
+/** `[matrix]`: slot accounts through the superagent's appservice registration, instead of Koushi's owner surface. */
+export interface MatrixConfig {
+  /** The homeserver as the dispatcher's machine reaches it. */
+  homeserverUrl: string;
+  /** The superagent's registration: its own id (it opens each job thread and invites the slots) and the environment variable holding its as_token. */
+  userId: string;
+  asTokenEnv: string;
+  /** What every runner is told: at most `max` wakes per sender within `windowSeconds`. */
+  wake: { max: number; windowSeconds: number };
+}
+
 export interface DispatchConfig {
-  /** Koushi's `owner_dir`: `owner.sock`, `delegate.json`, `delegate.secret`. */
-  koushiOwnerDir: string;
+  /** Koushi's `owner_dir`: `owner.sock`, `delegate.json`, `delegate.secret`. Absent when `[matrix]` is used. */
+  koushiOwnerDir?: string;
+  matrix?: MatrixConfig;
   /** The configuration's `rules/facts/shared/`, as the worker machines see it; copied into each prepared slot. */
   factsDir?: string;
   machines: Record<string, MachineConfig>;
@@ -115,10 +127,23 @@ export function parseDispatch(text: string, opts: { home?: string } = {}): Dispa
   } catch (e) {
     return fail(`not valid TOML: ${(e as Error).message}`);
   }
-  noExtra("top level", t, ["koushi", "facts_dir", "machine", "kind", "caller", "lead"]);
+  noExtra("top level", t, ["koushi", "matrix", "facts_dir", "machine", "kind", "caller", "lead"]);
 
-  const koushiOwnerDir = absolutePath(table(t.koushi ?? fail("[koushi] is required (owner_dir)"), "[koushi]").owner_dir, "koushi.owner_dir", home);
-  noExtra("[koushi]", t.koushi, ["owner_dir"]);
+  if (t.koushi !== undefined && t.matrix !== undefined) fail("[koushi] and [matrix] are alternatives: slot accounts come from one of them");
+  let koushiOwnerDir: string | undefined;
+  let matrix: MatrixConfig | undefined;
+  if (t.matrix !== undefined) {
+    const m = table(t.matrix, "[matrix]");
+    noExtra("[matrix]", m, ["homeserver_url", "user_id", "as_token_env", "wake_max", "wake_window_seconds"]);
+    if (typeof m.homeserver_url !== "string" || !/^https?:\/\/[^\s]+$/.test(m.homeserver_url)) fail("matrix.homeserver_url must be an http(s) URL");
+    if (typeof m.user_id !== "string" || !MATRIX_USER.test(m.user_id)) fail("matrix.user_id must be the superagent's Matrix user id");
+    if (typeof m.as_token_env !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(m.as_token_env)) fail("matrix.as_token_env must name an environment variable");
+    const num = (v: unknown, d: number, what: string) => { if (v === undefined) return d; if (typeof v !== "number" || !Number.isInteger(v) || v < 1) fail(`matrix.${what} must be a whole number of at least 1`); return v as number; };
+    matrix = { homeserverUrl: m.homeserver_url.replace(/\/+$/, ""), userId: m.user_id, asTokenEnv: m.as_token_env, wake: { max: num(m.wake_max, 5, "wake_max"), windowSeconds: num(m.wake_window_seconds, 600, "wake_window_seconds") } };
+  } else {
+    koushiOwnerDir = absolutePath(table(t.koushi ?? fail("[koushi] or [matrix] is required"), "[koushi]").owner_dir, "koushi.owner_dir", home);
+    noExtra("[koushi]", t.koushi, ["owner_dir"]);
+  }
 
   const factsDir = t.facts_dir === undefined ? undefined : absolutePath(t.facts_dir, "facts_dir", home);
 
@@ -158,7 +183,7 @@ export function parseDispatch(text: string, opts: { home?: string } = {}): Dispa
     }
     const rooms = strings(k.rooms, `kind.${name}.rooms`, { pattern: MATRIX_ROOM, patternName: "a Matrix room id" });
     const spaces = strings(k.spaces, `kind.${name}.spaces`, { pattern: MATRIX_ROOM, patternName: "a Matrix space id" });
-    if (!rooms.length && !spaces.length) fail(`kind.${name} needs rooms or spaces: a profile with none would be unrestricted`);
+    if (!rooms.length && !spaces.length && !matrix) fail(`kind.${name} needs rooms or spaces: a profile with none would be unrestricted`);
     kinds[name] = {
       name, machine: k.machine, template: k.template, slots, rooms, spaces,
       senders: strings(k.senders, `kind.${name}.senders`, { min: 1, pattern: MATRIX_USER, patternName: "a Matrix user id" }),
@@ -203,7 +228,7 @@ export function parseDispatch(text: string, opts: { home?: string } = {}): Dispa
     if (l.user !== undefined && (typeof l.user !== "string" || !MATRIX_USER.test(l.user))) fail(`${where}.user must be a Matrix user id`);
     leads[name] = { name, repos, upstream, ...(l.room ? { room: l.room } : {}), ...(l.user ? { user: l.user } : {}) };
   }
-  return { koushiOwnerDir, ...(factsDir ? { factsDir } : {}), machines, kinds, callers, leads };
+  return { ...(koushiOwnerDir ? { koushiOwnerDir } : {}), ...(matrix ? { matrix } : {}), ...(factsDir ? { factsDir } : {}), machines, kinds, callers, leads };
 }
 
 export function loadDispatch(file: string, opts: { home?: string } = {}): DispatchConfig {

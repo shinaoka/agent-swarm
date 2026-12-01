@@ -67,7 +67,7 @@ export interface CreateProfile {
 export interface OwnerPort {
   status(): Promise<any>;
   profileList(): Promise<{ profiles: Array<{ profile_id: string; label: string; [k: string]: unknown }>; held_slots: string[] }>;
-  create(p: CreateProfile): Promise<{ profileId: string; socketPath?: string; accountId?: string }>;
+  create(p: CreateProfile): Promise<{ profileId: string; socketPath?: string; accountId?: string; /** the slot's Matrix token, when the owner port hands one out (the appservice) */ accessToken?: string }>;
   setSenders(profileId: string, senders: string[]): Promise<void>;
   setRooms(profileId: string, rooms: string[], spaces?: string[]): Promise<void>;
   setWake(profileId: string, roomId: string, policy: "none" | "mentions"): Promise<void>;

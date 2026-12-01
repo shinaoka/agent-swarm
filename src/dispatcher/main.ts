@@ -1,15 +1,40 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { randomBytes } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { AppserviceMatrix } from "../matrix/appservice.js";
+import { namespaceRegexes, reEscape, serverNameOf } from "../matrix/wake.js";
 import { Agentd } from "./agentd.js";
+import { AppserviceSlots } from "./appservice-owner.js";
 import { DispatchAudit } from "./audit.js";
-import { loadDispatch } from "./config.js";
-import { Dispatcher } from "./dispatcher.js";
-import { OwnerClient } from "./koushi-owner.js";
+import { loadDispatch, type DispatchConfig } from "./config.js";
+import { Dispatcher, type RunnerSetup } from "./dispatcher.js";
+import { OwnerClient, type OwnerPort } from "./koushi-owner.js";
 import { declareProcess } from "./process.js";
 import { DispatcherServer } from "./server.js";
 import { Approvals, WorkerBook } from "./state.js";
 
 export const defaultDispatcherState = (home = homedir()) => join(home, ".local", "state", "agent-swarm", "dispatcher");
+
+
+/**
+ * Who makes a slot's account usable: Koushi's owner surface, or (`[matrix]` in dispatch.toml) the superagent's appservice
+ * registration, in which case a worker starts under the runner and the dispatcher needs the as_token.
+ */
+export function buildOwner(cfg: DispatchConfig, stateDir: string, env: NodeJS.ProcessEnv = process.env): { owner: OwnerPort; runner?: RunnerSetup } {
+  if (!cfg.matrix) return { owner: new OwnerClient({ ownerDir: cfg.koushiOwnerDir! }) };
+  const m = cfg.matrix;
+  const asToken = env[m.asTokenEnv];
+  if (!asToken) throw new Error(`dispatch.toml [matrix]: the environment variable ${m.asTokenEnv} (the superagent's as_token) is not set`);
+  // The client half of the superagent's registration only: it never listens, and nothing it is sent is read.
+  const as = new AppserviceMatrix({
+    homeserverUrl: m.homeserverUrl, userId: m.userId, asToken, hsToken: randomBytes(16).toString("hex"), namespaces: [reEscape(m.userId), namespaceRegexes(serverNameOf(m.userId)).workers],
+    listen: { host: "127.0.0.1", port: 0 }, stateDir, filter: { check: () => ({ ok: false, reason: "client only" }), allowed: () => ({ ok: false, reason: "client only" }) },
+  });
+  const slots = new AppserviceSlots({ as, homeserverUrl: m.homeserverUrl, superagentId: m.userId });
+  mkdirSync(join(stateDir, "runner"), { recursive: true, mode: 0o700 });
+  return { owner: slots, runner: { homeserverUrl: m.homeserverUrl, superagent: m.userId, openJob: (room, body, mentions) => slots.openJob(room, body, mentions), wake: m.wake, dir: join(stateDir, "runner") } };
+}
 
 /** `superagent --dispatcher --config <dir> [--state <dir>] [--approve kind:name | --check]`. */
 export async function dispatcherMain(o: { configDir: string; stateDir?: string; approve?: string; check?: boolean; file?: string }): Promise<void> {
@@ -29,7 +54,8 @@ export async function dispatcherMain(o: { configDir: string; stateDir?: string; 
     console.log(`dispatch.toml ok: callers ${Object.keys(cfg.callers).join(", ")}; kinds ${Object.keys(cfg.kinds).join(", ")}; machines ${Object.keys(cfg.machines).join(", ")}`);
     return;
   }
-  const d = new Dispatcher({ cfg, owner: new OwnerClient({ ownerDir: cfg.koushiOwnerDir }), agentd: new Agentd({ machines: cfg.machines }), book: new WorkerBook(stateDir), approvals: new Approvals(stateDir) });
+  const { owner, runner } = buildOwner(cfg, stateDir);
+  const d = new Dispatcher({ cfg, owner, ...(runner ? { runner } : {}), agentd: new Agentd({ machines: cfg.machines }), book: new WorkerBook(stateDir), approvals: new Approvals(stateDir) });
   const server = new DispatcherServer({ dir: stateDir, callers: Object.keys(cfg.callers), handler: d.handle, audit: new DispatchAudit(join(stateDir, "dispatch.jsonl")) });
   await server.start();
   const swept = await d.recover();

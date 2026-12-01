@@ -19,6 +19,7 @@ export interface MainDeps {
   git?: import("./prepare.js").Git;
 }
 
+/** $AGENTD_TMUX_SOCKET names the tmux server (`tmux -L`), default `agentd`: a test or a second set of workers uses another. */
 /** $AGENTD_STATE or ~/.local/state/agentd */
 export const stateDir = (env: NodeJS.ProcessEnv) => env.AGENTD_STATE || join(env.HOME || homedir(), ".local/state/agentd");
 /** $AGENTD_CONFIG or ~/.config/agentd/workers.toml */
@@ -44,7 +45,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv, deps: MainDep
     try { text = readFileSync(p, "utf8"); } catch (e) { throw new WorkersError(`cannot read ${p}: ${(e as Error).message}`); }
     return parseWorkers(text);
   });
-  const a = new Agentd({ tmux: new Tmux(deps.run ?? execRun, tmuxConfPath(state)), record: new DiskRecord(state), workers, stateDir: state, home: env.HOME, ...(env.AGENTD_GIT_BASE ? { gitBase: env.AGENTD_GIT_BASE } : {}), ...(deps.git ? { git: deps.git } : {}) });
+  const a = new Agentd({ tmux: new Tmux(deps.run ?? execRun, tmuxConfPath(state), env.AGENTD_TMUX_SOCKET || undefined), record: new DiskRecord(state), workers, stateDir: state, home: env.HOME, ...(env.AGENTD_GIT_BASE ? { gitBase: env.AGENTD_GIT_BASE } : {}), ...(deps.git ? { git: deps.git } : {}) });
   try {
     return { code: 0, stdout: await a.execute(c), stderr: "" };
   } catch (e) {

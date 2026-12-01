@@ -27,7 +27,7 @@ import { cursorState, jobState, spendState } from "./state.js";
 import { SubagentRunner } from "./subagents.js";
 import { LeadContext, MergePort } from "./tools/context.js";
 import { buildLeadTools } from "./tools/index.js";
-import { parseAnswer } from "./worker-requests.js";
+import { parseAnswer, withoutMentionPrefix } from "./worker-requests.js";
 import { Clock, Inbox, dateOf, ensureDir, sleep, stamp, systemClock } from "./util.js";
 
 export { leadMemoryDir } from "./ledger/peers.js";
@@ -103,8 +103,10 @@ const HEADER = /^\s*lead-input:\s*(debrief|patrol-diff|worker-event|upstream-req
  * to record each kind. Anything without the header is a question or a report.
  */
 export function classify(body: string, fromOwner: boolean): { kind: InboundItem["kind"]; text: string } {
+  const whole = body;
+  body = withoutMentionPrefix(body);
   const m = HEADER.exec(body);
-  if (!m) return { kind: fromOwner ? "owner" : "ask", text: body };
+  if (!m) return { kind: fromOwner ? "owner" : "ask", text: whole };
   const k = m[1].toLowerCase();
   const kind = k === "debrief" ? "debrief" : k === "worker-event" ? "worker_event" : k === "upstream-request" ? "upstream_request" : "patrol_diff";
   return { kind, text: `${m[2] ? `(${m[2].trim()})\n` : ""}${body.slice(m[0].length)}` };

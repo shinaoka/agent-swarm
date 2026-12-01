@@ -16,6 +16,13 @@ export const DEFAULT_PRIORITY = 5;
 const REQUEST_HEADER = "dispatch-input: worker-request";
 const ANSWER_HEADER = /^\s*lead-input:\s*worker-answer\s+(\S+)\s+(started|waiting|refused)\b[ \t]*\n?/i;
 
+/**
+ * The appservice writes the mentioned ids at the start of a message body (so a client that ignores `m.mentions` still
+ * shows whom it is for). A message that opens with a header line has them in front of it; this takes them off, for the
+ * header only: `@a:x @b:x lead-input: ...` is `lead-input: ...`.
+ */
+export const withoutMentionPrefix = (body: string): string => body.replace(/^(?:@[^\s:@]+:\S+[ \t]+)+/, "");
+
 /** The body of the request a lead posts in `#sir`: a header line, `key: value` lines, a blank line, the brief. */
 export function formatRequest(r: RequestFields): string {
   return [
@@ -27,7 +34,7 @@ export function formatRequest(r: RequestFields): string {
 
 /** The fields of a request message, or undefined when the message is not one (or is malformed: it is then just a message). */
 export function parseRequest(body: string): RequestFields | undefined {
-  const lines = body.split("\n");
+  const lines = withoutMentionPrefix(body).split("\n");
   if (lines[0]?.trim() !== REQUEST_HEADER) return undefined;
   const blank = lines.indexOf("");
   const head = new Map<string, string>();
@@ -47,6 +54,7 @@ export function formatAnswer(id: string, outcome: "started" | "waiting" | "refus
 }
 
 export function parseAnswer(body: string): { id: string; outcome: "started" | "waiting" | "refused"; text: string } | undefined {
+  body = withoutMentionPrefix(body);
   const m = ANSWER_HEADER.exec(body);
   return m ? { id: m[1], outcome: m[2].toLowerCase() as "started" | "waiting" | "refused", text: body.slice(m[0].length) } : undefined;
 }

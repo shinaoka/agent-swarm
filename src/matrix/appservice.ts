@@ -317,6 +317,16 @@ export class AppserviceMatrix implements MatrixPort {
     return r.access_token;
   }
 
+  /** The rooms a user of the namespace has joined. */
+  async joinedRooms(userId: string): Promise<string[]> {
+    const r = await this.request("GET", "/_matrix/client/v3/joined_rooms", { as: userId });
+    return Array.isArray(r.joined_rooms) ? r.joined_rooms.filter((x: unknown): x is string => typeof x === "string") : [];
+  }
+
+  async leave(roomId: string, userId: string): Promise<void> {
+    await this.request("POST", `/_matrix/client/v3/rooms/${enc(roomId)}/leave`, { as: userId, body: {} });
+  }
+
   async join(roomId: string, userId: string): Promise<void> {
     await this.request("POST", `/_matrix/client/v3/rooms/${enc(roomId)}/join`, { as: userId, body: {} });
   }

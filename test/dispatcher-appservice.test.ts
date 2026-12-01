@@ -1,0 +1,191 @@
+import { existsSync, readdirSync, statSync } from "node:fs";
+import { beforeEach, describe, expect, it } from "vitest";
+import { AppserviceMatrix, MatrixError } from "../src/matrix/appservice.js";
+import { WakeFilter } from "../src/matrix/wake.js";
+import { parseDispatch } from "../src/dispatcher/config.js";
+import { AppserviceSlots } from "../src/dispatcher/appservice-owner.js";
+import { Dispatcher, type RunnerSetup } from "../src/dispatcher/dispatcher.js";
+import { declareProcess, resetProcessRole } from "../src/dispatcher/process.js";
+import { Approvals, WorkerBook } from "../src/dispatcher/state.js";
+import { parseAnswer, parseRequest, withoutMentionPrefix } from "../src/worker-requests.js";
+import { classify } from "../src/lead.js";
+import { FakeAgentd, FakeOwner } from "./dispatcher-fakes.js";
+import { tmp } from "./helpers.js";
+
+const MATRIX = `[matrix]
+homeserver_url = "http://127.0.0.1:6167/"
+user_id = "@superagent:x"
+as_token_env = "SA_AS"
+[machine.here]
+local = true
+[machine.evo]
+ssh = "agentd@evo"
+key = "~/.ssh/k"
+[kind.claude]
+machine = "here"
+template = "worker"
+slots = ["@here-w1:x"]
+senders = ["@superagent:x"]
+[kind.remote]
+machine = "evo"
+template = "worker"
+slots = ["@evo-w1:x"]
+senders = ["@superagent:x"]
+[caller.superagent]
+may_start = ["claude", "remote"]
+[lead.a]
+repos = ["org/repo"]
+room = "!w:x"
+user = "@lead-a:x"
+[lead.bare]
+repos = ["org/bare"]
+`;
+const HOME = "/home/o";
+
+describe("dispatch.toml [matrix]", () => {
+  it("parses with the runner's wake budget defaulted, and kinds need no rooms (the lead's room is the job's)", () => {
+    const c = parseDispatch(MATRIX, { home: HOME });
+    expect(c.matrix).toEqual({ homeserverUrl: "http://127.0.0.1:6167", userId: "@superagent:x", asTokenEnv: "SA_AS", wake: { max: 5, windowSeconds: 600 } });
+    expect(c.koushiOwnerDir).toBeUndefined();
+  });
+  it("is an alternative to [koushi], never both; the token is named by an environment variable", () => {
+    expect(() => parseDispatch(`[koushi]\nowner_dir = "/k"\n${MATRIX}`, { home: HOME })).toThrow(/alternatives/);
+    expect(() => parseDispatch(MATRIX.replace("SA_AS", "not a name"), { home: HOME })).toThrow(/as_token_env/);
+    expect(() => parseDispatch(MATRIX.replace("[machine.here]", 'as_token = "x"\n[machine.here]'), { home: HOME })).toThrow(/unknown key "as_token"/);
+    expect(() => parseDispatch(MATRIX.replace('"http://127.0.0.1:6167/"', '"matrix.example"'), { home: HOME })).toThrow(/homeserver_url/);
+  });
+  it("without [matrix] a kind still needs rooms or spaces", () => {
+    expect(() => parseDispatch(MATRIX.replace(/\[matrix\][\s\S]*?\[machine.here\]/, '[koushi]\nowner_dir = "/k"\n[machine.here]'), { home: HOME })).toThrow(/needs rooms or spaces/);
+  });
+});
+
+describe("a worker under the runner", () => {
+  let dir: string, owner: FakeOwner, agentd: FakeAgentd, opened: Array<{ room: string; body: string; mentions: string[] }>, d: Dispatcher, runner: RunnerSetup;
+  beforeEach(() => {
+    resetProcessRole();
+    declareProcess("dispatcher");
+    dir = tmp();
+    owner = new FakeOwner();
+    owner.token = "syt_slot";
+    agentd = new FakeAgentd();
+    opened = [];
+    runner = { homeserverUrl: "http://hs.test", superagent: "@superagent:x", wake: { max: 5, windowSeconds: 600 }, dir, openJob: async (room, body, mentions) => { opened.push({ room, body, mentions }); return "$root"; } };
+    d = new Dispatcher({ cfg: parseDispatch(MATRIX, { home: HOME }), owner, runner, agentd, book: new WorkerBook(dir), approvals: new Approvals(dir), home: HOME });
+  });
+  const spawn = (a: object) => d.handle("superagent", "worker_spawn", { kind: "claude", slot: "here-w1", lead: "a", repos: ["org/repo"], ...a });
+
+  it("opens the job thread with the brief, hands prepare a private config naming the thread and the token, and removes the file after", async () => {
+    const v: any = await spawn({ step: "p1.1", brief: "Do the thing." });
+    expect(v.outcome).toBe("granted");
+    expect(opened).toEqual([{ room: "!w:x", body: "Job here-w1 for a (step p1.1).\n\nDo the thing.", mentions: ["@here-w1:x"] }]);
+    expect(owner.creates[0]).toMatchObject({ slotAccount: "@here-w1:x", rooms: ["!w:x"] });
+    expect(agentd.prepares[0].runnerConfig).toMatch(/runner-[^/]+\/runner\.json$/);
+    expect(JSON.parse(agentd.runnerConfigs[0])).toEqual({
+      homeserver: "http://hs.test", user_id: "@here-w1:x", access_token: "syt_slot", room_id: "!w:x", thread_root: "$root", lead: "@lead-a:x",
+      allowed_senders: ["@lead-a:x", "@superagent:x"], wake_budget: { max: 5, window_seconds: 600 },
+    });
+    expect(existsSync(agentd.prepares[0].runnerConfig!)).toBe(false);
+    expect(readdirSync(dir).filter((n) => n.startsWith("runner-"))).toEqual([]);
+    expect(v.result).toMatchObject({ room: "!w:x", thread_root: "$root" });
+    expect(agentd.starts).toHaveLength(1);
+  });
+
+  it("the file is mode 0600 while it exists (checked from inside prepare)", async () => {
+    let mode = 0;
+    const prepare = agentd.prepare.bind(agentd);
+    agentd.prepare = async (m, a) => { mode = statSync(a.runnerConfig!).mode & 0o777; return prepare(m, a); };
+    await spawn({});
+    expect(mode).toBe(0o600);
+  });
+
+  it("a lead without room and user in dispatch.toml, and a machine over SSH, are refused before any account is touched", async () => {
+    const a: any = await spawn({ lead: "bare", repos: ["org/bare"] });
+    expect([a.outcome, a.reason]).toEqual(["refused", "runner_needs_lead"]);
+    const b: any = await d.handle("superagent", "worker_spawn", { kind: "remote", slot: "evo-w1", lead: "a", repos: ["org/repo"] });
+    expect([b.outcome, b.reason]).toEqual(["refused", "runner_remote_machine"]);
+    expect(owner.creates).toEqual([]);
+    expect(opened).toEqual([]);
+  });
+
+  it("a failed prepare leaves no config file and revokes the slot's profile", async () => {
+    agentd.prepareFails = new Error("disk full");
+    const v: any = await spawn({});
+    expect([v.outcome, v.reason]).toEqual(["failed", "prepare_failed"]);
+    expect(readdirSync(dir).filter((n) => n.startsWith("runner-"))).toEqual([]);
+    expect(owner.revokes).toHaveLength(1);
+  });
+
+  it("an owner port that issues no token is a failed setup, rolled back", async () => {
+    owner.token = undefined;
+    const v: any = await spawn({});
+    expect([v.outcome, v.reason]).toEqual(["failed", "runner_setup_failed"]);
+    expect(v.message).toMatch(/no access token/);
+    expect(owner.revokes).toHaveLength(1);
+    expect(agentd.starts).toEqual([]);
+  });
+
+  it("a job with no repositories starts as before: no thread, no config", async () => {
+    const v: any = await d.handle("superagent", "worker_spawn", { kind: "claude", slot: "here-w1", lead: "a" });
+    expect(v.outcome).toBe("granted");
+    expect(opened).toEqual([]);
+    expect(agentd.prepares).toEqual([]);
+  });
+});
+
+describe("the slot accounts of the appservice", () => {
+  const calls: string[] = [];
+  const fakeAs = (o: { joined?: string[]; inviteFails?: number } = {}) => ({
+    registerUser: async (u: string) => { calls.push(`register ${u}`); },
+    joinedRooms: async (u: string) => { calls.push(`joined ${u}`); return o.joined ?? []; },
+    leave: async (r: string, u: string) => { calls.push(`leave ${r} ${u}`); },
+    invite: async (r: string, by: string, u: string) => { calls.push(`invite ${r} ${by} ${u}`); if (o.inviteFails) throw new MatrixError(o.inviteFails, "M_FORBIDDEN"); },
+    join: async (r: string, u: string) => { calls.push(`join ${r} ${u}`); },
+    loginUser: async (u: string) => { calls.push(`login ${u}`); return "tok"; },
+    send: async (r: { roomId: string; body: string; mentions: string[]; sender?: string }) => { calls.push(`send ${r.roomId} as ${r.sender}`); return { eventId: "$e" }; },
+  }) as unknown as AppserviceMatrix;
+  beforeEach(() => { calls.length = 0; resetProcessRole(); declareProcess("dispatcher"); });
+
+  it("registers, takes the reused slot out of the old job's rooms, invites as the superagent, joins, logs in", async () => {
+    const s = new AppserviceSlots({ as: fakeAs({ joined: ["!old:x", "!w:x"] }), homeserverUrl: "http://hs", superagentId: "@superagent:x" });
+    const r = await s.create({ slotAccount: "@here-w1:x", template: "worker", label: "here-w1", senders: [], rooms: ["!w:x"] });
+    expect(r.accessToken).toBe("tok");
+    expect(calls).toEqual(["register @here-w1:x", "joined @here-w1:x", "leave !old:x @here-w1:x", "invite !w:x @superagent:x @here-w1:x", "join !w:x @here-w1:x", "login @here-w1:x"]);
+    expect(await s.openJob("!w:x", "b", [])).toBe("$e");
+    expect(calls.at(-1)).toBe("send !w:x as @superagent:x");
+  });
+
+  it("an invite that says 403 (already in the room) goes on to the join; any other error stops", async () => {
+    await new AppserviceSlots({ as: fakeAs({ inviteFails: 403 }), homeserverUrl: "h", superagentId: "@superagent:x" }).create({ slotAccount: "@here-w1:x", template: "worker", label: "x", senders: [], rooms: ["!w:x"] });
+    expect(calls).toContain("join !w:x @here-w1:x");
+    await expect(new AppserviceSlots({ as: fakeAs({ inviteFails: 500 }), homeserverUrl: "h", superagentId: "@superagent:x" }).create({ slotAccount: "@here-w1:x", template: "worker", label: "x", senders: [], rooms: ["!w:x"] })).rejects.toThrow(/500/);
+  });
+
+  it("is the dispatcher's alone", () => {
+    resetProcessRole();
+    expect(() => new AppserviceSlots({ as: fakeAs(), homeserverUrl: "h", superagentId: "@superagent:x" })).toThrow(/dispatcher's alone/);
+  });
+});
+
+describe("the appservice's login and the headers the appservice's mention prefix hides", () => {
+  it("logs a user in with m.login.application_service, as that user, and refuses a user outside the namespace", async () => {
+    const seen: any[] = [];
+    const m = new AppserviceMatrix({
+      homeserverUrl: "http://hs.test", userId: "@superagent:x", asToken: "as", hsToken: "hs", namespaces: ["@superagent:x", "@[^:]+-w[0-9]+:x"], listen: { host: "127.0.0.1", port: 0 }, stateDir: tmp(),
+      fetch: (async (u: any, i: any) => { seen.push([String(u), JSON.parse(i.body)]); return new Response(JSON.stringify({ access_token: "syt_a", user_id: "@here-w1:x" }), { status: 200 }); }) as typeof fetch,
+      filter: new WakeFilter({ role: "superagent", selfId: "@superagent:x", ownerId: "@o:x" }), log: () => {},
+    });
+    expect(await m.loginUser("@here-w1:x")).toBe("syt_a");
+    expect(seen[0][0]).toBe("http://hs.test/_matrix/client/v3/login?user_id=%40here-w1%3Ax");
+    expect(seen[0][1]).toMatchObject({ type: "m.login.application_service", identifier: { type: "m.id.user", user: "here-w1" } });
+    await expect(m.loginUser("@someone:x")).rejects.toThrow(/not in the namespace/);
+  });
+
+  it("a request, an answer and a lead-input header are found behind the ids the appservice writes at the front of a body", () => {
+    expect(withoutMentionPrefix("@a:x @b:x hello @c:x")).toBe("hello @c:x");
+    expect(withoutMentionPrefix("no prefix")).toBe("no prefix");
+    expect(parseRequest("@superagent:x dispatch-input: worker-request\nlead: a\nkind: claude\nrepo: o/r\npriority: 2\n\nbrief")).toEqual({ lead: "a", kind: "claude", repo: "o/r", priority: 2, brief: "brief" });
+    expect(parseAnswer("@lead-a:x lead-input: worker-answer $r started\nthe text")).toEqual({ id: "$r", outcome: "started", text: "the text" });
+    expect(classify("@lead-a:x lead-input: debrief j1\nreport", false)).toEqual({ kind: "debrief", text: "(j1)\nreport" });
+    expect(classify("@lead-a:x just a question", false)).toEqual({ kind: "ask", text: "@lead-a:x just a question" });
+  });
+});
