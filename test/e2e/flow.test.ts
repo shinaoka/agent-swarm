@@ -263,7 +263,7 @@ user = "${LEAD}"
     expect(sir).toHaveLength(3); // no lead's message is here: requests and reports live in the work room
     expect(shape(sir[0])).toEqual({ from: OWNER, to: [SA], thread: undefined, body: "Please get the flaky test in org/repo fixed." });
     expect(shape(sir[1])).toEqual({ from: SA, to: [], thread: undefined, body: "On it: lead a takes the flaky test." });
-    expect(shape(sir[2])).toEqual({ from: SA, to: [OWNER], thread: undefined, body: `${OWNER} Lead a's worker finished the flaky test in org/repo.` });
+    expect(shape(sir[2])).toEqual({ from: SA, to: [], thread: undefined, body: "Lead a's worker finished the flaky test in org/repo." });
   });
 
   it("the work room carries the hand-off and the lead's side: the request, the answer, the report; and the job thread", () => {

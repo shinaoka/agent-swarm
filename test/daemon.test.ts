@@ -33,7 +33,7 @@ describe("an owner message, end to end", () => {
 
     expect(matrix.sent.map((s) => [s.roomId, s.threadRoot, s.body, s.mentions])).toEqual([
       ["!owner:x", undefined, "Received, planning it.", []],
-      ["!owner:x", undefined, "Planned as p1.", ["@owner:x"]],
+      ["!owner:x", undefined, "Planned as p1.", []], // a room of two needs no mention
     ]);
     expect(d.memory.instructions()).toMatchObject([{ event_id: "$m1", thread: "$m1", body: "please tag v1", status: "planned", plan: "p1" }]);
     expect(d.ledger.plan("p1")).toMatchObject({ thread: "$m1", instruction: "$m1" });

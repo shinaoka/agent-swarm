@@ -261,7 +261,7 @@ user = "${LEAD}"
       expect(sir).toHaveLength(3);
       expect(shape(sir[0])).toEqual({ from: OWNER, to: [SA], thread: undefined, body: ASK1 });
       expect(shape(sir[1])).toEqual({ from: SA, to: [], thread: undefined, body: "On it: lead a takes the flaky test." });
-      expect(sir[2]).toMatchObject({ sender: SA, mentions: [OWNER] });
+      expect(sir[2]).toMatchObject({ sender: SA, mentions: [] }); // a room of two: no mention
       expect(sir[2].thread).toBeUndefined();
     });
 
@@ -373,7 +373,7 @@ user = "${LEAD}"
       const m = await owner.messages(dm);
       expect(m.map(shape)).toEqual([
         { from: OWNER, to: [], thread: undefined, body: DM3 },
-        { from: LEAD, to: [OWNER], thread: ask, body: `${OWNER} The flaky test is being fixed; a worker has the brief.` },
+        { from: LEAD, to: [], thread: ask, body: "The flaky test is being fixed; a worker has the brief." },
       ]);
       expect(calls.filter((c) => c === "lead-dm")).toHaveLength(1);
     });

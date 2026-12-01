@@ -203,7 +203,10 @@ const leadReply = (ctx: LeadContext) =>
       const reply = asked ? true : !a.report && ctx.thread && ctx.replyRoom;
       const roomId = asked ? asked.room! : reply ? ctx.replyRoom! : (ctx.workRoom ?? ctx.cfg.project.matrix.ownerRoom);
       const threadRoot = asked ? asked.thread : reply ? ctx.thread : undefined;
-      const text = await postChecked(ctx, { roomId, threadRoot, body: a.body, mentions: a.mentions, needs: a.needs }, true);
+      // A room of two needs no mention, and the pill is noise: the owner's mention is taken off in the DM.
+      const ownerConversation = roomId === ctx.cfg.project.matrix.ownerRoom || (ctx.dmRoom !== undefined && roomId === ctx.dmRoom);
+      const mentions = ownerConversation ? a.mentions.filter((id) => id !== ctx.cfg.project.matrix.ownerId) : a.mentions;
+      const text = await postChecked(ctx, { roomId, threadRoot, body: a.body, mentions, needs: a.needs }, true);
       if (text.startsWith("sent ")) ctx.onOwnerReply();
       return text;
     });
@@ -437,11 +440,13 @@ function matrixAndGh(ctx: ToolContext): AgentTool<any>[] {
         if (ownerConversation && peers.length) {
           return `not sent: ${peers.join(", ")} is not in the owner's room (it holds the owner and you). Hand the work over in the lead's work room with matrix_send room "work" and the lead's name, and report to the owner here.`;
         }
+        // A room of two needs no mention, and the pill is noise: the owner's mention is taken off in #sir and the DM.
+        const mentions = ownerConversation ? a.mentions.filter((id) => id !== ctx.cfg.project.matrix.ownerId) : a.mentions;
         // #sir and the DM are the owner's timeline: a message there is top-level, except the answer to a colleague's message
         // (a lead's), which stays in that message's thread. In a work room a message starts a thread; a follow-up to a job
         // passes its thread explicitly.
         const thread = a.thread ?? (a.room === "owner" && ctx.colleagueThread && ctx.wokenRoom === ctx.cfg.project.matrix.ownerRoom ? ctx.thread : undefined);
-        const text = await postChecked(ctx, { roomId: room, threadRoot: thread, body: a.body, mentions: a.mentions, needs: a.needs }, a.room === "owner");
+        const text = await postChecked(ctx, { roomId: room, threadRoot: thread, body: a.body, mentions, needs: a.needs }, a.room === "owner");
         if (a.room === "owner" && text.startsWith("sent ")) ctx.onOwnerReply();
         return text;
       }),

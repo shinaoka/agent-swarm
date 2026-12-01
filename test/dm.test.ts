@@ -104,7 +104,7 @@ describe("a lead in a DM", () => {
     ] });
     await d.handleMention(matrix.incoming("$dm1", "please look at CI", { sender: OWNER, room: DM, dm: true }));
     await d.lanes.idle();
-    expect(matrix.sent).toEqual([{ roomId: DM, threadRoot: "$dm1", body: "Planned: reading the failing job.", mentions: [OWNER] }]);
+    expect(matrix.sent).toEqual([{ roomId: DM, threadRoot: "$dm1", body: "Planned: reading the failing job.", mentions: [] }]); // no mention in a room of two
     expect(readFileSync(join(memoryDir, "instructions.jsonl"), "utf8")).toContain('"event_id":"$dm1"');
     expect(d.ledger.steps().map((s) => [s.title, s.owner, s.state])).toEqual([["read the failing job", "lead:a", "todo"]]);
     expect(d.ledger.plans().map((p) => p.thread)).toEqual(["$dm1"]);
