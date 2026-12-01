@@ -35,7 +35,7 @@ function setup(extra: Record<string, string> = {}, o: { lead?: boolean; dm?: str
   const tools = o.lead
     ? buildLeadTools({ ...base, ledger: new Ledger(memRoot), actor: "lead:demo", gh, reader: gh, repos: ["org/repo"], upstream: ["org/up"], subagents: {} as any, scratchDir: tmp() })
     : buildTools({ ...base, ledger: new Ledger(memRoot), gh, subagents: {} as any, scratchDir: tmp() });
-  const call = async (name: string, args: any): Promise<string> => (await tools.find((t) => t.name === name)!.execute("c", args)).content[0].text as string;
+  const call = async (name: string, args: any): Promise<string> => ((await tools.find((t) => t.name === name)!.execute("c", args)).content[0] as { text: string }).text;
   return { dir, memory, book, matrix, call, changes, reload: () => { cfg = loadConfig(dir); } };
 }
 
