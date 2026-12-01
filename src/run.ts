@@ -17,6 +17,14 @@ export interface InboundItem {
   roomId?: string;
   /** The thread the message belongs to; its cursor moves when the message is handled. */
   thread?: string;
+  /** When the transport pushed the message to the program (ms since the epoch), if it can tell. */
+  receivedMs?: number;
+}
+
+/** The run log line for the time from the oldest pushed mention among `first` to the start of the run; nothing when none was pushed. */
+export function mentionToRun(first: InboundItem[], started: Date): string[] {
+  const got = first.map((i) => i.receivedMs).filter((t): t is number => typeof t === "number");
+  return got.length ? [`mention-to-run: ${Math.max(0, started.getTime() - Math.min(...got))} ms`] : [];
 }
 
 export function formatItem(i: InboundItem): string {

@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } fr
 import { dirname, join, resolve } from "node:path";
 import { StreamFn } from "@mariozechner/pi-agent-core";
 import { Model } from "@mariozechner/pi-ai";
-import { LeadConfig, LoadedConfig, loadConfig, loadLead } from "./config.js";
+import { LeadConfig, LoadedConfig, leadUserId, loadConfig, loadLead } from "./config.js";
 import { GateRunner, gateExitCode, makeGateRunner } from "./gates/run.js";
 import { OwnRepoMerger } from "./merge.js";
 import { GhCli, GithubApi, GithubMerger, GithubReader, GithubWriter, HttpRegistry, PackageRegistry } from "./github.js";
@@ -17,7 +17,7 @@ import { ThreadLog } from "./matrix/threadlog.js";
 import { Memory } from "./memory.js";
 import { defaultResolveModel } from "./daemon.js";
 import { leadPrompt } from "./prompt.js";
-import { InboundItem, executeRun } from "./run.js";
+import { InboundItem, executeRun, mentionToRun } from "./run.js";
 import { buildContext } from "./session.js";
 import { Spend } from "./spend.js";
 import { cursorState, jobState, spendState } from "./state.js";
@@ -170,7 +170,8 @@ export class LeadDaemon {
     const base = loadConfig(o.configDir);
     this.lead = loadLead(o.configDir, o.lead, base.project);
     // A lead may run as its own Matrix account; everything that signs its messages reads it from the project's block.
-    this.cfg = this.lead.accountId ? { ...base, project: { ...base.project, matrix: { ...base.project.matrix, accountId: this.lead.accountId } } } : base;
+    const acct = this.lead.accountId ?? leadUserId(base.project, this.lead);
+    this.cfg = acct ? { ...base, project: { ...base.project, matrix: { ...base.project.matrix, accountId: acct } } } : base;
     // Before anything is created or opened: a refused start leaves the superagent's memory untouched.
     assertOwnMemory(o.memoryDir, [...(o.superagentMemory ?? []), join(dirname(resolve(o.configDir)), `${this.cfg.project.name}-memory`)], o.lead);
     claimMemory(o.memoryDir, o.lead);
@@ -330,7 +331,7 @@ export class LeadDaemon {
       }
       this.dispatched.add(m.eventId);
       this.retries.delete(m.eventId);
-      this.lanes.dispatch(`thread:${root}`, { kind, text, eventId: m.eventId, senderId: m.senderId, roomId: m.roomId, thread: root });
+      this.lanes.dispatch(`thread:${root}`, { kind, text, eventId: m.eventId, senderId: m.senderId, roomId: m.roomId, thread: root, receivedMs: m.receivedMs });
     } catch (e) {
       if (!m.eventId) return this.finish(entry);
       this.dispatched.delete(m.eventId);
@@ -466,7 +467,7 @@ export class LeadDaemon {
     const counts = new Map<string, number>();
     for (const t of outcome.tools) counts.set(t.name, (counts.get(t.name) ?? 0) + 1);
     const body = [
-      `# ${id}`, "", `lead: ${this.lead.name}`, `lane: ${lane}`, `started: ${started.toISOString()}`, `ended: ${this.clock().toISOString()}`,
+      `# ${id}`, "", `lead: ${this.lead.name}`, `lane: ${lane}`, `started: ${started.toISOString()}`, ...mentionToRun(first, started), `ended: ${this.clock().toISOString()}`,
       `model: ${this.lead.model}`, `status: ${outcome.status}${outcome.error ?? outcome.limit ? ` (${outcome.error ?? outcome.limit})` : ""}`, `cost: ${outcome.cost.toFixed(4)}`, "",
       "## Woken by", ...first.map((i) => `- ${i.kind}${i.eventId ? ` ${i.eventId}` : ""} from ${i.senderId ?? "?"}: ${i.text.slice(0, 300).replace(/\n/g, " ")}`), "",
       "## Tool calls", ...[...counts].map(([n, c]) => `- ${n} × ${c}`), "", "## Last words", outcome.finalText || "(none)", "",
