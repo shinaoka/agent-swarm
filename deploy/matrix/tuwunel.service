@@ -1,0 +1,19 @@
+# systemd keeps the homeserver running. Install as a user unit (~/.config/systemd/user/tuwunel.service):
+#   systemctl --user enable --now tuwunel
+#   loginctl enable-linger "$USER"      # keep it running without a login session
+[Unit]
+Description=Tuwunel Matrix homeserver (agent-swarm)
+After=network-online.target
+
+[Service]
+ExecStart=/PATH/TO/tuwunel/target/release/tuwunel --config /PATH/TO/matrix/tuwunel.toml
+WorkingDirectory=/PATH/TO/matrix
+Restart=always
+RestartSec=10
+# The database is the only thing it writes.
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/PATH/TO/matrix
+
+[Install]
+WantedBy=default.target
