@@ -206,6 +206,35 @@ Tests: `npm test` runs `agentd` against a fake tmux (`test/agentd/fake-tmux.ts`)
 no test needs `tmux` and none is skipped when it is absent. The real tmux calls (`-t =name:` targets, `list-panes -F`, the
 config) are therefore not exercised by the suite; try the commands above once on each machine.
 
+### The worker channel plugin
+
+`worker-channel` (`dist/channel/cli.js`, built by `npm run build`) is an MCP server that a Claude Code worker starts. It long-polls
+the project's Matrix server with the slot's token, delivers messages from the job's lead or the superagent that mention the slot
+and are in the job's thread into the running session (Claude Code
+[channels](https://code.claude.com/docs/en/channels-reference): the `claude/channel` capability and
+`notifications/claude/channel`), and gives the worker two tools, `matrix_send` (into the thread; `mentions` is a required
+argument) and `matrix_read`. Events from anyone else are dropped, and each sender may wake the worker at most `wake_budget.max`
+times per `wake_budget.window_seconds`; further wakes are dropped and logged to stderr (`matrix_read` still shows them).
+
+Its configuration is one JSON file, written when the slot is prepared (it holds the slot's token, so make it readable by the slot's
+account only): see `examples/channel/worker-channel.json`, placeholders only. In the slot's directory, `.mcp.json` names the
+server `matrix` (the name becomes the `source` of the channel tag):
+
+```json
+{ "mcpServers": { "matrix": { "command": "node", "args": ["/path/to/agent-swarm/dist/channel/cli.js", "/path/to/slot/.agent/channel.json"] } } }
+```
+
+and the worker is started interactively with
+
+```bash
+claude --dangerously-load-development-channels server:matrix
+```
+
+(Custom channels are not on Anthropic's allowlist during the research preview; the flag skips only that, shows a confirmation
+once at start, and is ignored with `-p`, so the worker must be an interactive session, which `agentd` provides. Team and
+Enterprise organizations must also enable channels. The first start in a directory asks to approve the `.mcp.json` server.)
+It uses the classic `/sync` with a filter limited to the job's room, not sliding sync: see the pull request that added it.
+
 ### Where things are
 
 | | |
