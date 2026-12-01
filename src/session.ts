@@ -158,7 +158,7 @@ export function makeRunFn(d: SessionDeps): (lane: string, first: InboundItem[], 
       "## Last words", outcome.finalText || "(none)", "",
     ].join("\n");
     try { d.memory.append(logPath, body); } catch (e) { d.log(`could not write the run log: ${e}`); }
-    d.memory.commit(`run ${id} (${lane})`);
+    await d.memory.commit(`run ${id} (${lane})`);
   };
 }
 

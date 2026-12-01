@@ -112,6 +112,7 @@ export class Daemon {
     this.cfg = loadConfig(o.configDir);
     this.memory = new Memory(o.memoryDir, this.clock);
     this.memory.init();
+    this.memory.onGitError = (m) => this.log(m);
     this.ledger = new Ledger(o.memoryDir, this.clock, { scope: "sa", kinds: loadKinds(o.configDir), peers: leadLedgers(o.configDir, this.cfg.project.name, o.leadMemory) });
     this.cursors = cursorState(o.stateDir);
     this.spend = new Spend(spendState(o.stateDir), this.clock, o.projectStateDir ? { dir: o.projectStateDir, agent: "superagent" } : undefined, (m) => this.log(m), "superagent");
@@ -413,6 +414,6 @@ export class Daemon {
     this.abort.abort();
     this.stopTicks?.();
     await this.lanes.idle();
-    this.memory.commit("stop");
+    await this.memory.commit("stop");
   }
 }
