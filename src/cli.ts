@@ -7,21 +7,21 @@ import { Daemon } from "./daemon.js";
 import { stubWorkers } from "./tools/index.js";
 import { declareProcess } from "./dispatcher/process.js";
 import { DispatcherClient } from "./dispatcher/client.js";
-import { KoushiCli } from "./matrix/koushi.js";
-import { ConsoleMatrix } from "./matrix/console.js";
+import { makeMatrix } from "./matrix/factory.js";
 import { Memory } from "./memory.js";
 import { LeadDaemon, assertOwnMemory, claimMemory, leadMemoryDir, leadStateDir } from "./lead.js";
 import { loadLead } from "./config.js";
 import { dirname, resolve } from "node:path";
 
-const USAGE = `superagent --config <dir> --memory <dir> [--state <dir>] [--matrix koushi|console] [--check] [--reindex]
+const USAGE = `superagent --config <dir> --memory <dir> [--state <dir>] [--matrix koushi|appservice|console] [--check] [--reindex]
 
   --config   project configuration directory (private git repository)
   --memory   memory directory (local git repository, no remote)
   --state    scratch, cursors, scheduler bookkeeping (default ~/.local/state/agent-swarm/<project>)
   --project-state  the project's state directory, shared by the superagent and every lead: where each publishes its spend,
              so [budget] project_daily_cost can add it up (default ~/.local/state/agent-swarm/<project>)
-  --matrix   koushi (default): the Koushi command-line client; console: type messages on the terminal
+  --matrix   koushi: the Koushi command-line client; appservice: the project's own homeserver pushes to this program;
+             console: type messages on the terminal. Default: matrix.backend of project.toml (koushi)
   --check    load the configuration, print what was found, exit
   --reindex  rebuild the memory's full-text index, exit
   --role     superagent (default) or lead
@@ -40,7 +40,7 @@ const USAGE = `superagent --config <dir> --memory <dir> [--state <dir>] [--matri
 async function main() {
   const { values: v } = parseArgs({
     options: {
-      config: { type: "string" }, memory: { type: "string" }, state: { type: "string" }, "project-state": { type: "string" }, matrix: { type: "string", default: "koushi" },
+      config: { type: "string" }, memory: { type: "string" }, state: { type: "string" }, "project-state": { type: "string" }, matrix: { type: "string" },
       role: { type: "string", default: "superagent" }, lead: { type: "string" }, "superagent-memory": { type: "string" },
       dispatcher: { type: "boolean" }, approve: { type: "string" }, "dispatcher-dir": { type: "string" },
       check: { type: "boolean" }, reindex: { type: "boolean" }, "workers-stub": { type: "boolean" }, help: { type: "boolean", short: "h" },
@@ -82,12 +82,10 @@ async function main() {
     return;
   }
   const stateDir = v.state ?? join(homedir(), ".local", "state", "agent-swarm", cfg.project.name);
-  const m = cfg.project.matrix;
-  const matrix = v.matrix === "console"
-    ? new ConsoleMatrix({ roomId: m.ownerRoom, ownerId: m.ownerId })
-    : new KoushiCli({ command: m.command, accountId: m.accountId });
+  const matrix = makeMatrix({ project: cfg.project, stateDir, override: v.matrix });
+  await matrix.start?.();
   const d = new Daemon({ configDir: v.config, memoryDir: v.memory, stateDir, projectStateDir: v["project-state"] ?? join(homedir(), ".local", "state", "agent-swarm", cfg.project.name), matrix, workers: v["workers-stub"] ? stubWorkers : v["dispatcher-dir"] ? new DispatcherClient({ dir: v["dispatcher-dir"] }) : undefined, ghTimeoutMs: process.env.SUPERAGENT_GH_TIMEOUT_S ? Number(process.env.SUPERAGENT_GH_TIMEOUT_S) * 1000 : undefined });
-  const quit = async () => { await d.stop(); process.exit(0); };
+  const quit = async () => { await d.stop(); await matrix.stop?.(); process.exit(0); };
   process.on("SIGTERM", quit);
   process.on("SIGINT", quit);
   await d.start();
@@ -115,17 +113,15 @@ async function leadMain(v: { config: string; memory?: string; state?: string; "p
     console.log(`indexed ${m.reindex()} files`);
     return;
   }
-  const m = cfg.project.matrix;
-  const matrix = v.matrix === "console"
-    ? new ConsoleMatrix({ roomId: m.ownerRoom, ownerId: m.ownerId })
-    : new KoushiCli({ command: m.command, accountId: lead.accountId ?? m.accountId });
+  const stateDir = v.state ?? leadStateDir(homedir(), cfg.project.name, v.lead);
+  const matrix = makeMatrix({ project: cfg.project, stateDir, override: v.matrix, lead });
+  await matrix.start?.();
   const d = new LeadDaemon({
-    configDir: v.config, lead: v.lead, memoryDir, superagentMemory, matrix,
-    stateDir: v.state ?? leadStateDir(homedir(), cfg.project.name, v.lead),
+    configDir: v.config, lead: v.lead, memoryDir, superagentMemory, matrix, stateDir,
     projectStateDir: v["project-state"] ?? join(homedir(), ".local", "state", "agent-swarm", cfg.project.name),
     ghTimeoutMs: process.env.SUPERAGENT_GH_TIMEOUT_S ? Number(process.env.SUPERAGENT_GH_TIMEOUT_S) * 1000 : undefined,
   });
-  const quit = async () => { await d.stop(); process.exit(0); };
+  const quit = async () => { await d.stop(); await matrix.stop?.(); process.exit(0); };
   process.on("SIGTERM", quit);
   process.on("SIGINT", quit);
   await d.start();

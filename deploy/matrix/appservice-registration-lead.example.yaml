@@ -1,0 +1,13 @@
+# A lead's application service registration (one per lead). Placeholders only; see appservice-registration.example.yaml.
+id: agent-swarm-lead-a
+url: http://127.0.0.1:9011            # a port of its own; must match the lead's `listen` in leads/<name>.toml
+as_token: REPLACE_WITH_ANOTHER_RANDOM_AS_TOKEN
+hs_token: REPLACE_WITH_ANOTHER_RANDOM_HS_TOKEN
+sender_localpart: lead-a
+rate_limited: false
+namespaces:
+  users:
+    - exclusive: true
+      regex: '@lead-a:example\.org'
+  aliases: []
+  rooms: []

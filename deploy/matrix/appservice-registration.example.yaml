@@ -1,0 +1,26 @@
+# The superagent's application service registration. Placeholders only.
+# Give it to the server from the admin room:
+#   !admin appservices register
+#   ```yaml
+#   <this file, with the tokens filled in>
+#   ```
+# Make the tokens with `openssl rand -hex 32` (two different ones). The program reads them from the environment
+# variables named in project.toml ([matrix.appservice] as_token_env / hs_token_env), never from the configuration.
+#
+# One registration per resident program. This one is the superagent's: its own id, and the worker slot accounts
+# (the superagent places workers, so it is the one that invites and joins them). Each lead has a registration of its
+# own, appservice-registration-lead.example.yaml, because the server pushes to one URL per registration.
+id: agent-swarm-superagent
+url: http://127.0.0.1:9010            # where the superagent program listens; must match [matrix.appservice] listen
+as_token: REPLACE_WITH_RANDOM_AS_TOKEN
+hs_token: REPLACE_WITH_RANDOM_HS_TOKEN
+sender_localpart: superagent
+rate_limited: false
+namespaces:
+  users:
+    - exclusive: true
+      regex: '@superagent:example\.org'
+    - exclusive: true
+      regex: '@[^:]+-w[0-9]+:example\.org'   # slot accounts, e.g. @mac1-w1:example.org
+  aliases: []
+  rooms: []

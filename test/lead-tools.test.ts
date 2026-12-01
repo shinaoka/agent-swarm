@@ -10,7 +10,7 @@ import { systemClock } from "../src/util.js";
 
 /** The lead's tools, exactly. Adding one here is a design decision, not a refactor. */
 const LEAD_TOOLS = [
-  "ci_logs", "config_read", "gh", "matrix_read", "matrix_send", "memory_read", "memory_search", "memory_write", "pr_merge", "pr_read",
+  "ci_logs", "config_read", "gh", "matrix_read", "matrix_send", "memory_read", "memory_search", "memory_write", "owner_confirm", "pr_merge", "pr_read",
   "repo_read", "scratch_read", "scratch_write", "subagent_start", "task_add", "task_plan", "task_query", "task_update", "upstream_request", "worker_request",
 ];
 
@@ -77,7 +77,7 @@ describe("the lead's tool list", () => {
       gh: {} as any, subagents: {} as any, onOwnerReply: () => {},
     };
     expect(buildTools(ctx).map((t) => t.name).sort()).toEqual(
-      ["config_read", "gh", "matrix_read", "matrix_send", "memory_read", "memory_search", "memory_write", "scratch_read", "scratch_write", "subagent_start", "task_add", "task_plan", "task_query", "task_update"],
+      ["config_read", "gh", "matrix_read", "matrix_send", "memory_read", "memory_search", "memory_write", "owner_confirm", "scratch_read", "scratch_write", "subagent_start", "task_add", "task_plan", "task_query", "task_update"],
     );
   });
 });
@@ -168,7 +168,7 @@ describe("what the lead's tools can do", () => {
     expect(ctx.posted).toEqual([]);
   });
 
-  it("upstream_request: a request in #sir that wakes the upstream lead, and a linked waiting step; the upstream ledger is not faked", async () => {
+  it("upstream_request: a request in #sir that wakes the upstream lead, and a linked waiting step; the upstream step is added by the upstream lead's own program", async () => {
     const ctx = leadCtx();
     ctx.ledger.createPlan({ title: "mine", steps: [{ title: "needs upstream", done_when: { type: "owner_confirms" } }] }, "lead:demo");
     const out = JSON.parse((await call(ctx, "upstream_request", { repo: "org/up", to: "@up:x", title: "expose X", brief: "I need X", done_when: { type: "issue_closed", repo: "org/up", issue: 7 }, blocks: "p1.1" })).content[0].text);
@@ -177,10 +177,11 @@ describe("what the lead's tools can do", () => {
     expect(sent[0]).toMatchObject({ roomId: "!owner:x", mentions: ["@up:x"] });
     expect(sent[0].threadRoot).toBeUndefined();
     const step = ctx.ledger.step(out.my_waiting_step)!;
-    expect(step).toMatchObject({ state: "waiting", owner_of_step: "upstream:org/up", done_when: { type: "issue_closed", issue: 7 } });
+    expect(step).toMatchObject({ state: "waiting", owner: "lead:demo", waiting: { on: expect.stringContaining("org/up") }, parent: "p1.1", done_when: { type: "issue_closed", issue: 7 } });
     expect(step.links).toContain(`upstream-request:org/up:${out.requested}`);
     expect(ctx.ledger.step("p1.1")!.links).toContain(`waits-for:${step.id}`);
-    expect(out.upstream_ledger_step).toMatch(/not created/);
+    expect(out.upstream_ledger_step).toMatch(/upstream lead's program adds/);
+    expect((sent[0] as any).body).toMatch(/^lead-input: upstream-request\n\{/);
   });
 
   it("upstream_request refuses a repository that is not upstream, and does not leave a step behind when the send fails", async () => {
@@ -245,8 +246,8 @@ describe("what the lead's tools can do", () => {
     const ctx = leadCtx();
     await call(ctx, "task_plan", { title: "p", steps: [{ title: "s", done_when: { type: "owner_confirms" } }] });
     const [step] = ctx.ledger.steps();
-    expect(step.owner_of_step).toBe("lead:demo");
-    expect(ctx.ledger.events().every((e: any) => e.actor === "lead:demo")).toBe(true);
+    expect(step.owner).toBe("lead:demo");
+    expect(ctx.ledger.events().filter((e: any) => e.type !== "schema").every((e: any) => e.actor === "lead:demo")).toBe(true);
     await expect(call(ctx, "task_update", { step: step.id, to: "done" })).rejects.toThrow();
   });
 

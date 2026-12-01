@@ -35,8 +35,9 @@ ball. Scheduled patrols wake agents only when something changed.
 | leads | the same harness in a lead role: own memory and ledger, read code, ask for workers; no shell |
 | dispatcher | a small program, the only holder of `agentd` keys; checks who may start what |
 | `agentd` | a minimal daemon that keeps CLI agents running in terminals; reached over SSH |
-| workers | ordinary CLI agents, each with its own Matrix account through Koushi |
-| Koushi | holds the Matrix accounts and wakes agents |
+| workers | ordinary CLI agents, each with its own Matrix account on the project's server |
+| Matrix server | the project's own Tuwunel on the superagent's machine (`deploy/matrix/`); the superagent and the leads are its application services |
+| Koushi | the owner's client; until the server is up, also the agents' long-poll feed |
 | project configuration | a private git repository: purpose, rules, schedules, machines |
 | memory | a local git repository written by the superagent, kept forever |
 
@@ -80,9 +81,27 @@ npm start -- --config /tmp/demo-config --memory /tmp/demo-memory --check
 # `@c1 text` writes into the thread whose root is $c1; replies are printed):
 npm start -- --config /tmp/demo-config --memory /tmp/demo-memory --matrix console
 
-# With Matrix: needs the Koushi command-line client (`koushi`) on PATH, signed in as the superagent's account
+# With Matrix through Koushi (the default): needs the Koushi command-line client (`koushi`) on PATH, signed in as the superagent's account
 npm start -- --config /tmp/demo-config --memory /tmp/demo-memory
+
+# With Matrix as an application service of the project's own server (set it up with deploy/matrix/README.md):
+# `[matrix] backend = "appservice"` in project.toml, or --matrix appservice; AS_TOKEN and HS_TOKEN in the environment
+npm start -- --config /tmp/demo-config --memory /tmp/demo-memory --matrix appservice
 ```
+
+### The appservice
+
+`src/matrix/appservice.ts` implements the Matrix port against the project's own homeserver, selected by `matrix.backend`
+(the Koushi long-poll stays the default and keeps working behind the same port). The server pushes transactions to a
+small HTTP server of this program on localhost (`PUT /_matrix/app/v1/transactions/{txnId}`, checked with the `hs_token`,
+handled once per transaction id, persisted under `<state>/appservice/` so a restart replays nothing twice and loses
+nothing). A message wakes the agent only if its `m.mentions.user_ids` names it (never inferred from a reply), and only
+if the sender is on the agent's list and within its wake budget; all of that is decided in `src/matrix/wake.ts` before
+anything reaches a model. It sends with the `as_token` and `user_id=`, as itself or as any user of its namespace, always
+with explicit `m.mentions`. Rooms it creates have no encryption. Each run's log in the memory has a
+`mention-to-run: <n> ms` line: the time from the push to the start of the run. One registration per resident program
+(the superagent's, and one per lead); see `deploy/matrix/` for the server, the registration files and `CHECK.md`, the
+checklist to run by hand against the real server.
 
 ### Starting a lead
 
@@ -90,7 +109,7 @@ A lead is the same program started with another role: responsible for one group 
 and its own task ledger. Its tools are `matrix_read`; `matrix_send` (a reply in the thread it was woken in, or with `report: true` a new message in `#sir`: a lead posts its results itself); `repo_read`,
 `pr_read` (diff, review comments and threads) and `ci_logs` on its repositories and its upstream; `gh` (read on its repositories and its upstream; write on its own
 repositories only: comment, label, create/edit/close issues and PRs, tags, releases; never merge, review or delete); `task_*` and `memory_*` on its own ledger and memory; `scratch_*`;
-`config_read`; `subagent_start`; `worker_request`; `pr_merge`; `upstream_request` (a request in `#sir` that wakes the upstream lead, and a linked
+`config_read`; `subagent_start`; `worker_request`; `pr_merge`; `upstream_request` (a request in `#sir` that wakes the upstream lead, whose program adds a step "requested by ..." to the upstream lead's own ledger, and a linked
 `waiting` step in its own ledger). No shell, and no `worker_spawn`: only the superagent
 starts workers. `worker_request` (kind, repo, step, priority 1 to 9, brief) posts in `#sir` mentioning the superagent and records an event on the lead's own ledger. `pr_merge` merges a PR of its own repositories with the repository's own method; GitHub's rules decide and a refusal comes back with its reason.
 Describe the lead in `leads/<name>.toml` (see `examples/config/leads/lead-a.toml`: `name`, `repos`, `upstream`, `model`,
@@ -114,11 +133,11 @@ workers; anyone else is not answered; Koushi's wake filter is the hard boundary,
 program when its work can move**: its own ten-minute check wakes it for a step that became `ready` and for what is
 stalled, and `wakeForWorker`, `wakeForPatrol` and `wakeForStep` (three entry points, in `src/lead.ts`; the step reasons share `wakeForStep`, and all ready work shares one lane) wake it for a
 worker that finished or died, a patrol change, and a step whose ball came back, whose worker request was answered or
-that got a GitHub event. The last three are wired but nothing calls them until the ledger v2 lands. Every open issue and
+that got a GitHub event. The last three are wired but nothing calls them yet (the worker and GitHub plumbing of items 2 and 3). Every open issue and
 every red CI on a default branch of its repositories is its work: the ten-minute check lists those that no ledger step names (at most every thirty minutes, an item once a day) and wakes it with them. No plan needs the owner's approval.
 
 It learns from messages on the same lane. A message whose first line is `lead-input: debrief <job>` (a worker's report),
-`lead-input: patrol-diff <gate>` (the difference a gate found) or `lead-input: worker-event <finished|died> <worker>` is recorded in its memory; any other message is a
+`lead-input: patrol-diff <gate>` (the difference a gate found) `lead-input: worker-event <finished|died> <worker>` is recorded in its memory, and `lead-input: upstream-request` (another lead's request; the body is one JSON line) is entered by its program as a step in its own ledger, once, when the repository is one of its own; any other message is a
 question or report and is answered in its thread.
 
 ### Worker requests and the dispatch lane
@@ -233,6 +252,29 @@ Tests: `npm test` runs `agentd` against a fake tmux (`test/agentd/fake-tmux.ts`)
 no test needs `tmux` and none is skipped when it is absent. The real tmux calls (`-t =name:` targets, `list-panes -F`, the
 config) are therefore not exercised by the suite; try the commands above once on each machine.
 
+### The task ledger (ledger v2)
+
+Every agent keeps one ledger, `tasks/events.jsonl` in its own memory, append only; the program writes it and the model
+reaches it only through `task_*`. **The program stores decisions and derives state.** A step has `id`, `plan`, `title`,
+`owner`, `kind`, `handle`, `after`, `done_when`, `artifacts`, `waiting {on, until}`, `parked {reason, review_at}`,
+`dropped {reason}`, `parent`, `lane`, `notes` and any `extra` fields. `ready`, `review`, `done` and who holds the ball are
+derived from the handles and what the last check saw (`task_query` views `steps` and `ball`); `done` is written only by
+the program, with evidence. A worker that no longer runs passes the ball to the step's owner. The program refuses a wait
+without `until`, a park without `review_at`, a drop without a reason, and any model's `done`; it reports an
+`issue_closed` step whose PR has no closing reference, re-checks a parent when its child is done, and reports a lead's
+ready step that has neither a worker nor a worker request.
+
+**Kinds are files.** `kinds/<kind>.toml` in the framework (`pr`, `issue`, `release`, `job`, `gate`, `decision`) and in the
+project's configuration directory (`<config>/kinds/`, which wins on a name clash; see `examples/config/kinds/`). A kind
+declares the handle's fields (`"string"`, `"integer"`, with `?` for optional), what the program observes through it
+(`observe`: `pr`, `issue`, `worker`), what `done_when` may say, and a default. A step whose kind has no file, or a
+malformed one, is refused with the reason. `done_when: {type: "children_done"}` makes an umbrella: done when every step
+that names it as `parent` is done, in this ledger or in a lead's (`parent: "sa:<id>"`).
+
+The superagent opens each lead's ledger (`<project>-lead-<name>/tasks/events.jsonl`) through `LedgerView`, a class with
+no write method, and reads it for umbrellas and `task_query view=leads`. Migrating a phase-1 ledger needs no step: see
+"Ledger v2" in `docs/design.md` (the reader accepts both forms; the first write appends a `schema` event).
+
 ### The worker runner
 
 `worker-runner` (`dist/runner/cli.js`) is what `agentd` starts for a Claude Code worker, in the slot's directory. A worker in an
@@ -279,11 +321,13 @@ notifications, `--dangerously-load-development-channels`) is gone.
 | `src/daemon.ts` | the resident program: Matrix feed, scheduler, ledger checks, lanes |
 | `src/lanes.ts`, `src/session.ts`, `src/run.ts` | one run per lane; context assembly; the agent loop with budget, acknowledgement, steering, hand-over, idle end |
 | `src/tools/` | the superagent's fixed tools (no shell) |
-| `src/ledger/` | event log, state cache, rules, condition checks, stall check, morning digest |
+| `src/ledger/` | the ledger (append-only log, replayed in memory), kinds, derivation of state and ball, condition checks, stall check, morning digest, read-only views of the leads' ledgers |
+| `kinds/` | the framework's kinds: `pr`, `issue`, `release`, `job`, `gate`, `decision` |
 | `src/scheduler.ts`, `src/gates/` | `schedules/*.toml`, gates, `github-patrol` |
 | `src/subagents.ts` | child runs from `subagents/<role>.toml` |
 | `src/dispatcher/` | the dispatcher: `dispatch.toml` and its rules, the socket and audit, the Koushi owner client, `agentd` over SSH, provisioning, the superagent's client |
 | `src/agentd/` | `agentd`: command parsing, `workers.toml`, the tmux runner, the disk record, `serve-ssh` |
 | `src/lead.ts` | the lead role: memory guard, who may wake it, intake, the program's wakes (`wakeFor*`) and its ten-minute check |
 | `src/memory.ts` | the memory layout and its full-text index |
-| `src/matrix/` | the Matrix interface; Koushi's command-line client; a console stand-in |
+| `src/matrix/` | the Matrix interface; the appservice (`appservice.ts`, `wake.ts`); Koushi's command-line client; a console stand-in |
+| `deploy/` | launchd and systemd units for the programs; `deploy/matrix/`: the homeserver (build, config, registrations, check list) |
