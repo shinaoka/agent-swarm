@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { JsonState, SpendData } from "./state.js";
 import { Clock, dateOf, ensureDir, writeJson } from "./util.js";
@@ -6,7 +6,7 @@ import { Clock, dateOf, ensureDir, writeJson } from "./util.js";
 /** A refused model run, and which budget refused it: the agent's own or the project's. */
 export interface Refusal {
   scope: "agent" | "project";
-  /** Says which budget and its limit, e.g. `this agent's daily cost ceiling (20) is reached`. */
+  /** Says which budget and its limit, e.g. `lead-docs reached its daily cost limit (20)`. */
   message: string;
 }
 
@@ -20,7 +20,11 @@ export interface SharedSpend {
 
 /** What one agent has spent today: model cost over all its runs, and subagents started per thread. Resets when the UTC day changes. */
 export class Spend {
-  constructor(private state: JsonState<SpendData>, private clock: Clock, private shared?: SharedSpend) {}
+  /** `onError` receives a failure to publish the cost to the project; the cost is saved locally before that, so the run goes on. */
+  constructor(private state: JsonState<SpendData>, private clock: Clock, private shared?: SharedSpend, private onError: (msg: string) => void = (m) => console.error(m), private name?: string) {}
+
+  /** Who is named in a refusal: the agent's id (`superagent`, `lead-<id>`), or "this agent" when it runs without a project. */
+  private get who(): string { return this.name ?? this.shared?.agent ?? "this agent"; }
 
   private today(): SpendData {
     const v = this.state.value;
@@ -35,8 +39,10 @@ export class Spend {
     v.cost += cost;
     this.state.save();
     if (this.shared) {
-      ensureDir(join(this.shared.dir, "spend"));
-      writeJson(join(this.shared.dir, "spend", `${this.shared.agent}.json`), { day: v.day, cost: v.cost });
+      try {
+        ensureDir(join(this.shared.dir, "spend"));
+        writeJson(join(this.shared.dir, "spend", `${this.shared.agent}.json`), { day: v.day, cost: v.cost });
+      } catch (e) { this.onError(`could not publish ${this.shared.agent}'s cost to the project: ${e}`); }
     }
   }
 
@@ -68,7 +74,7 @@ export class Spend {
    * The agent's own budget is named first when both are reached.
    */
   refusal(limit: number, projectLimit?: number): Refusal | undefined {
-    if (this.reached(limit)) return { scope: "agent", message: `this agent's daily cost ceiling (${limit}) is reached` };
+    if (this.reached(limit)) return { scope: "agent", message: `${this.who} reached its daily cost limit (${limit})` };
     if (projectLimit !== undefined && this.projectCost >= projectLimit) return { scope: "project", message: `the project's daily cost ceiling (${projectLimit}) is reached` };
     return undefined;
   }
@@ -82,9 +88,19 @@ export class Spend {
     return true;
   }
 
-  /** True for exactly one agent per day, over all of the project's agents: that one tells the owner the project ceiling was reached. */
+  /** Take the notice back after the owner could not be told, so a later attempt may tell. */
+  releaseNotice(): void {
+    this.today().notified = false;
+    this.state.save();
+  }
+
+  private projectMarker(): string { return join(this.shared!.dir, "spend", `project-notified-${dateOf(this.clock())}`); }
+
+  /**
+   * True for exactly one agent per day, over all of the project's agents: that one tells the owner the project ceiling was reached.
+   * Only "the marker exists" (EEXIST) means another agent won; any other failure is thrown.
+   */
   firstProjectNotice(): boolean {
-    const day = dateOf(this.clock());
     if (!this.shared) {
       const v = this.today();
       if (v.projectNotified) return false;
@@ -92,8 +108,21 @@ export class Spend {
       this.state.save();
       return true;
     }
+    // ensureDir is outside the EEXIST test: mkdir also says EEXIST when a file is in the way, and that is not "someone else won".
     ensureDir(join(this.shared.dir, "spend"));
-    try { writeFileSync(join(this.shared.dir, "spend", `project-notified-${day}`), "", { flag: "wx" }); return true; } catch { return false; }
+    try {
+      writeFileSync(this.projectMarker(), "", { flag: "wx" });
+      return true;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "EEXIST") return false;
+      throw e;
+    }
+  }
+
+  /** Take the project notice back after the owner could not be told: the next agent to meet the ceiling tells them. */
+  releaseProjectNotice(): void {
+    if (!this.shared) { this.today().projectNotified = false; this.state.save(); return; }
+    rmSync(this.projectMarker(), { force: true });
   }
 
   /** Count one subagent for the thread; false (and no count) when the thread is at `limit` today. */

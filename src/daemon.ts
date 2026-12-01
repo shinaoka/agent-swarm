@@ -104,7 +104,7 @@ export class Daemon {
     this.memory.init();
     this.ledger = new Ledger(o.memoryDir, this.clock);
     this.cursors = cursorState(o.stateDir);
-    this.spend = new Spend(spendState(o.stateDir), this.clock, o.projectStateDir ? { dir: o.projectStateDir, agent: "superagent" } : undefined);
+    this.spend = new Spend(spendState(o.stateDir), this.clock, o.projectStateDir ? { dir: o.projectStateDir, agent: "superagent" } : undefined, (m) => this.log(m), "superagent");
     this.threadLog = new ThreadLog(o.stateDir);
     this.gh = o.gh ?? new GhCli(o.ghTimeoutMs);
     for (const i of this.memory.instructions()) this.ownerEventIds.add(i.event_id);

@@ -184,7 +184,7 @@ export class LeadDaemon {
     for (const i of this.memory.instructions()) this.ownerEventIds.add(i.event_id);
     this.ledger.ownerEvents = (id) => this.ownerEventIds.has(id);
     this.cursors = cursorState(o.stateDir);
-    this.spend = new Spend(spendState(o.stateDir), this.clock, o.projectStateDir ? { dir: o.projectStateDir, agent: `lead-${o.lead}` } : undefined);
+    this.spend = new Spend(spendState(o.stateDir), this.clock, o.projectStateDir ? { dir: o.projectStateDir, agent: `lead-${o.lead}` } : undefined, (m) => this.log(m), `lead-${o.lead}`);
     this.threadLog = new ThreadLog(o.stateDir);
     this.gh = o.gh ?? new GhCli(o.ghTimeoutMs);
     this.resolve = o.resolveModel ?? ((spec) => defaultResolveModel(spec, this.cfg.project.custom));
@@ -421,9 +421,17 @@ export class LeadDaemon {
 
   /** The owner hears once a day, from whichever agent meets the project ceiling first. */
   private async noticeProjectCeiling(message: string): Promise<void> {
-    if (!this.spend.firstProjectNotice()) return;
-    const m = this.cfg.project.matrix;
-    await this.o.matrix.send({ roomId: m.ownerRoom, body: `${message[0].toUpperCase()}${message.slice(1)} (spent ${this.spend.projectCost.toFixed(2)}). No agent starts more model runs today; messages sent until tomorrow are not answered.`, mentions: [m.ownerId] }).catch((e) => this.log(`could not tell the owner about the project ceiling: ${e}`));
+    let taken = false;
+    try {
+      if (!this.spend.firstProjectNotice()) return;
+      taken = true;
+      const m = this.cfg.project.matrix;
+      await this.o.matrix.send({ roomId: m.ownerRoom, body: `${message[0].toUpperCase()}${message.slice(1)} (spent ${this.spend.projectCost.toFixed(2)}). No agent starts more model runs today; messages sent until tomorrow are not answered.`, mentions: [m.ownerId] });
+    } catch (e) {
+      this.log(`could not tell the owner about the project ceiling: ${e}`);
+      // Not told: give the notice back so the next refusal tries again.
+      if (taken) { try { this.spend.releaseProjectNotice(); } catch (e2) { this.log(`could not release the project notice: ${e2}`); } }
+    }
   }
 
   private async run(lane: string, first: InboundItem[], inbox: Inbox<InboundItem>): Promise<void> {

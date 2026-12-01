@@ -65,12 +65,19 @@ export function buildContext(d: Pick<SessionDeps, "memory" | "ledger" | "threadL
 
 /** Tell the owner, once a day, that the cost ceiling stops model runs. */
 async function noticeCeiling(d: SessionDeps, r: Refusal): Promise<void> {
-  if (!(r.scope === "project" ? d.spend.firstProjectNotice() : d.spend.firstNotice())) return;
+  const project = r.scope === "project";
+  let taken = false;
   try {
+    if (!(project ? d.spend.firstProjectNotice() : d.spend.firstNotice())) return;
+    taken = true;
     const m = d.getConfig().project.matrix;
     const spent = r.scope === "project" ? d.spend.projectCost : d.spend.cost;
     await d.matrix.send({ roomId: m.ownerRoom, body: `${r.message[0].toUpperCase()}${r.message.slice(1)} (spent ${spent.toFixed(2)}). ${r.scope === "project" ? "No agent starts more" : "I start no more"} model runs today; messages sent until tomorrow are not answered.`, mentions: [m.ownerId] });
-  } catch (e) { d.log(`could not tell the owner about the cost ceiling: ${e}`); }
+  } catch (e) {
+    d.log(`could not tell the owner about the cost ceiling: ${e}`);
+    // Not told: give the notice back so a later refusal tries again.
+    if (taken) { try { project ? d.spend.releaseProjectNotice() : d.spend.releaseNotice(); } catch (e2) { d.log(`could not release the cost notice: ${e2}`); } }
+  }
 }
 
 /** Make the function the lanes call: one run, from context assembly to its log. */

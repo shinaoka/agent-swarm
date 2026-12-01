@@ -1,9 +1,9 @@
-import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
+import { rmSync, mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { Daemon } from "../src/daemon.js";
 import { LeadDaemon } from "../src/lead.js";
-import { leadBudget, parseProject } from "../src/config.js";
+import { leadBudget, leadBudgetProblems, loadConfig, parseProject } from "../src/config.js";
 import { Spend } from "../src/spend.js";
 import { spendState } from "../src/state.js";
 import { FakeGh, FakeMatrix, faux, makeConfigDir, router, tmp } from "./helpers.js";
@@ -55,7 +55,7 @@ describe("budgets are per agent", () => {
     await l.d.handleMention(ask(l.matrix, "$l1"));
     await l.d.lanes.idle();
     expect(l.matrix.sent).toHaveLength(1);
-    expect(l.matrix.sent[0].body).toBe("I cannot answer today: this agent's daily cost ceiling (5) is reached.");
+    expect(l.matrix.sent[0].body).toBe("I cannot answer today: lead-demo reached its daily cost limit (5).");
     // The superagent's own count is untouched and it still runs.
     expect(superagent.spend.cost).toBe(0);
     await superagent.handleMention(sa.incoming("$s1", "hello"));
@@ -146,7 +146,7 @@ describe("project_daily_cost", () => {
     b.add(2);
     expect(a.refusal(100, 5)).toEqual({ scope: "project", message: "the project's daily cost ceiling (5) is reached" });
     // the agent's own budget is named first when both are reached
-    expect(a.refusal(3, 5)).toMatchObject({ scope: "agent", message: "this agent's daily cost ceiling (3) is reached" });
+    expect(a.refusal(3, 5)).toMatchObject({ scope: "agent", message: "superagent reached its daily cost limit (3)" });
     expect(JSON.parse(readFileSync(join(dir, "spend", "lead-x.json"), "utf8"))).toEqual({ day: "2026-05-01", cost: 2 });
   });
 
@@ -173,10 +173,87 @@ describe("project_daily_cost", () => {
     const l = lead("demo");
     const start = (d: { subagents: { start(a: any): Promise<string> } }) => d.subagents.start({ role: "reviewer", task: "t", repo: "org/repo", pr: 1, parentRun: "r" });
     l.d.spend.add(3);
-    await expect(start(l.d)).rejects.toThrow("refused: this agent's daily cost ceiling (3) is reached; no model runs until tomorrow");
+    await expect(start(l.d)).rejects.toThrow("refused: lead-demo reached its daily cost limit (3); no model runs until tomorrow");
     superagent.spend.add(7);
     const other = lead("other");
     await expect(start(other.d)).rejects.toThrow("refused: the project's daily cost ceiling (10) is reached; no model runs until tomorrow");
     f.reg.unregister();
   });
 });
+
+describe("review fixes", () => {
+  const clock = () => new Date("2026-05-01T10:00:00Z");
+  const marker = (dir: string) => join(dir, "spend", "project-notified-2026-05-01");
+
+  it("the owner notice is released when the send fails, so a later refusal tells the owner", async () => {
+    const f = faux();
+    const { superagent, sa, lead, projectStateDir } = agents(f, "[budget]\ndaily_cost = 100\nproject_daily_cost = 10\n", clock);
+    const a = lead("demo");
+    router(f, { parent: [] });
+    superagent.spend.add(10);
+    const realSend = sa.send.bind(sa);
+    let fail = true;
+    sa.send = async (r) => { if (fail) throw new Error("matrix down"); return realSend(r); };
+    await superagent.handleMention(sa.incoming("$s1", "hello"));
+    await superagent.lanes.idle();
+    expect(sa.sent).toHaveLength(0);
+    expect(existsSync(marker(projectStateDir))).toBe(false); // released
+    fail = false;
+    await superagent.handleMention(sa.incoming("$s2", "again"));
+    await superagent.lanes.idle();
+    expect(sa.sent).toHaveLength(1);
+    expect(sa.sent[0].body).toContain("The project's daily cost ceiling (10) is reached");
+    expect(existsSync(marker(projectStateDir))).toBe(true); // kept after a successful send
+    // The lead's path releases too.
+    a.matrix.send = async () => { throw new Error("matrix down"); };
+    rmSyncMarker(projectStateDir);
+    await a.d.handleMention(ask(a.matrix, "$a1"));
+    await a.d.lanes.idle();
+    expect(existsSync(marker(projectStateDir))).toBe(false);
+    f.reg.unregister();
+  });
+
+  it("only EEXIST means another agent won the project notice; other errors are thrown", () => {
+    const dir = tmp();
+    const mk = (agent: string, d = dir) => new Spend(spendState(tmp()), clock, { dir: d, agent });
+    const a = mk("superagent");
+    expect(a.firstProjectNotice()).toBe(true);
+    expect(mk("lead-x").firstProjectNotice()).toBe(false); // EEXIST: someone else won
+    a.releaseProjectNotice();
+    expect(mk("lead-x").firstProjectNotice()).toBe(true);
+    // The spend directory cannot be created (a file is in the way): ENOTDIR is thrown, not read as "someone else won".
+    const blocked = tmp();
+    writeFileSync(join(blocked, "spend"), "x");
+    expect(() => mk("superagent", blocked).firstProjectNotice()).toThrow(/ENOTDIR|EEXIST/);
+  });
+
+  it("a failure to publish the cost is reported, and the cost stays saved", () => {
+    const blocked = tmp();
+    writeFileSync(join(blocked, "spend"), "x");
+    const errors: string[] = [];
+    const state = spendState(tmp());
+    const s = new Spend(state, clock, { dir: blocked, agent: "lead-x" }, (m) => errors.push(m));
+    expect(() => s.add(2)).not.toThrow();
+    expect(s.cost).toBe(2);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain("could not publish lead-x's cost to the project");
+  });
+
+  it("the refusal names the agent", () => {
+    const s = new Spend(spendState(tmp()), clock, { dir: tmp(), agent: "lead-docs" });
+    s.add(4);
+    expect(s.refusal(4)).toEqual({ scope: "agent", message: "lead-docs reached its daily cost limit (4)" });
+  });
+
+  it("a [budget.lead.<name>] without a configured lead is an error", () => {
+    const dir = config("[budget]\ndaily_cost = 5\n[budget.lead.demo]\ndaily_cost = 1\n[budget.lead.typo]\ndaily_cost = 2\n");
+    const cfg = loadConfig(dir);
+    expect(leadBudgetProblems(dir, cfg.project)).toEqual([
+      `config: [budget.lead.typo] names a lead that is not configured (no ${join(dir, "leads", "typo.toml")}); it applies to nothing`,
+    ]);
+    const ok = config("[budget]\ndaily_cost = 5\n[budget.lead.demo]\ndaily_cost = 1\n");
+    expect(leadBudgetProblems(ok, loadConfig(ok).project)).toEqual([]);
+  });
+});
+
+function rmSyncMarker(dir: string): void { rmSync(join(dir, "spend", "project-notified-2026-05-01"), { force: true }); }

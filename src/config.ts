@@ -308,6 +308,16 @@ export function parseLead(id: string, text: string, project: ProjectConfig): Lea
   return { id, name: req(t.name, `${id}: name`), repos, upstream, model: req(t.model, `${id}: model`), askers: list(t.askers, "askers"), ...(t.account_id ? { accountId: String(t.account_id) } : {}) };
 }
 
+/** `[budget.lead.<name>]` tables that name a lead with no `leads/<name>.toml`: they apply to nothing, so they are errors. */
+export function unconfiguredLeadBudgets(dir: string, project: ProjectConfig): string[] {
+  return Object.keys(project.budget.lead).filter((id) => !existsSync(join(dir, "leads", `${id}.toml`)));
+}
+
+/** One line per such table, for `--check` and for startup. */
+export function leadBudgetProblems(dir: string, project: ProjectConfig): string[] {
+  return unconfiguredLeadBudgets(dir, project).map((id) => `config: [budget.lead.${id}] names a lead that is not configured (no ${join(dir, "leads", `${id}.toml`)}); it applies to nothing`);
+}
+
 /** Load `leads/<id>.toml` of a configuration directory. */
 export function loadLead(dir: string, id: string, project: ProjectConfig): LeadConfig {
   if (!ID.test(id)) throw new Error(`config: not a lead name: ${id}`);

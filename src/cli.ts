@@ -2,7 +2,7 @@
 import { parseArgs } from "node:util";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { loadConfig } from "./config.js";
+import { loadConfig, leadBudgetProblems } from "./config.js";
 import { Daemon } from "./daemon.js";
 import { stubWorkers } from "./tools/index.js";
 import { declareProcess } from "./dispatcher/process.js";
@@ -66,12 +66,15 @@ async function main() {
   const cfg = loadConfig(v.config);
   if (leadMode) return leadMain(v as any, cfg);
   if (!v.memory) throw new Error("--memory is required");
+  const budgetProblems = leadBudgetProblems(v.config, cfg.project);
   if (v.check) {
     console.log(`project ${cfg.project.name}; model ${cfg.project.model}; rules ${cfg.rulesHash}`);
     console.log(`schedules: ${cfg.schedules.map((s) => `${s.id} (${s.schedule})`).join(", ") || "none"}`);
     console.log(`subagent roles: ${Object.keys(cfg.subagents).join(", ") || "none"}`);
+    if (budgetProblems.length) throw new Error(budgetProblems.join("\n"));
     return;
   }
+  for (const p of budgetProblems) console.error(`[superagent] ERROR ${p}`);
   if (v.reindex) {
     const m = new Memory(v.memory);
     m.init();
@@ -94,13 +97,16 @@ async function leadMain(v: { config: string; memory?: string; state?: string; "p
   const lead = loadLead(v.config, v.lead, cfg.project);
   const memoryDir = v.memory ?? leadMemoryDir(v.config, cfg.project.name, v.lead);
   const superagentMemory = [...(v["superagent-memory"] ? [v["superagent-memory"]] : []), resolve(dirname(resolve(v.config)), `${cfg.project.name}-memory`)];
+  const budgetProblems = leadBudgetProblems(v.config, cfg.project);
   if (v.check) {
     assertOwnMemory(memoryDir, superagentMemory, v.lead);
     console.log(`project ${cfg.project.name}; lead ${lead.name} (${lead.id}); model ${lead.model}`);
     console.log(`repositories: ${lead.repos.join(", ") || "none"}; upstream (read-only): ${lead.upstream.join(", ") || "none"}; askers besides the owner: ${lead.askers.join(", ") || "none"}`);
     console.log(`memory ${memoryDir}`);
+    if (budgetProblems.length) throw new Error(budgetProblems.join("\n"));
     return;
   }
+  for (const p of budgetProblems) console.error(`[lead ${v.lead}] ERROR ${p}`);
   if (v.reindex) {
     assertOwnMemory(memoryDir, superagentMemory, v.lead);
     claimMemory(memoryDir, v.lead);
