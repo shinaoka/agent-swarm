@@ -426,11 +426,13 @@ export function buildTools(ctx: ToolContext): AgentTool<any>[] {
 function matrixAndGh(ctx: ToolContext): AgentTool<any>[] {
   const tools: AgentTool<any>[] = [];
   tools.push(
-    mk("matrix_send", "Send a message. `mentions` is required: the Matrix ids to wake, [] for nobody. Without `thread` in the owner room it replies in this run's thread; in the work room it starts a new thread.",
+    mk("matrix_send", "Send a message. `mentions` is required: the Matrix ids to wake, [] for nobody. In the owner room an answer to the owner is posted at the top level (the owner reads the timeline; no `thread`), and a reply to a colleague stays in its thread; in the work room it starts a new thread.",
       Type.Object({ room: Type.String({ description: '"owner" (the owner\'s conversation: #sir, or the DM this run began in), "sir" (the shared room, whatever this run began in) or "work" (a lead\'s work room, where its job threads are; name `lead` when there are several)' }), lead: opt(Type.String({ description: "with room work: the lead's name (a, or lead:a)" })), thread: opt(Type.String()), body: Type.String(), mentions: Type.Array(Type.String(), { description: "Matrix user ids this message wakes; [] for nobody" }), needs: NEEDS }),
       async (a) => {
         const room = roomId(ctx, a.room, a.lead);
-        const thread = a.thread ?? (a.room === "owner" ? ctx.thread : undefined);
+        // The owner reads #sir and the DM as a timeline: an answer to the owner is top-level, not a thread reply. A run woken
+        // by a colleague keeps its thread (the lead follows up there).
+        const thread = a.thread ?? (a.room === "owner" && !ctx.ownerThread ? ctx.thread : undefined);
         const text = await postChecked(ctx, { roomId: room, threadRoot: thread, body: a.body, mentions: a.mentions, needs: a.needs }, a.room === "owner");
         if (a.room === "owner" && text.startsWith("sent ")) ctx.onOwnerReply();
         return text;

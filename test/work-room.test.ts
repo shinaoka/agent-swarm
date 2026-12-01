@@ -43,7 +43,7 @@ describe("the work room of the superagent", () => {
     await d.lanes.idle();
     expect(matrix.sent.map((s) => [s.roomId, s.threadRoot, s.body])).toEqual([
       ["!leadwork:x", "$job1", "Also run the linter."],
-      ["!owner:x", "$m1", "Told the worker."],
+      ["!owner:x", undefined, "Told the worker."],
     ]);
     f.reg.unregister();
   });

@@ -19,7 +19,7 @@ function boot(f: ReturnType<typeof faux>, clock?: () => Date) {
 }
 
 describe("an owner message, end to end", () => {
-  it("acknowledges, records the instruction as a plan, answers in the thread, and commits the feed cursor", async () => {
+  it("acknowledges, records the instruction as a plan, answers at the top level of #sir, and commits the feed cursor", async () => {
     const f = faux();
     const { d, matrix, memoryDir } = boot(f);
     router(f, { parent: [
@@ -32,8 +32,8 @@ describe("an owner message, end to end", () => {
     await d.lanes.idle();
 
     expect(matrix.sent.map((s) => [s.roomId, s.threadRoot, s.body, s.mentions])).toEqual([
-      ["!owner:x", "$m1", "Received, planning it.", []],
-      ["!owner:x", "$m1", "Planned as p1.", ["@owner:x"]],
+      ["!owner:x", undefined, "Received, planning it.", []],
+      ["!owner:x", undefined, "Planned as p1.", ["@owner:x"]],
     ]);
     expect(d.memory.instructions()).toMatchObject([{ event_id: "$m1", thread: "$m1", body: "please tag v1", status: "planned", plan: "p1" }]);
     expect(d.ledger.plan("p1")).toMatchObject({ thread: "$m1", instruction: "$m1" });

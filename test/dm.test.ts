@@ -147,7 +147,7 @@ describe("the superagent in a DM", () => {
     ] });
     await d.handleMention(matrix.incoming("$dm1", "what is stuck?", { sender: OWNER, room: DM, dm: true }));
     await d.lanes.idle();
-    expect(matrix.sent.map((x) => [x.roomId, x.threadRoot, x.body])).toEqual([[DM, "$dm1", "ack"], ["!owner:x", undefined, "FYI for the leads"]]);
+    expect(matrix.sent.map((x) => [x.roomId, x.threadRoot, x.body])).toEqual([[DM, undefined, "ack"], ["!owner:x", undefined, "FYI for the leads"]]);
     expect(readFileSync(join(memoryDir, "instructions.jsonl"), "utf8")).toContain('"event_id":"$dm1"');
     f.reg.unregister();
   });

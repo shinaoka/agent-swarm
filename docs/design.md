@@ -638,6 +638,10 @@ access on its own repositories.
   free-form API call are refused with the reason.
 - A lead reports in `#sir` itself: `matrix_send` replies in the thread, or with `report: true` posts a new top-level
   message in the shared room; a run the program started has no thread, so it can only report.
+- The superagent answers the owner **at the top level** of `#sir` (or of the DM), not in a thread: the owner reads the
+  timeline, and a thread's replies are easy to miss in a client. A run woken by a colleague keeps its thread (the lead
+  follows up there), and the work rooms' job threads are unchanged. `matrix_send` decides by who woke the run;
+  an explicit `thread` still wins.
 - The program wakes a lead through one scheduler (the same `Scheduler` class, one internal ten-minute job) and three
   entry points on the lead's program: `wakeForStep(stepId, reason)`, `wakeForWorker(worker, finished|died)` and
   `wakeForPatrol(gate, diff)`. All ready work (steps just settled, steps newly ready, and open issues or red default-branch CI of its repositories that no step names) goes into ONE lane, `job:work`, as one item with the ready steps oldest first, so one run decides what to do; a lane per step would start unordered parallel runs. Priority order waits for a priority field in the ledger v2 (the one place to sort is `wakeForWork`). The own-work listing runs at most every thirty minutes and repeats an item no sooner than a day. Live: step `ready`, `settled` and `stalled` (the phase-1 ledger can express them), a worker event and

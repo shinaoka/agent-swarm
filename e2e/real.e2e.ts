@@ -262,10 +262,10 @@ user = "${LEAD}"
       const [ack, handoff, request, answerAck, answer, report] = [by(/On it: lead a takes the flaky/), by(/please take the flaky test/), by(/dispatch-input: worker-request[^]*flaky/), by(/Asked for a worker\./), by(/lead-input: worker-answer/), by(/Report: here-w1/)];
       expect(sir).toHaveLength(7); // the lead makes no run, and so says nothing, for the answer "started"
       expect(shape(sir[0])).toEqual({ from: OWNER, to: [SA], thread: undefined, body: ASK1 });
-      expect(shape(ack)).toEqual({ from: SA, to: [], thread: ask, body: "On it: lead a takes the flaky test." });
-      expect(shape(handoff)).toEqual({ from: SA, to: [LEAD], thread: ask, body: `${LEAD} Lead a: please take the flaky test in org/repo (step sa:p1.1).` });
+      expect(shape(ack)).toEqual({ from: SA, to: [], thread: undefined, body: "On it: lead a takes the flaky test." });
+      expect(shape(handoff)).toEqual({ from: SA, to: [LEAD], thread: undefined, body: `${LEAD} Lead a: please take the flaky test in org/repo (step sa:p1.1).` });
       expect(shape(request)).toEqual({ from: LEAD, to: [SA], thread: undefined, body: `${SA} dispatch-input: worker-request\nlead: a\nkind: claude\nrepo: org/repo\nstep: p1.1\npriority: 3\n\n${BRIEF1}` });
-      expect(shape(answerAck)).toEqual({ from: LEAD, to: [], thread: ask, body: "Asked for a worker." });
+      expect(shape(answerAck)).toEqual({ from: LEAD, to: [], thread: handoff.event_id, body: "Asked for a worker." });
       expect(shape(answer)).toEqual({ from: SA, to: [LEAD], thread: request.event_id, body: `${LEAD} lead-input: worker-answer ${request.event_id} started\nRequest ${request.event_id} (claude for org/repo, step p1.1): worker here-w1 started. Its job thread is open in your work room with your brief: follow it there.` });
       expect(shape(report)).toEqual({ from: LEAD, to: [OWNER], thread: undefined, body: `${OWNER} Report: here-w1 finished step p1.1 in org/repo.` });
     });
@@ -465,11 +465,11 @@ user = "${LEAD}"
       } catch (e) { await diagnose(e); }
     });
 
-    it("every note is answered exactly once, in its own thread, by the superagent; none is lost, none twice", async () => {
+    it("every note is answered exactly once, at the top level of #sir, by the superagent; none is lost, none twice", async () => {
       const sir = await sirBodies();
       const acks = sir.filter((m) => /^Noted: Note [ABC]\.$/.test(m.body));
-      // B and C are answered by lanes of their own: the order of the two answers is not fixed, what each says and where is
-      expect(acks.map((m) => [m.sender, m.thread, m.body]).sort((x, y) => x[2]!.localeCompare(y[2]!))).toEqual([[SA, sent[0], "Noted: Note A."], [SA, sent[1], "Noted: Note B."], [SA, sent[2], "Noted: Note C."]]);
+      // B and C are answered by lanes of their own: the order of the two answers is not fixed; each answer is top-level
+      expect(acks.map((m) => [m.sender, m.thread, m.body]).sort((x, y) => x[2]!.localeCompare(y[2]!))).toEqual([[SA, undefined, "Noted: Note A."], [SA, undefined, "Noted: Note B."], [SA, undefined, "Noted: Note C."]]);
       expect(calls.filter((c) => c === "sa-note")).toHaveLength(3);
     });
 

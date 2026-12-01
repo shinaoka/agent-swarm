@@ -44,6 +44,8 @@ export interface SharedContext {
   replyRoom?: string;
   /** The DM this run came from, if it came from one: where the owner is told of schedule and script changes (else #sir). */
   dmRoom?: string;
+  /** True when this run was woken by the owner: the superagent answers the owner at the top level of #sir, not in a thread. */
+  ownerThread?: boolean;
   /** This agent's own schedules and scripts. Absent: the schedule tools say they are not available. */
   schedules?: ScheduleBook;
   /** The program's rules against chatter (a repeated message, an acknowledgement to a colleague). Absent: no such rule applies. */

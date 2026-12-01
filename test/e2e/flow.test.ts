@@ -260,10 +260,10 @@ user = "${LEAD}"
     })();
     expect(sir).toHaveLength(7); // the lead does not answer "started": the program records it and makes no run for it
     expect(shape(ask)).toEqual({ from: OWNER, to: [SA], thread: undefined, body: "Please get the flaky test in org/repo fixed." });
-    expect(shape(ack)).toEqual({ from: SA, to: [], thread: ask.event_id, body: "On it: lead a takes the flaky test." });
-    expect(shape(handoff)).toEqual({ from: SA, to: [LEAD], thread: ask.event_id, body: `${LEAD} Lead a: please take the flaky test in org/repo (step sa:p1.1).` });
+    expect(shape(ack)).toEqual({ from: SA, to: [], thread: undefined, body: "On it: lead a takes the flaky test." });
+    expect(shape(handoff)).toEqual({ from: SA, to: [LEAD], thread: undefined, body: `${LEAD} Lead a: please take the flaky test in org/repo (step sa:p1.1).` });
     expect(shape(request)).toEqual({ from: LEAD, to: [SA], thread: undefined, body: `${SA} dispatch-input: worker-request\nlead: a\nkind: claude\nrepo: org/repo\nstep: p1.1\npriority: 3\n\n${BRIEF}` });
-    expect(shape(answerAck)).toEqual({ from: LEAD, to: [], thread: ask.event_id, body: "Asked for a worker." });
+    expect(shape(answerAck)).toEqual({ from: LEAD, to: [], thread: handoff.event_id, body: "Asked for a worker." }); // the lead replies in the hand-off's thread
     expect(shape(answer)).toEqual({ from: SA, to: [LEAD], thread: request.event_id, body: `${LEAD} lead-input: worker-answer ${request.event_id} started\nRequest ${request.event_id} (claude for org/repo, step p1.1): worker here-w1 started. Its job thread is open in your work room with your brief: follow it there.` });
     expect(shape(report)).toEqual({ from: LEAD, to: [OWNER], thread: undefined, body: `${OWNER} Report: the worker finished the flaky-test job in org/repo.` });
   });
