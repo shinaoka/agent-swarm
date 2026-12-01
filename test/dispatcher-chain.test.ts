@@ -224,7 +224,7 @@ describe("worker_spawn through the whole chain", () => {
     });
   });
 
-  it("4. rollback: agentd refuses after profile/create succeeded, so the profile is revoked and nothing runs", async () => {
+  withTmux("4. rollback: agentd refuses after profile/create succeeded, so the profile is revoked and nothing runs", async () => {
     // kind "ghost" has no entry in workers.toml: agentd answers `unknown kind` (exit 2) after Koushi has made the profile.
     const e = await spawn(new DispatcherClient({ dir: dispatchDir }), { kind: "ghost", name: "g1" }).catch((x) => x);
     expect(e).toBeInstanceOf(DispatcherRefused);
