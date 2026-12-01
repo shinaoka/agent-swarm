@@ -38,7 +38,7 @@ replaces only the parts that keep breaking:
 | Agents responsible for repositories | **Leads**, one per group of repositories, each with its own long-term memory and task ledger. A lead drives its own work: it finds the next step, asks for workers, gets reviews, merges. It takes upstream as given. |
 | Agents that work | **Workers**: ordinary CLI agents (Claude Code, Codex, pi, ...) started on a machine by a small daemon. |
 | Isolation | None beyond today's: no containers. The trust model is the current one (see [Security](#security)). |
-| Talking | Matrix through Koushi, for the owner, the superagent, the leads and the workers. |
+| Talking | Matrix, on the project's own server. The owner uses Koushi. The superagent and the leads are an **appservice** of that server; workers use a small channel plugin of our own. Agents do not go through Koushi. |
 | Starting workers | Leads ask in the shared room; the **superagent** manages all machines, decides in a lane of its own, and starts workers through the **dispatcher**, a program (not an agent) that checks the rules and holds the only keys to `agentd`. |
 | Where agents talk | One shared room, `#sir`, for the owner, the superagent and the leads: requests, worker requests, upstream requests, reports. Workers talk to their lead in the lead's work room. |
 | Data | Three places: the framework (public), the project configuration (private git), the memory (local git). |
@@ -51,19 +51,18 @@ replaces only the parts that keep breaking:
 
 ```mermaid
 flowchart LR
-  you([owner]) -- Matrix --> sa
+  you([owner])
   subgraph mac["superagent machine (MacBook Pro)"]
     sa[superagent harness]
     ld[leads: same harness, own ledger and memory]
     disp[dispatcher]
-    k1[Koushi]
+    hs[Matrix server]
     svc[launchd / systemd]
     mem[(memories, local git)]
     cfg[(project config)]
-    sa --- k1
-    ld --- k1
+    hs -- "appservice push" --> sa & ld
     ld -- "worker requests" --> sa
-    svc -- keeps alive --> sa & ld & disp
+    svc -- keeps alive --> hs & sa & ld & disp
     sa -- "spawn requests (local socket)" --> disp
     sa --- mem
     ld --- mem
@@ -73,12 +72,11 @@ flowchart LR
     agentd[agentd]
     w1[worker: claude]
     w2[worker: codex]
-    k2[Koushi]
     agentd --> w1 & w2
-    w1 & w2 --- k2
   end
   disp -- "SSH: spawn / list / tail / kill" --> agentd
-  k1 <-- "Matrix: briefs and reports" --> k2
+  w1 & w2 <-- "Matrix (channel plugin, over Tailscale)" --> hs
+  you -. Koushi .-> hs
 ```
 
 - You, the superagent and the leads share one Matrix room, `#sir`.
@@ -124,8 +122,7 @@ koushi-swarm/                    private git repository
   rules/facts/shared/            facts every worker gets a copy of (below)
   schedules/<job>.toml           one file per scheduled job
   gates/                         project-specific gate scripts, if any
-  workers.toml                   worker kinds: command, working directory,
-                                 Koushi profile
+  workers.toml                   worker kinds: command, environment
   subagents/<role>.toml          subagent roles: prompt, model, tools, budget
   leads/<name>.toml              leads: repositories, upstream, model
   kinds/<kind>.toml              project-specific task kinds, if any
@@ -262,8 +259,8 @@ Two things are easy to confuse:
 
 Workers are different. A worker is a real CLI process (Claude Code, Codex,
 pi) kept running by `agentd` in a terminal. A Matrix message reaches it
-through Koushi's plugin for that harness (for Claude Code, Channels), which
-types the message into the running session.
+through our channel plugin for that harness (for Claude Code, an MCP server
+using Channels), which puts the message into the running session.
 
 One request, end to end:
 
@@ -295,7 +292,7 @@ sequenceDiagram
   Ld-->>O: "#sir: cause and the merged fix" (the program saw the merge; step ci-mac done)
 ```
 
-Messages go through Koushi and Matrix; the arrows leave that out. After the
+Messages go through the Matrix server; the arrows leave that out. After the
 first hand-over the superagent appears only once, to place the worker. The
 superagent never reads the diff; the lead reads it to follow the work but
 its own opinion does not pass the review.
@@ -328,8 +325,8 @@ The rules for a thread:
    response, after each tool call) the run takes new messages in its thread
    into its context. The owner can keep writing; the same run answers.
 3. **A run ends when everything is answered and nothing has arrived for an
-   hour.** While it waits it costs nothing: it is blocked on Koushi, not on the
-   model.
+   hour.** While it waits it costs nothing: it waits for the server's next
+   push, not on the model.
 4. **A run hands over when its context is large** (for example half the
    model's window): it answers what it has, writes a summary to
    `threads/<thread-id>.md`, and ends. The next message starts a new run from
@@ -413,8 +410,9 @@ its job is the event loop above, the fixed tools and the context assembly.
   agent loop), as ordinary package dependencies, in TypeScript. pi's CLI is
   neither used nor modified. The ledger, the scheduler and `agentd` are
   written in TypeScript too, so the framework is one package.
-- **Events in:** Koushi's agent IPC push subscription (#2132) for Matrix;
-  its own scheduler for `schedules/` (see [Schedules](#schedules)).
+- **Events in:** the Matrix server pushes events to the program as an
+  appservice (see [How agents reach Matrix](#how-agents-reach-matrix)); its
+  own scheduler runs `schedules/` (see [Schedules](#schedules)).
 
 ## Subagents
 
@@ -564,7 +562,8 @@ workers do it, and follows it until it is done.
   calls per message) are per agent, so one busy lead cannot stop the others.
   The project has an overall ceiling on top.
 - **Who may wake it.** The owner, the superagent, other leads and its own
-  workers. Koushi's wake filter enforces the list.
+  workers. The program checks the sender of every pushed event against the
+  list before anything reaches the model.
 - **How many.** The Koushi trial has one lead, so two levels. Several leads
   are tried when sparse-ir or tensor4all moves.
 
@@ -598,8 +597,8 @@ access on its own repositories.
   memory (named, or the `<project>-memory` convention) and on any non-empty directory without its own marker; the check
   does not depend on anyone naming the right path.
 - **Wake.** `askers` in `leads/<name>.toml` lists the Matrix ids besides the owner (the superagent, other leads, its
-  workers). The daemon ignores a message from anyone else. Koushi's wake filter is the hard boundary; this list is the soft
-  one. An optional `account_id` makes the lead run as its own Matrix account.
+  workers). The daemon ignores a message from anyone else. With the appservice, this check is the boundary (before,
+  Koushi's wake filter was). An optional `account_id` makes the lead run as its own Matrix account.
 - `matrix_send` is a reply in the thread the lead was woken in, to the room that thread lives in. Briefing a worker in a
   work room needs a send to another room; it comes with `worker_request` (item 2).
 - Only the owner's messages are recorded as instructions (`instructions.jsonl`); what the superagent, other leads and
@@ -976,17 +975,17 @@ superagent can see where capacity is, and it moves it to where the work is.
 
 **Implementation decisions** (what the first implementation had to choose).
 
-- `dispatch.toml` also holds `[koushi] owner_dir`, `[machine.*]` (local, or `ssh` and `key`), `[kind.*]` (machine,
-  Koushi template, slot accounts, senders, rooms) and an optional `cwd_root`. A kind is known only if a `[kind.*]`
+- `dispatch.toml` also holds `[machine.*]` (local, or `ssh` and `key`), `[kind.*]` (machine, slots, rooms)
+  (the first implementation also had `[koushi] owner_dir` and a Koushi template per kind; both go with the appservice). An optional `cwd_root` existed too. A kind is known only if a `[kind.*]`
   defines it; `max_concurrent` may not exceed a kind's slots; `cwd_under` is required and absolute. A broken file
   stops the dispatcher.
 - A caller is identified by a per-caller secret file (`callers/<caller>.secret`).
 - `needs_owner` is an approval token the owner creates (`--dispatcher --approve kind:name`), for one kind and name, one
   use, 24 hours.
 - A worker's slot is chosen by the superagent (the first implementation let the dispatcher pick from the kind's
-  pool; that moves to the superagent). The rooms are the kind's standing rooms: Koushi
-  requires the owner to have joined the slot to them (owner-surface D15).
-- The agent is stopped before its profile is revoked, and its record is written before it is started, so a crash
+  pool; that moves to the superagent). The appservice joins the slot's user to the lead's work room; no Koushi
+  profile is involved.
+- The agent is stopped before its access token is revoked, and its record is written before it is started, so a crash
   leaves a record the dispatcher can reconcile. It relies on `agentd list --json`.
 - `[lead.*]` and the slot directory preparation are new and not implemented yet; they replace `cwd_under` and
   `cwd_root`.
@@ -997,7 +996,7 @@ superagent can see where capacity is, and it moves it to where the work is.
 | --- | --- | --- |
 | who can start workers | the dispatcher (only it holds `agentd` keys; only the superagent may call it) | hard |
 | which repositories a lead's workers get | the dispatcher clones only the lead's repositories into the slot | hard for what is cloned; a worker has a shell, so "push only there" is its brief's rule |
-| who can wake an agent | Koushi's wake filter, per profile: senders not on the list never reach the model | hard |
+| who can wake an agent | the program's sender check on every pushed event (superagent, leads) and the channel plugin's (workers) | hard |
 | who is in which room | room invitations and power levels, set by the dispatcher | hard (Matrix itself) |
 | whom an agent should talk to | its instructions | soft; etiquette only |
 
@@ -1034,8 +1033,8 @@ A daemon that keeps CLI agents running in pseudo-terminals, and nothing else.
 ### Workers
 
 - A worker is a CLI agent started by `agentd`: Claude Code, Codex, pi, or
-  another. Its kind in `workers.toml` gives the command line and the Koushi
-  profile it uses.
+  another. Its kind in `workers.toml` gives the command line; the channel
+  plugin is configured for it when its slot is prepared.
 - **Subscriptions.** A worker may run Claude Code on the owner's
   subscription, since that is Anthropic's own app. pi with Claude needs an API
   key (third-party harnesses may not use a Claude subscription). Unattended
@@ -1049,7 +1048,7 @@ A daemon that keeps CLI agents running in pseudo-terminals, and nothing else.
   host is in the name because Matrix names are unique on the server.
 - **The lead talks to the slot.** The lead opens a thread per job in its
   work room, mentions the slot, and the worker answers there through
-  Koushi's plugin for its harness. The job id is in the thread, so a reused
+  our channel plugin. The job id is in the thread, so a reused
   account's history stays readable.
 
 #### The slot's directory
@@ -1089,9 +1088,9 @@ A daemon that keeps CLI agents running in pseudo-terminals, and nothing else.
 - **Only the lead's repositories are cloned.** A request names repositories;
   the dispatcher refuses one that is not the lead's, except the lead's
   upstream, which may be cloned to read.
-- **Loop guard.** Leads and workers allow each other to wake them, so
-  replies must state mentions explicitly (koushi-matrix#2154), and Koushi
-  needs a wake budget (koushi-matrix#2155).
+- **Loop guard.** Leads and workers allow each other to wake them, so every
+  send states its mentions explicitly (`m.mentions`, never inferred from a
+  reply), and the program and the plugin keep a wake budget per sender.
 
 ### The Matrix server
 
@@ -1125,9 +1124,41 @@ The project runs its own homeserver, **on the superagent's machine**.
   scores it 85/88, without `expanded_timeline`), and its sliding-sync bugs
   are being fixed actively. It publishes no macOS binaries yet (its issue
   #622), so on a Mac it is built from source. Setting it up starts with that
-  build and a day of Koushi against it: the room list, threads, mentions,
-  the agent IPC wakes. Synapse, which serves MSC4186 natively, is the
+  build and a day of Koushi against it (the room list, threads, mentions,
+  unread counts) and of the appservice (pushes, joins, the time from a
+  mention to a run). Synapse, which serves MSC4186 natively, is the
   fallback.
+
+### How agents reach Matrix
+
+With the project's own server and no E2EE, agents do not need a client like
+Koushi. They talk to the server directly.
+
+- **The superagent and the leads are one appservice.** The program is
+  registered with the server as an application service that owns the
+  namespace of the agents (`@superagent`, `@lead-*`, `@*-w*`). The server
+  **pushes** every event in their rooms to the program over HTTP, on the
+  same machine, as soon as it stores it: no polling. If the program is down,
+  the server keeps the events and sends them again when it is back. The
+  program decides what is a mention (`m.mentions`), who may wake whom, and
+  the wake budget, before anything reaches a model.
+- **Accounts come with the namespace.** The appservice acts as any user in
+  its namespace, so slot accounts need no passwords and no registration:
+  the dispatcher only has the appservice invite and join a slot's user, and
+  issue the worker an access token for that user.
+- **Workers use a small channel plugin of our own.** An MCP server started
+  with the worker, configured when its slot is prepared: it long-polls the
+  server's sync (sliding sync) with the slot's token, puts mentions of the
+  slot into the running session (for Claude Code, through Channels), and
+  gives the worker `matrix_send` and `matrix_read` for its job thread. A
+  long poll returns as soon as an event arrives, so a mention reaches the
+  worker at once; when the session is busy, it is taken in at the next
+  break, as with any channel. The same server may serve Codex and pi later.
+- **Koushi is the owner's client only.** Nothing in the framework depends on
+  it. Its agent features (the IPC, wake feeds, channel adapters) are no
+  longer on the swarm's path.
+- **To measure:** the time from a mention to the start of a run, logged by
+  the program, so the push path is checked with numbers.
 
 ### Rooms
 
@@ -1142,8 +1173,9 @@ The owner can read the work rooms to follow a job.
 
 The trust model is the current one, on purpose.
 
-- **One person.** Koushi's allow-list holds only the owner. Nobody else can
-  wake the superagent or a worker.
+- **One person.** The owner is the only person with an account on the
+  project's server who may instruct an agent; the program and the worker
+  plugin drop events from any sender not on their lists.
 - **A closed Matrix server.** The project's own homeserver, on the
   superagent's machine, reachable only through Tailscale, without
   federation; no E2EE (see [The Matrix server](#the-matrix-server)).
@@ -1183,8 +1215,9 @@ current orchestrator until their own move.
    No workers yet. For a week it runs beside the current jobs and only
    reports; when the two agree, the current Koushi jobs are paused.
 2. **Workers on the same Mac.** The dispatcher with per-lead limits,
-   `agentd` (tmux wrapper), one Claude Code worker kind, Koushi slot
-   accounts, the lead's `worker_request`, jobs as threads in `#sir-koushi`.
+   `agentd` (tmux wrapper), one Claude Code worker kind with our channel
+   plugin, slot accounts through the appservice, the lead's
+   `worker_request`, jobs as threads in `#sir-koushi`.
    No SSH yet.
    **Pending in the lead role** (declared in its tool list, not built; each answers a typed "not available yet" and
    never succeeds silently): `worker_request` (the request event to the superagent, the answer back, the dispatcher's
@@ -1193,24 +1226,18 @@ current orchestrator until their own move.
 3. **Workers on other machines.** `agentd` over SSH with the restricted key.
    Which machines is decided here.
 
-Koushi needs, by phase:
+What the swarm needs from the Matrix server, not from Koushi:
 
-- Phase 1: agent profiles and the push subscription (#2132), the wake feed
-  (#2131), agent tabs (#2130), the canon (#2125). Until they land, the harness
-  can long-poll `wait_for_mentions` (#2118, shipped) over MCP; only DM wakes
-  need #2131.
-- Phase 2: the Claude Code channel adapter (#2126), explicit mentions (#2154),
-  the wake budget (#2155), allowed rooms per profile (#2157), and a wake
-  filter by sender per profile (not filed yet).
-- Later: Codex and pi adapters (#2128, #2127); the Linux headless daemon
-  for workers on Linux.
-- To check: Koushi in rooms without E2EE on the project's own server. Its
-  E2EE work for agents (headless devices in #2109, sender device trust in
-  #2159) is not needed by v2.
+- Phase 1: the project's server with simplified sliding sync (for the
+  owner's Koushi) and appservice support; the superagent and leads as an
+  appservice. Until the server is up, the first implementation's Koushi
+  long-poll (`wait_for_mentions`) keeps working.
+- Phase 2: the worker channel plugin for Claude Code.
+- Later: the same plugin for Codex and pi.
 
-The v1 requests #2156 (socket in a container) and #2160 (room state over IPC)
-are not needed by v2. #2157 (allowed rooms per profile) is needed again for
-leads and workers.
+Koushi's agent issues (#2109, #2125, #2126, #2130–#2132, #2154–#2160) are not
+needed by the swarm any more; whether to keep them for Koushi's own sake is
+Koushi's decision.
 
 ## Open decisions
 
@@ -1227,8 +1254,8 @@ leads and workers.
    itself (with the AI provenance line), or only reports in Matrix and the
    superagent decides what to post.
 7. **Names** of the framework, the harness and the daemon.
-8. **Koushi issues no longer needed:** close #2156 and #2160, or keep them
-   for later.
+8. **Koushi's agent issues:** the swarm no longer needs any of them; close
+   them, or keep them for Koushi's own sake.
 9. **Leads' model and cost:** which model leads use, and how many leads a
    project can afford.
 10. ~~**Leads on GitHub**~~ — decided: full authority on their own
