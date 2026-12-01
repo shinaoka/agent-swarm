@@ -19,6 +19,14 @@ describe("dispatch.toml", () => {
     parseDispatch(readFileSync("examples/config/dispatch.toml", "utf8"), { home: HOME });
   });
 
+  it("a room id may have no server part (room version 12, which Tuwunel 2.x makes); an alias needs one; anything else is refused", () => {
+    const lead = (room: string) => parseDispatch(`${BASE}\n[lead.a]\nrepos = ["o/r"]\nroom = "${room}"\nuser = "@lead-a:x"\n`, { home: HOME });
+    expect(lead("!3QmK9ZbYSsIJqTc76plSOksYGyMa4LU5acQ4Lpat0hQ").leads.a.room).toBe("!3QmK9ZbYSsIJqTc76plSOksYGyMa4LU5acQ4Lpat0hQ");
+    expect(lead("!abc:localhost").leads.a.room).toBe("!abc:localhost");
+    expect(lead("#work:localhost").leads.a.room).toBe("#work:localhost");
+    for (const r of ["#work", "abc:localhost", "!", "! abc", "!a b:x"]) expect(() => lead(r), r).toThrow(/room must be a Matrix room id/);
+  });
+
   it("refuses an unknown kind in may_start, max_concurrent and needs_owner", () => {
     expect(bad('may_start = ["claude", "advisor"]', 'may_start = ["claude", "gemini"]')).toThrow(/may_start: unknown kind "gemini"/);
     expect(bad("{ claude = 2 }", "{ gemini = 2 }")).toThrow(/max_concurrent: unknown kind "gemini"/);

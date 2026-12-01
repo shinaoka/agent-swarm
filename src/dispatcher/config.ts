@@ -76,7 +76,8 @@ export interface DispatchConfig {
 const NAME = /^[a-z][a-z0-9_-]{0,31}$/;
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const MATRIX_USER = /^@[^\s:]+:[^\s]+$/;
-const MATRIX_ROOM = /^[!#][^\s:]+:[^\s]+$/;
+/** A room id (`!opaque`; since room version 12 it has no `:server` part, and Tuwunel 2.x makes those) or an alias (`#name:server`). */
+const MATRIX_ROOM = /^(?:![^\s:]+(?::\S+)?|#[^\s:]+:\S+)$/;
 const SSH_HOST = /^[A-Za-z0-9_][A-Za-z0-9_.@:-]*$/;
 export const MAX_CONCURRENT = 64;
 
