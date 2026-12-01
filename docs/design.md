@@ -1134,14 +1134,30 @@ The project runs its own homeserver, **on the superagent's machine**.
 With the project's own server and no E2EE, agents do not need a client like
 Koushi. They talk to the server directly.
 
-- **The superagent and the leads are one appservice.** The program is
-  registered with the server as an application service that owns the
-  namespace of the agents (`@superagent`, `@lead-*`, `@*-w*`). The server
-  **pushes** every event in their rooms to the program over HTTP, on the
+- **The superagent and the leads are an appservice.** Together they own the
+  namespace of the agents (`@superagent`, `@lead-*`, `@*-w*`) on the server. The
+  server **pushes** every event in their rooms to the program over HTTP, on the
   same machine, as soon as it stores it: no polling. If the program is down,
-  the server keeps the events and sends them again when it is back. The
-  program decides what is a mention (`m.mentions`), who may wake whom, and
-  the wake budget, before anything reaches a model.
+  the server keeps the events and sends them again when it is back; the
+  program handles each transaction once (by its id, persisted) and keeps the
+  mentions it accepted in a log on disk, so a restart loses nothing and replays
+  nothing. The program decides what is a mention (`m.mentions.user_ids` names
+  the agent; a reply never counts), who may wake whom, and the wake budget,
+  before anything reaches a model. Sends set `m.mentions` explicitly. Rooms the
+  program creates have no encryption.
+  *Implementation note:* the superagent and each lead are separate programs
+  (own memory, own lanes), and the server pushes to one URL per registration, so
+  the namespace is split over one registration per program: the superagent's
+  (`@superagent` and the worker slot accounts, since it places workers) and one
+  per lead (`@lead-<name>`). The code is the same appservice class; the
+  registration files are in `deploy/matrix/`.
+- **Who may wake whom** is checked on the sender of every pushed event: the
+  superagent hears the owner and the leads; a lead hears the owner, the
+  superagent, other leads, its configured `askers` and, in its work room only,
+  workers; anyone else, and any user of another server, is dropped and logged.
+  The wake budget counts accepted wakes per sender in a sliding window
+  (default 20 in 10 minutes; the owner is never counted) so a looping agent
+  cannot keep waking another.
 - **Accounts come with the namespace.** The appservice acts as any user in
   its namespace, so slot accounts need no passwords and no registration:
   the dispatcher only has the appservice invite and join a slot's user, and
@@ -1158,7 +1174,9 @@ Koushi. They talk to the server directly.
   it. Its agent features (the IPC, wake feeds, channel adapters) are no
   longer on the swarm's path.
 - **To measure:** the time from a mention to the start of a run, logged by
-  the program, so the push path is checked with numbers.
+  the program (a `mention-to-run: <n> ms` line in the run's log), so the push
+  path is checked with numbers. The check list for the server and the
+  appservice, to be run by hand, is `deploy/matrix/CHECK.md`.
 
 ### Rooms
 

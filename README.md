@@ -35,8 +35,9 @@ ball. Scheduled patrols wake agents only when something changed.
 | leads | the same harness in a lead role: own memory and ledger, read code, ask for workers; no shell |
 | dispatcher | a small program, the only holder of `agentd` keys; checks who may start what |
 | `agentd` | a minimal daemon that keeps CLI agents running in terminals; reached over SSH |
-| workers | ordinary CLI agents, each with its own Matrix account through Koushi |
-| Koushi | holds the Matrix accounts and wakes agents |
+| workers | ordinary CLI agents, each with its own Matrix account on the project's server |
+| Matrix server | the project's own Tuwunel on the superagent's machine (`deploy/matrix/`); the superagent and the leads are its application services |
+| Koushi | the owner's client; until the server is up, also the agents' long-poll feed |
 | project configuration | a private git repository: purpose, rules, schedules, machines |
 | memory | a local git repository written by the superagent, kept forever |
 
@@ -80,9 +81,27 @@ npm start -- --config /tmp/demo-config --memory /tmp/demo-memory --check
 # `@c1 text` writes into the thread whose root is $c1; replies are printed):
 npm start -- --config /tmp/demo-config --memory /tmp/demo-memory --matrix console
 
-# With Matrix: needs the Koushi command-line client (`koushi`) on PATH, signed in as the superagent's account
+# With Matrix through Koushi (the default): needs the Koushi command-line client (`koushi`) on PATH, signed in as the superagent's account
 npm start -- --config /tmp/demo-config --memory /tmp/demo-memory
+
+# With Matrix as an application service of the project's own server (set it up with deploy/matrix/README.md):
+# `[matrix] backend = "appservice"` in project.toml, or --matrix appservice; AS_TOKEN and HS_TOKEN in the environment
+npm start -- --config /tmp/demo-config --memory /tmp/demo-memory --matrix appservice
 ```
+
+### The appservice
+
+`src/matrix/appservice.ts` implements the Matrix port against the project's own homeserver, selected by `matrix.backend`
+(the Koushi long-poll stays the default and keeps working behind the same port). The server pushes transactions to a
+small HTTP server of this program on localhost (`PUT /_matrix/app/v1/transactions/{txnId}`, checked with the `hs_token`,
+handled once per transaction id, persisted under `<state>/appservice/` so a restart replays nothing twice and loses
+nothing). A message wakes the agent only if its `m.mentions.user_ids` names it (never inferred from a reply), and only
+if the sender is on the agent's list and within its wake budget; all of that is decided in `src/matrix/wake.ts` before
+anything reaches a model. It sends with the `as_token` and `user_id=`, as itself or as any user of its namespace, always
+with explicit `m.mentions`. Rooms it creates have no encryption. Each run's log in the memory has a
+`mention-to-run: <n> ms` line: the time from the push to the start of the run. One registration per resident program
+(the superagent's, and one per lead); see `deploy/matrix/` for the server, the registration files and `CHECK.md`, the
+checklist to run by hand against the real server.
 
 ### Starting a lead
 
@@ -220,4 +239,5 @@ config) are therefore not exercised by the suite; try the commands above once on
 | `src/agentd/` | `agentd`: command parsing, `workers.toml`, the tmux runner, the disk record, `serve-ssh` |
 | `src/lead.ts` | the lead role: memory guard, who may wake it, intake, the program's wakes (`wakeFor*`) and its ten-minute check |
 | `src/memory.ts` | the memory layout and its full-text index |
-| `src/matrix/` | the Matrix interface; Koushi's command-line client; a console stand-in |
+| `src/matrix/` | the Matrix interface; the appservice (`appservice.ts`, `wake.ts`); Koushi's command-line client; a console stand-in |
+| `deploy/` | launchd and systemd units for the programs; `deploy/matrix/`: the homeserver (build, config, registrations, check list) |
