@@ -419,9 +419,27 @@ export function buildLeadTools(ctx: LeadContext): AgentTool<any>[] {
 }
 
 /** The superagent's tools: the table's `superagent` column, plus the `worker_*` tools when a worker port exists. */
+/**
+ * The worker list, written by the program and posted in the owner's room: one bullet per worker, exact and short. The
+ * model does not retype it (that is where a table or a run of prose came from).
+ */
+export const workerReportTool = (ctx: Pick<ToolContext, "cfg" | "matrix" | "workers" | "replyRoom">) =>
+  mk("worker_report", "Send the worker list to the owner: one bullet per worker (name, kind, state, machine, started/ended), posted at the top level of the owner's room. Use it when the owner asks for the workers; the program writes the list, so it is exact and short.",
+    Type.Object({}), async () => {
+      if (!ctx.workers) throw new NotAvailableYet("worker_report", "there is no dispatcher: no workers to report");
+      const text = await ctx.workers.list();
+      const lines = text.split("\n").map((l) => l.trim()).filter((l) => l && l !== "no workers");
+      const body = lines.length
+        ? `Workers (${lines.length}):\n${lines.map((l) => { const p = l.split("\t"); const rest = [p[1], p[2], p[3], p[5]].filter(Boolean).join(", "); return `- ${p[0]}: ${rest}`; }).join("\n")}`
+        : "Workers: none.";
+      const room = ctx.replyRoom ?? ctx.cfg.project.matrix.ownerRoom;
+      const { eventId } = await ctx.matrix.send({ roomId: room, body, mentions: [] });
+      return `sent ${eventId} (${lines.length} worker${lines.length === 1 ? "" : "s"})`;
+    });
+
 export function buildTools(ctx: ToolContext): AgentTool<any>[] {
   const tools = Object.values(TOOL_TABLE).flatMap((e) => (e.superagent ? [e.superagent(ctx)] : []));
-  if (ctx.workers) tools.push(...workerTools(ctx.workers));
+  if (ctx.workers) tools.push(workerReportTool(ctx), ...workerTools(ctx.workers));
   if (ctx.requests) tools.push(...dispatchTools(ctx, ctx.requests));
   return tools;
 }
