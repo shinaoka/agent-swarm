@@ -560,6 +560,20 @@ workers do it, and follows it until it is done.
   and PRs) all the time; keeping its notes apart keeps that out of the
   superagent's memory. Workers' reports go into it directly, since the lead
   is the one they report to.
+- **Direct messages from the owner.** The owner often asks a lead for
+  work that needs no superagent. Besides mentioning it in `#sir`, the owner
+  can open a DM with a lead:
+  - in a DM of the owner and one agent, **every owner message wakes the
+    agent**, without a mention; a new top-level message is a new thread,
+    with the same thread rules as `#sir`;
+  - the lead records the request in its own ledger like any instruction, so
+    the superagent sees it when it reads the leads' ledgers (the morning
+    digest, "what is stuck?"); nothing is relayed through the superagent;
+  - the lead answers in the DM;
+  - only the owner is heard in a DM. Agents never talk to each other in
+    DMs: what agents say to each other stays in `#sir` and the work rooms,
+    where the owner can see it. The superagent takes owner DMs the same
+    way.
 - **In `#sir`.** The owner, the superagent and all leads talk in `#sir`:
   requests, worker requests, upstream requests and results, so the owner
   sees the coordination as it happens. A lead reports the results of its
@@ -1344,6 +1358,7 @@ Koushi. They talk to the server directly.
 | --- | --- |
 | `#sir` | the shared room of the owner, the superagent and every lead: requests, worker and upstream requests, results, scheduled reports; one thread per topic; agents react only when mentioned |
 | `#sir-<lead>` | one per lead: one thread per job, the lead and the job's worker; the superagent is a member |
+| DM | the owner and one agent (a lead or the superagent): the owner's direct requests; every owner message wakes the agent, no mention needed |
 
 The owner can read the work rooms to follow a job.
 
