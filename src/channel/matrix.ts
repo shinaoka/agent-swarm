@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { ChannelConfig } from "./config.js";
+import { matrixHtml } from "../matrix/html.js";
 
 export interface MatrixEvent {
   event_id: string;
@@ -60,9 +61,11 @@ export class MatrixClient {
 
   /** Send into the job thread. `replyTo` is the thread fallback (latest thread event, else the root). */
   async sendToThread(body: string, mentions: string[], replyTo: string): Promise<string> {
+    const html = matrixHtml(body);
     const content = {
       msgtype: "m.text",
       body,
+      ...(html ? { format: "org.matrix.custom.html", formatted_body: html } : {}),
       "m.mentions": { user_ids: mentions },
       "m.relates_to": {
         rel_type: "m.thread",

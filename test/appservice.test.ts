@@ -55,6 +55,19 @@ async function push(m: AppserviceMatrix, txn: string, events: any[], token: stri
 }
 
 describe("the appservice's HTTP side", () => {
+  it("attaches the HTML form to a message with Markdown (a table) and leaves a plain one plain", async () => {
+    const s = fakeServer();
+    const { m } = make({ fetch: s.fetch });
+    await m.start();
+    await m.send({ roomId: "!sir:x", body: "| slot | what |\n| --- | --- |\n| w1 | a |", mentions: [] });
+    await m.send({ roomId: "!sir:x", body: "plain", mentions: [] });
+    const bodies = s.calls.filter((c) => c.method === "PUT").map((c) => c.body as any);
+    expect(bodies[0].format).toBe("org.matrix.custom.html");
+    expect(bodies[0].formatted_body).toContain("<table>");
+    expect(bodies[1].format).toBeUndefined();
+    expect(bodies[1].formatted_body).toBeUndefined();
+  });
+
   it("checks the hs_token: none is 401, a wrong one 403, the header and the query form both pass", async () => {
     const { m } = make();
     await m.start();
