@@ -47,7 +47,7 @@ export interface GithubReader {
 
 /**
  * What a lead may write on its own repositories, beyond comments and labels: issues and PRs (create, edit, close),
- * tags and releases. No merge (that is `pr_merge`, after the program's checks), no review (that is a verdict), no delete.
+ * tags and releases. No merge (that is `pr_merge`; GitHub's rules decide), no review (that is a verdict), no delete.
  */
 export interface GithubWriter {
   createIssue(repo: string, a: { title: string; body: string; labels?: string[] }): Promise<string>;

@@ -52,7 +52,7 @@ export type LeadReader = Pick<GithubReader, "prDiff" | "prDiscussion" | "ciLogs"
 export interface WorkerRequestPort {
   request(a: { kind: string; repo: string; step?: string; brief: string }): Promise<string>;
 }
-/** `pr_merge`: the checked merge. Wired when the program's checks exist (item 3). */
+/** `pr_merge`: own repository, then GitHub's rules decide. Wired by the merge part (item 3). */
 export interface MergePort {
   merge(a: { repo: string; pr: number }): Promise<string>;
 }

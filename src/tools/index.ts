@@ -147,7 +147,7 @@ const leadReply = (ctx: LeadContext) =>
 
 /** Why a `gh` action is refused, for the ones a lead might reasonably try. */
 const GH_REFUSED: Record<string, string> = {
-  merge: "merging is `pr_merge`, which the program checks first (CI green, an approval for the head commit)",
+  merge: "merging is `pr_merge`; the repository's own rules (branch protection, reviews) decide",
   review: "a review is a subagent's or a worker's verdict; a lead records none", approve: "a review is a subagent's or a worker's verdict; a lead records none",
   delete: "a lead deletes nothing on GitHub", reopen: "a lead opens a new issue instead of reopening", api: "there is no free-form API call; use the actions listed",
 };
@@ -210,11 +210,11 @@ const workerRequest = (ctx: LeadContext) =>
     });
 
 const prMerge = (ctx: LeadContext) =>
-  mk("pr_merge", "Merge a PR of your own repositories once the program has checked it (CI green on the head commit, an approval for that commit, no changes requested). Upstream is never merged.",
+  mk("pr_merge", "Merge a PR of your own repositories with the repository's own method. GitHub enforces the repository's rules (branch protection, required reviews) and a refusal is returned with its reason. Upstream is never merged.",
     Type.Object({ repo: Type.String(), number: Type.Integer() }),
     async (a) => {
       leadRepo(ctx, a.repo, "write");
-      if (!ctx.merges) throw new NotAvailableYet("pr_merge", "the checked merge is not available yet; leave the merge to a worker or the owner");
+      if (!ctx.merges) throw new NotAvailableYet("pr_merge", "the merge is not available yet; leave the merge to a worker or the owner");
       return ctx.merges.merge({ repo: a.repo, pr: a.number });
     });
 

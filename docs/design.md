@@ -1084,8 +1084,8 @@ current orchestrator until their own move.
    No SSH yet.
    **Pending in the lead role** (declared in its tool list, not built; each answers a typed "not available yet" and
    never succeeds silently): `worker_request` (the request event to the superagent, the answer back, the dispatcher's
-   per-lead limits) comes with this phase; `pr_merge` (the program's checks: CI green on the head commit, an approval for
-   it, no changes requested, then the merge) comes with the checked merge.
+   per-lead limits) comes with this phase; `pr_merge` (own repositories only, then `gh pr merge` with the repository's own method; GitHub's
+   rules decide, and its refusal comes back as it is) comes with the merge part.
 3. **Workers on other machines.** `agentd` over SSH with the restricted key.
    Which machines is decided here.
 
