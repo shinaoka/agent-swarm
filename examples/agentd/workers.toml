@@ -16,12 +16,19 @@ command = ["worker-runner", "--cli", "claude", "--permission-mode", "acceptEdits
            "--turn-timeout-seconds", "1800"]
 cwd     = "~/projects/workers/{name}"
 
-# Codex and pi have no runner adapter yet; they still start as they are.
+# Codex has no runner adapter yet; it still starts as it is.
 [kind.codex]
 command = ["codex"]
 cwd     = "~/work/koushi/{name}"
 
+# A pi worker (https://pi.dev) runs headless under the same runner: `pi --mode rpc`, one session across turns. The model comes
+# from the kind: the runner writes a models.json for this endpoint into <cwd>/.agent/pi and starts pi with PI_CODING_AGENT_DIR
+# there, so nothing of the user's own pi setup is used. The key is read by pi from the environment variable --api-key-env names
+# (here OLLAMA_API_KEY, which must be in the environment of the tmux server agentd starts); it is never written to a file.
+# pi has no permission prompts: its tools (read, bash, edit, write) run in the slot's directory.
 [kind.pi]
-command = ["pi"]
-[kind.pi.env]
-PI_OFFLINE = "0"
+command = ["worker-runner", "--cli", "pi", "--command", "/PATH/TO/pi",
+           "--provider", "ollama-cloud", "--model", "deepseek-v4.1-flash",
+           "--base-url", "https://ollama.com/v1", "--api", "openai-completions", "--api-key-env", "OLLAMA_API_KEY",
+           "--turn-timeout-seconds", "1800"]
+cwd     = "~/projects/workers/{name}"

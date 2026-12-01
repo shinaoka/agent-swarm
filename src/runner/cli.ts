@@ -1,13 +1,18 @@
 #!/usr/bin/env node
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadRunnerConfig } from "./config.js";
 import { ClaudeAdapter } from "./claude.js";
+import { PiAdapter } from "./pi.js";
+import type { CliAdapter } from "./adapter.js";
 import { Runner } from "./runner.js";
 
-const USAGE = `worker-runner [--config <runner.json>] [--cli claude] [--command <program>] [--permission-mode <mode>]
+const USAGE = `worker-runner [--config <runner.json>] [--cli claude|pi] [--command <program>] [--permission-mode <mode>]
               [--allowed-tools <rule>]... [--turn-timeout-seconds N] [--max-post-bytes N] [--no-matrix-tools] [-- <extra cli args>]
+              pi only: --provider <id> --model <id> --base-url <url> --api <openai-completions|...> --api-key-env <VAR> [--agent-dir <dir>]
   --config defaults to .agent/runner.json (in the working directory, the slot). --command defaults to the cli's name.
+  pi: the endpoint is written to a models.json in --agent-dir (default .agent/pi, next to the config); the key is read from
+  the environment variable named by --api-key-env when pi sends a request, and is never written anywhere.
 exit: 0 clean stop, 1 the worker failed (and said so in the thread), 2 bad usage or config`;
 
 function fail(msg: string): never {
@@ -19,8 +24,8 @@ const argv = process.argv.slice(2);
 const dd = argv.indexOf("--");
 const extraArgs = dd >= 0 ? argv.slice(dd + 1) : [];
 const args = dd >= 0 ? argv.slice(0, dd) : argv;
-const o: { config: string; cli: string; command?: string; mode?: string; tools: string[]; timeout: number; maxPost?: number; matrixTools: boolean } =
-  { config: ".agent/runner.json", cli: "claude", tools: [], timeout: 1800, matrixTools: true };
+const o: { config: string; cli: string; command?: string; mode?: string; tools: string[]; timeout: number; maxPost?: number; matrixTools: boolean; pi: Record<string, string> } =
+  { config: ".agent/runner.json", cli: "claude", tools: [], timeout: 1800, matrixTools: true, pi: {} };
 for (let i = 0; i < args.length; i++) {
   const a = args[i];
   const val = () => args[++i] ?? fail(`${a} needs a value`);
@@ -32,17 +37,30 @@ for (let i = 0; i < args.length; i++) {
   else if (a === "--turn-timeout-seconds") o.timeout = Number(val());
   else if (a === "--max-post-bytes") o.maxPost = Number(val());
   else if (a === "--no-matrix-tools") o.matrixTools = false;
+  else if (["--provider", "--model", "--base-url", "--api", "--api-key-env", "--agent-dir"].includes(a)) o.pi[a.slice(2)] = val();
   else fail(`unknown argument ${JSON.stringify(a)}`);
 }
-if (o.cli !== "claude") fail(`unsupported --cli ${JSON.stringify(o.cli)} (only claude so far)`);
+if (o.cli !== "claude" && o.cli !== "pi") fail(`unsupported --cli ${JSON.stringify(o.cli)} (claude or pi)`);
+if (o.cli === "claude" && Object.keys(o.pi).length) fail("--provider, --model, --base-url, --api, --api-key-env and --agent-dir belong to --cli pi (for claude, pass --model after --)");
 if (!(o.timeout > 0) || (o.maxPost !== undefined && !(o.maxPost > 100))) fail("bad number");
 
 let cfg;
 try { cfg = loadRunnerConfig(resolve(o.config)); } catch (e) { fail((e as Error).message); }
 
-const toolsEntry = resolve(dirname(fileURLToPath(import.meta.url)), "../channel/cli.js");
-const mcpConfig = o.matrixTools ? JSON.stringify({ mcpServers: { matrix: { command: process.execPath, args: [toolsEntry, resolve(o.config)] } } }) : undefined;
-const adapter = new ClaudeAdapter({ command: [o.command ?? "claude"], permissionMode: o.mode, allowedTools: o.tools, mcpConfig, extraArgs });
+let adapter: CliAdapter;
+if (o.cli === "pi") {
+  const need = (k: string) => o.pi[k] ?? fail(`--cli pi needs --${k}`);
+  adapter = new PiAdapter({
+    command: [o.command ?? "pi"],
+    provider: { name: need("provider"), model: need("model"), baseUrl: need("base-url"), api: need("api"), apiKeyEnv: need("api-key-env") },
+    agentDir: resolve(o.pi["agent-dir"] ?? join(dirname(resolve(o.config)), "pi")),
+    extraArgs,
+  });
+} else {
+  const toolsEntry = resolve(dirname(fileURLToPath(import.meta.url)), "../channel/cli.js");
+  const mcpConfig = o.matrixTools ? JSON.stringify({ mcpServers: { matrix: { command: process.execPath, args: [toolsEntry, resolve(o.config)] } } }) : undefined;
+  adapter = new ClaudeAdapter({ command: [o.command ?? "claude"], permissionMode: o.mode, allowedTools: o.tools, mcpConfig, extraArgs });
+}
 
 // stdout is the slot's log: tmux pipes it to the file that `agentd tail` reads.
 const log = (line: string) => process.stdout.write(`${new Date().toISOString()} ${line.replace(/\n/g, "\n  ")}\n`);

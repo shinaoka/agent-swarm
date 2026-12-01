@@ -67,7 +67,7 @@ through the client API. Scenarios: the job from the owner's ask to the lead's re
 (and a non-owner in a room of two); a slot with leftover work (archived, the previous lead told); a superagent restart while
 events arrive. About ten seconds. It needs `tmux` and a Tuwunel binary (`$TUWUNEL`, else `~/.local/src/tuwunel/target/release/tuwunel`,
 else `tuwunel` on the PATH); without them it skips. It is not part of `npm test`. Everything it starts is removed afterwards,
-also when it fails. The runner has only the Claude Code adapter, so there is no fake `codex` or `pi` yet.
+also when it fails. The e2e's worker CLI is a fake Claude Code (`e2e/fake-claude.mjs`); `npm run real-run` (see below) drives the real `claude` and the real `pi`.
 `.github/workflows/e2e.yml` runs it on Linux.
 
 ### A model pi-ai does not know
@@ -339,8 +339,14 @@ headless and the runner reports for it:
   which is the slot's log that `agentd tail` reads. Long tool output is cut at 4000 characters per line.
 - **No prompts:** permissions come from the kind in `workers.toml` (`--permission-mode`, `--allowed-tools`, and anything after
   `--` goes to `claude`); see `examples/agentd/workers.toml`. A call that is not allowed is denied, not asked.
-- The CLI is behind a small interface (`src/runner/adapter.ts`); only Claude Code is implemented. Codex (`codex exec --json`,
-  `resume`) and pi (RPC) are to be added as adapters.
+- The CLI is behind a small interface (`src/runner/adapter.ts`); Claude Code and pi are implemented. Codex (`codex exec --json`,
+  `resume`) is to be added as an adapter.
+- **pi** (`--cli pi`, `src/runner/pi.ts`): `pi --mode rpc --no-session`, one process and one session across turns, a turn is one
+  `prompt` command and ends at `agent_settled`; the answer is the text of the last assistant message, a provider error or an
+  aborted run is a failed turn. The model comes from the kind (`--provider --model --base-url --api --api-key-env`): the runner
+  writes a `models.json` for it in `.agent/pi` and runs pi with `PI_CODING_AGENT_DIR` there, so the user's own pi setup is not
+  used; the key is read by pi from the environment variable named, and is not written anywhere. pi has no permission prompts
+  and, here, no MCP: it has no Matrix tools, only the runner posts. See `examples/agentd/workers.toml`.
 
 Its configuration is one JSON file in the slot, `.agent/runner.json` (the default for `--config`), with the slot's token: see
 `examples/channel/runner.json`, placeholders only. `agentd prepare <slot> --repos ... --runner-config-stdin` reads such a config from standard input, checks it
