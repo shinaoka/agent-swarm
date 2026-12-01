@@ -49,6 +49,15 @@ export interface GithubReader {
  * What a lead may write on its own repositories, beyond comments and labels: issues and PRs (create, edit, close),
  * tags and releases. No merge (that is `pr_merge`; GitHub's rules decide), no review (that is a verdict), no delete.
  */
+/** `pr_merge` needs only this: the repository's own merge method, and the merge. Nothing about checks or reviews. */
+export interface GithubMerger {
+  /** The repository's default merge method, as GitHub reports it for the caller. */
+  defaultMergeMethod(repo: string): Promise<MergeMethod>;
+  /** `gh pr merge` with `method`. GitHub's refusal is thrown with its own text (it names the missing check or review). */
+  mergePr(repo: string, n: number, method: MergeMethod): Promise<void>;
+}
+export type MergeMethod = "merge" | "squash" | "rebase";
+
 export interface GithubWriter {
   createIssue(repo: string, a: { title: string; body: string; labels?: string[] }): Promise<string>;
   /** A PR from a branch that already exists: a lead has no shell to push one. */
@@ -117,7 +126,7 @@ const toIssue = (repo: string, j: any): IssueMeta => ({
 });
 
 /** The `gh` command-line client. Only fixed argument templates; no free-form `gh api`. */
-export class GhCli implements GithubApi, GithubReader, GithubWriter {
+export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerger {
   /** `runner` is injected by tests; it replaces the real `gh`. */
   constructor(private timeoutMs = 60_000, private runner: GhRunner = ghRun) {}
   private gh = (args: string[]) => this.runner(args, this.timeoutMs);
@@ -181,6 +190,19 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter {
   }
   async createRelease(repo: string, tag: string, a: { title?: string; notes: string; draft?: boolean; prerelease?: boolean }) {
     return (await this.gh(["release", "create", checkTag(tag), "-R", checkRepo(repo), "--title", a.title ?? tag, "--notes", a.notes, ...(a.draft ? ["--draft"] : []), ...(a.prerelease ? ["--prerelease"] : [])])).trim();
+  }
+
+  async defaultMergeMethod(repo: string): Promise<MergeMethod> {
+    checkRepo(repo);
+    const [owner, name] = repo.split("/");
+    const out = JSON.parse(await this.gh(["api", "graphql", "-f", "query=query($o:String!,$n:String!){repository(owner:$o,name:$n){viewerDefaultMergeMethod}}", "-F", `o=${owner}`, "-F", `n=${name}`]));
+    const m = ({ MERGE: "merge", SQUASH: "squash", REBASE: "rebase" } as Record<string, MergeMethod>)[out?.data?.repository?.viewerDefaultMergeMethod];
+    if (!m) throw new Error(`could not read the merge method of ${repo}`);
+    return m;
+  }
+  async mergePr(repo: string, n: number, method: MergeMethod) {
+    try { await this.gh(["pr", "merge", String(n), "-R", checkRepo(repo), `--${method}`]); }
+    catch (e: any) { throw new Error(String(e?.stderr ?? "").trim() || e.message); } // GitHub's own words, not ours
   }
 
   async prDiff(repo: string, n: number) { return this.gh(["pr", "diff", String(n), "-R", checkRepo(repo)]); }

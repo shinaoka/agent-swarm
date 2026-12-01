@@ -42,7 +42,7 @@ ball. Scheduled patrols wake agents only when something changed.
 
 Koushi is the first project; its current superagent is building the rest.
 Others move after it runs well. The lead role (which replaced the advisor), the dispatcher and `agentd` are implemented (below); a lead's
-`worker_request` and `pr_merge` are declared and answer "not available yet" until their parts land.
+`worker_request` is declared and answers "not available yet" until its part lands; `pr_merge` is built (own repository, then GitHub's rules decide).
 
 ## Phase 1: running it
 
@@ -92,7 +92,7 @@ and its own task ledger. Its tools are `matrix_read`; `matrix_send` (a reply in 
 repositories only: comment, label, create/edit/close issues and PRs, tags, releases; never merge, review or delete); `task_*` and `memory_*` on its own ledger and memory; `scratch_*`;
 `config_read`; `subagent_start`; `worker_request`; `pr_merge`; `upstream_request` (a request in `#sir` that wakes the upstream lead, and a linked
 `waiting` step in its own ledger). No shell, and no `worker_spawn`: only the superagent
-starts workers. `worker_request` and `pr_merge` are declared but not built yet, and say so ("not available yet").
+starts workers. `worker_request` is declared but not built yet, and says so ("not available yet"). `pr_merge` merges a PR of its own repositories with the repository's own method; GitHub's rules decide and a refusal comes back with its reason.
 Describe the lead in `leads/<name>.toml` (see `examples/config/leads/lead-a.toml`: `name`, `repos`, `upstream`, `model`,
 and optionally `askers` and `account_id`) and start it:
 
