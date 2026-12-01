@@ -1095,11 +1095,17 @@ The project runs its own homeserver, **on the superagent's machine**.
   of every conversation.
 - **The machine must stay up**: no sleep, automatic restart after power or
   network loss. A desk workstation is better than a laptop for this.
-- **Server software:** a light Rust homeserver of the conduwuit line
-  (Tuwunel or Continuwuity): one binary with an embedded database, no
-  Docker, no separate database server, on macOS as on Linux. macOS is not
-  their main target, so the first step of setting it up is to build and run
-  it there; Synapse is the fallback if that fails.
+- **Server software.** It must serve **simplified sliding sync
+  (MSC4186)**: Koushi, the owner's client, syncs only that way. First
+  choice: **Tuwunel**, a light Rust homeserver of the conduwuit line, one
+  binary with an embedded database, no Docker, no database server. It
+  serves MSC4186 (sync v5; its compliance table, checked 2026-12-01,
+  scores it 85/88, without `expanded_timeline`), and its sliding-sync bugs
+  are being fixed actively. It publishes no macOS binaries yet (its issue
+  #622), so on a Mac it is built from source. Setting it up starts with that
+  build and a day of Koushi against it: the room list, threads, mentions,
+  the agent IPC wakes. Synapse, which serves MSC4186 natively, is the
+  fallback.
 
 ### Rooms
 
