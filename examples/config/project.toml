@@ -29,11 +29,22 @@ superagent = "anthropic/claude-sonnet-4-5"
 # cache_write = 0
 
 [matrix]
+backend    = "koushi"                      # "koushi" (long-poll through the Koushi CLI) or "appservice" (the project's own server)
 command    = "koushi"                      # the Koushi command-line client
-account_id = "ACCOUNT_ID_OF_THE_SUPERAGENT" # from `koushi list_accounts`
+account_id = "ACCOUNT_ID_OF_THE_SUPERAGENT" # from `koushi list_accounts`; not needed with the appservice
 owner      = "@owner:example.org"          # the only person who can instruct
 owner_room = "!ownerroom:example.org"
 work_room  = "!workroom:example.org"       # phase 2
+
+# With backend = "appservice" (deploy/matrix/): the homeserver pushes events to this program.
+# [matrix.appservice]
+# homeserver_url      = "http://127.0.0.1:8008"
+# user_id             = "@superagent:example.org"
+# listen              = "127.0.0.1:9010"       # must match `url` in the registration file
+# as_token_env        = "AS_TOKEN"             # names of environment variables; tokens are never written here
+# hs_token_env        = "HS_TOKEN"
+# wake_max            = 20                     # per sender (not the owner): at most this many wakes ...
+# wake_window_minutes = 10                     # ... in any window this long
 
 [budget]
 tool_calls_per_message  = 20

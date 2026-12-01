@@ -18,6 +18,21 @@ export interface CustomModel {
   cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
 }
 
+/** `[matrix.appservice]`: the project's own homeserver, which pushes events to this program. */
+export interface AppserviceConfig {
+  /** Base URL of the homeserver as this machine reaches it (`http://127.0.0.1:8008`). */
+  homeserverUrl: string;
+  /** The agent's own Matrix user id (`@superagent:example.org`); a lead's file may name its own. */
+  userId: string;
+  /** Where this program listens for the homeserver's pushes. Loopback only unless said otherwise. */
+  listen: { host: string; port: number };
+  /** Names of environment variables that hold the registration's tokens (never in the configuration). */
+  asTokenEnv: string;
+  hsTokenEnv: string;
+  /** Wake budget per sender (the owner is exempt): at most `max` wakes in any `windowMinutes`. */
+  wake: { max: number; windowMinutes: number };
+}
+
 export interface ProjectConfig {
   name: string;
   purpose: string;
@@ -27,8 +42,12 @@ export interface ProjectConfig {
   model: string;
   custom?: CustomModel;
   matrix: {
+    /** Which implementation of the Matrix port: the Koushi long-poll, or the project's own server as an appservice. */
+    backend: "koushi" | "appservice";
     command: string; // the Koushi CLI
+    /** The Koushi account; with the appservice, the agent's own Matrix user id. */
     accountId: string;
+    appservice?: AppserviceConfig;
     ownerId: string; // the only person who can instruct
     ownerRoom: string;
     workRoom?: string;
@@ -88,6 +107,10 @@ export interface LeadConfig {
   askers: string[];
   /** Optional. The Matrix account this lead runs as, when it is not the project's `matrix.account_id`. */
   accountId?: string;
+  /** Optional, appservice backend: this lead's own Matrix user id (default `@<name>:<the owner's server>`). */
+  userId?: string;
+  /** Optional, appservice backend: where this lead listens for pushes (`host:port`); each program needs its own port. */
+  listen?: string;
 }
 
 export interface LoadedConfig {
@@ -132,6 +155,28 @@ function parseCustom(c: any): CustomModel {
   };
 }
 
+function parseListen(v: unknown, what: string): { host: string; port: number } {
+  const m = /^(.+):(\d{1,5})$/.exec(String(v));
+  if (!m || Number(m[2]) > 65535) throw new Error(`config: ${what} must be host:port`);
+  return { host: m[1], port: Number(m[2]) };
+}
+
+function parseAppservice(a: any): AppserviceConfig {
+  const pos = (v: unknown, what: string, d: number): number => {
+    const x = v ?? d;
+    if (typeof x !== "number" || !Number.isInteger(x) || x < 1) throw new Error(`config: matrix.appservice.${what} must be a positive integer`);
+    return x;
+  };
+  return {
+    homeserverUrl: String(req(a.homeserver_url, "matrix.appservice.homeserver_url")).replace(/\/+$/, ""),
+    userId: req(a.user_id, "matrix.appservice.user_id"),
+    listen: parseListen(a.listen ?? "127.0.0.1:9010", "matrix.appservice.listen"),
+    asTokenEnv: a.as_token_env ?? "AS_TOKEN",
+    hsTokenEnv: a.hs_token_env ?? "HS_TOKEN",
+    wake: { max: pos(a.wake_max, "wake_max", 20), windowMinutes: pos(a.wake_window_minutes, "wake_window_minutes", 10) },
+  };
+}
+
 function parseMembers(v: unknown): string[] {
   if (v === undefined) return [];
   if (!Array.isArray(v) || v.some((x) => typeof x !== "string" || !x)) throw new Error("config: github.members must be a list of logins");
@@ -141,6 +186,9 @@ function parseMembers(v: unknown): string[] {
 export function parseProject(text: string): ProjectConfig {
   const t = parse(text) as any;
   const m = req(t.matrix, "[matrix]");
+  const backend = m.backend ?? "koushi";
+  if (backend !== "koushi" && backend !== "appservice") throw new Error(`config: matrix.backend must be koushi or appservice, not ${backend}`);
+  const appservice = backend === "appservice" ? parseAppservice(req(m.appservice, "[matrix.appservice]")) : undefined;
   const custom = t.models?.custom ? parseCustom(t.models.custom) : undefined;
   return {
     name: req(t.name, "name"),
@@ -149,8 +197,10 @@ export function parseProject(text: string): ProjectConfig {
     model: req(t.models?.superagent ?? t.model ?? (custom && `${custom.provider}/${custom.model}`), "models.superagent"),
     ...(custom ? { custom } : {}),
     matrix: {
+      backend,
       command: m.command ?? "koushi",
-      accountId: req(m.account_id, "matrix.account_id"),
+      accountId: backend === "appservice" ? (m.account_id ?? appservice!.userId) : req(m.account_id, "matrix.account_id"),
+      ...(appservice ? { appservice } : {}),
       ownerId: req(m.owner, "matrix.owner"),
       ownerRoom: req(m.owner_room, "matrix.owner_room"),
       workRoom: m.work_room,
@@ -261,7 +311,8 @@ export function parseLead(id: string, text: string, project: ProjectConfig): Lea
   for (const r of [...repos, ...upstream]) if (!REPO.test(r)) throw new Error(`config: lead ${id}: not a repository name: ${r}`);
   for (const r of repos) if (!project.repositories.includes(r)) throw new Error(`config: lead ${id}: repository ${r} is not in the project's repositories`);
   for (const r of upstream) if (repos.includes(r)) throw new Error(`config: lead ${id}: ${r} is both its own and upstream`);
-  return { id, name: req(t.name, `${id}: name`), repos, upstream, model: req(t.model, `${id}: model`), askers: list(t.askers, "askers"), ...(t.account_id ? { accountId: String(t.account_id) } : {}) };
+  return { id, name: req(t.name, `${id}: name`), repos, upstream, model: req(t.model, `${id}: model`), askers: list(t.askers, "askers"), ...(t.account_id ? { accountId: String(t.account_id) } : {}),
+    ...(t.user_id ? { userId: String(t.user_id) } : {}), ...(t.listen ? { listen: String(t.listen) } : {}) };
 }
 
 /** Load `leads/<id>.toml` of a configuration directory. */
@@ -270,4 +321,11 @@ export function loadLead(dir: string, id: string, project: ProjectConfig): LeadC
   const file = join(dir, "leads", `${id}.toml`);
   if (!existsSync(file)) throw new Error(`config: no lead ${id} (expected ${file})`);
   return parseLead(id, readFileSync(file, "utf8"), project);
+}
+
+/** A lead's Matrix user id with the appservice backend: its own `user_id`, else `@<name>:<the server of matrix.appservice.user_id>`. */
+export function leadUserId(project: ProjectConfig, lead: LeadConfig): string | undefined {
+  const a = project.matrix.appservice;
+  if (!a) return undefined;
+  return lead.userId ?? `@${lead.name}:${a.userId.slice(a.userId.indexOf(":") + 1)}`;
 }

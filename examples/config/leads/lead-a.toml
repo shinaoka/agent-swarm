@@ -11,3 +11,7 @@ model    = "anthropic/claude-sonnet-4-5"   # provider/model-id, like models.supe
 askers = ["@superagent:example.org", "@lead-b:example.org", "@worker-1:example.org"]
 # Optional. The Matrix account it runs as, if not the project's matrix.account_id.
 # account_id = "ACCOUNT"
+# Appservice backend only: the lead's own Matrix id (default @<name>:<server of matrix.appservice.user_id>) and the
+# port it listens on for the server's pushes (each program needs its own; it must match its registration's `url`).
+# user_id = "@lead-a:example.org"
+# listen  = "127.0.0.1:9011"
