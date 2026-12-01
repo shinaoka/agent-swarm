@@ -11,6 +11,7 @@
     "typecheck": "tsc --noEmit",
     "test": "NODE_OPTIONS=--disable-warning=ExperimentalWarning vitest --run",
     "e2e": "NODE_OPTIONS=--disable-warning=ExperimentalWarning vitest run -c vitest.e2e.config.ts",
+    "real-run": "NODE_OPTIONS=--disable-warning=ExperimentalWarning vite-node e2e/real-run.ts --",
     "start": "node --disable-warning=ExperimentalWarning dist/cli.js"
   },
   "dependencies": {
