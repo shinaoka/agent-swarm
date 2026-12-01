@@ -1077,6 +1077,59 @@ Generic gates (GitHub patrol, working-tree drift) belong to the framework and
 take their parameters from the configuration. Project-specific gates live in
 the configuration's `gates/`.
 
+### Schedules as built
+
+How the points above are written down and checked:
+
+- **Where a job goes.** `owner = "lead:<id>"` names `leads/<id>.toml`; an owner
+  that is not a configured lead is an error in `--check` (and logged at
+  start, the job is run by nobody). A lead's program reloads the
+  configuration's schedules and subagent roles at every tick; the rest of
+  its configuration is read at start. A lead's job result wakes the lead in
+  the lane `job:<job id>` (`wakeForPatrol`).
+- **Subagent jobs.** The role must return `text` (`--check` refuses a role
+  whose result is a review). The subagent gets the prompt and the change (or
+  `prepare`'s output) as its task. It is started before the new output is
+  kept: a refused start (budget, the per-day cap, counted per job lane) is a
+  failure of the job, and the next fire looks again. A job whose subagent is
+  still running is skipped, like a job whose lane is busy. An output that
+  became empty (the last idle PR was merged) is kept and wakes nobody. A
+  lead's subagent may read only that lead's repositories and its upstream.
+  The subagent's cost goes through the owner's own spend, so it counts
+  against that agent's `daily_cost` and the project ceiling.
+- **`github-prs --repos a/b,c/d --idle-hours N`.** One line per open PR idle at
+  least N hours, sorted by repository and number: number, title, author,
+  `draft`, `review=`, `checks=`, and `idle>=<h>h`, the idle time rounded down
+  to a multiple of N, which is the only part that moves with the clock. No
+  idle PR prints nothing.
+- **Naming a script.** `gate` and `prepare` start with one of:
+  `github-patrol` / `github-prs` (framework); `name[#sha256]` (a file of the
+  configuration's `gates/`); `script:<name>#<sha256>` (the agent's memory
+  `scripts/<name>`); `repo:<owner>/<repo>@<40-hex commit>:<path>[#<sha256>]`.
+  The hash is required for the agent's own scripts. For the other two it is
+  optional and checked when given: the configuration's git tree and the commit
+  already pin their content. A changed script is refused (exit 126) until the
+  job names the new hash; `schedule_add` refuses a hash that is not the
+  script's current one.
+- **Running one.** The text is read, hashed, copied into a fresh scratch
+  directory and run there (cwd an empty subdirectory), stdin closed (a
+  `prepare` gets the gate output), with a minimal environment (`PATH`, `HOME`,
+  `LANG`, `TMPDIR`: none of the program's tokens). Defaults: 60 s and 1 MiB,
+  set in `project.toml` `[schedules]` (`script_timeout_seconds`,
+  `script_output_bytes`, `max_per_agent`). Over either limit the process group
+  is killed (exit 124 timeout, 125 output). Each run is one line in the
+  agent's memory `log/<day>/scripts.md`. A script starts with `#!` and is at
+  most 64 KiB.
+- **Agent-made jobs.** Ids are lower-case words with dashes; an id of the
+  configuration or of the program cannot be used or removed. Adding with an
+  existing id of one's own is a change. The owner is told (in the DM the run
+  came from, else `#sir`, with a mention) before the change is made; if the
+  post fails nothing changes. A lead's jobs, and the repository of a
+  `repo:` script, may name only its own repositories (`--repos` of the
+  framework gates is checked; an arbitrary `gates/` script is the owner's).
+  At least ten minutes between any two runs of a cron, judged over its
+  next 400 firings.
+
 ## Starting workers
 
 Starting workers is the superagent's job, because it alone sees every
