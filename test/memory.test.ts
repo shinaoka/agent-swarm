@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { GitRunner, Memory } from "../src/memory.js";
+import { GIT_ENV, GIT_MAX_BUFFER, GIT_TIMEOUT_MS, GitRunner, Memory } from "../src/memory.js";
 import { tmp } from "./helpers.js";
 
 const syncCalls = vi.hoisted(() => ({ n: 0 }));
@@ -18,7 +18,7 @@ const mem = () => { const m = new Memory(tmp(), clock); m.init(); return m; };
 describe("memory layout", () => {
   it("creates the layout of the design, with a git repository", () => {
     const m = mem();
-    for (const p of ["MEMORY.md", "handoff.md", "ledger/decisions", "ledger/verdicts", "proposals", "log", "gates", "runs", "threads", "tasks"]) {
+    for (const p of ["MEMORY.md", "handoff.md", "ledger/decisions", "ledger/verdicts", "proposals", "log", "gates", "runs", "threads", "tasks", ".git"]) {
       expect(existsSync(join(m.root, p)), p).toBe(true);
     }
     expect(readFileSync(join(m.root, ".gitignore"), "utf8")).toContain("index.sqlite");
@@ -107,6 +107,50 @@ describe("memory git", () => {
     expect(log(m, "%s")).toBe("one");
   });
 
+  it("the repository exists right after init, so git log works before the first commit", () => {
+    const m = mem();
+    expect(existsSync(join(m.root, ".git"))).toBe(true);
+    expect(execFileSync("git", ["-C", m.root, "rev-parse", "--is-inside-work-tree"], { encoding: "utf8" }).trim()).toBe("true");
+  });
+
+  it("git runs with a timeout, a large buffer, no prompt and no editor", () => {
+    expect(GIT_TIMEOUT_MS).toBe(30_000);
+    expect(GIT_MAX_BUFFER).toBe(16 << 20);
+    expect(GIT_ENV).toEqual({ LC_ALL: "C", GIT_TERMINAL_PROMPT: "0", GIT_EDITOR: "true" });
+  });
+
+  it("a persistent failure is reported once a day; a different one, or the next day, again", async () => {
+    let now = new Date("2026-03-01T09:00:00Z");
+    let stderr = "fatal: unable to create index.lock\n";
+    const runner: GitRunner = async (args) => {
+      if (args.includes("commit")) throw Object.assign(new Error("exit 128"), { code: 128, stderr });
+      if (args.includes("diff")) throw Object.assign(new Error("exit 1"), { code: 1, stderr: "" });
+      return { stdout: "", stderr: "" };
+    };
+    const m = new Memory(tmp(), () => now, "lead-x", runner); m.init();
+    const reports: string[] = []; m.onGitError = (x) => reports.push(x);
+    await m.commit("a"); await m.commit("b"); await m.commit("c");
+    expect(reports).toHaveLength(1);
+    stderr = "fatal: bad object HEAD\n";
+    await m.commit("d");
+    expect(reports).toHaveLength(2);
+    now = new Date("2026-03-02T09:00:00Z");
+    await m.commit("e");
+    expect(reports).toHaveLength(3);
+    expect(reports[2]).toContain("bad object HEAD");
+  });
+
+  it("a timeout is reported as such", async () => {
+    const m = new Memory(tmp(), clock, "superagent", async () => {
+      throw Object.assign(new Error("Command failed"), { killed: true, signal: "SIGKILL", stderr: "" });
+    });
+    m.init();
+    const reports: string[] = []; m.onGitError = (x) => reports.push(x);
+    await m.commit("x");
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toContain("git add failed (x): timed out after 30 s (SIGKILL)");
+  });
+
   it("a real failure is reported once, with stderr, and does not throw", async () => {
     const calls: string[][] = [];
     const runner: GitRunner = async (args) => {
@@ -132,17 +176,16 @@ describe("memory git", () => {
     expect(reports[0]).toContain("corrupt");
   });
 
-  it("is asynchronous: it goes through the injected async runner and never a sync API", async () => {
-    syncCalls.n = 0;
+  it("commits are asynchronous: they go through the injected async runner and never a sync API", async () => {
     const seen: string[] = [];
     const m = new Memory(tmp(), clock, "superagent", async (args, env) => { seen.push(`${env.GIT_AUTHOR_NAME}:${args[2]}`); return { stdout: "", stderr: "" }; });
-    m.init();
+    m.init(); // startup: the one synchronous git call (init)
+    const real = mem(); real.create("proposals/a.md", "a");
+    syncCalls.n = 0;
     const p = m.commit("x");
     expect(p).toBeInstanceOf(Promise);
     await p;
-    expect(seen).toContain("superagent:init");
-    expect(seen).toContain("superagent:add");
-    const real = mem(); real.create("proposals/a.md", "a");
+    expect(seen).toEqual(["superagent:add", "superagent:diff"]); // the fake reports "no change"
     await real.commit("real"); // the default runner too
     expect(syncCalls.n).toBe(0);
   });

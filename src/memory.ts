@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import {
   closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync,
 } from "node:fs";
@@ -13,12 +13,25 @@ const INDEXED = [/^MEMORY\.md$/, /^handoff\.md$/, /^instructions\.jsonl$/, /^led
 /** Runs `git` with these arguments; rejects with an error carrying `code` and `stderr` when it exits non-zero. */
 export type GitRunner = (args: string[], env: Record<string, string>) => Promise<{ stdout: string; stderr: string }>;
 
+/**
+ * How git is run: a hung git (a lock, a prompt, an editor) must end as a reported failure, never block a lane or the
+ * shutdown. So: a timeout, a large output buffer, no terminal prompt, no editor, and stdin closed.
+ */
+export const GIT_TIMEOUT_MS = 30_000;
+export const GIT_MAX_BUFFER = 16 << 20;
+export const GIT_ENV = { LC_ALL: "C", GIT_TERMINAL_PROMPT: "0", GIT_EDITOR: "true" } as const;
+
 export const execGit: GitRunner = (args, env) =>
   new Promise((res, rej) => {
-    execFile("git", args, { env: { ...process.env, ...env, LC_ALL: "C" } }, (err, stdout, stderr) => {
-      if (err) rej(Object.assign(err, { stderr: String(stderr) }));
-      else res({ stdout: String(stdout), stderr: String(stderr) });
-    });
+    const child = execFile(
+      "git", args,
+      { env: { ...process.env, ...env, ...GIT_ENV }, timeout: GIT_TIMEOUT_MS, killSignal: "SIGKILL", maxBuffer: GIT_MAX_BUFFER },
+      (err, stdout, stderr) => {
+        if (err) rej(Object.assign(err, { stderr: String(stderr) }));
+        else res({ stdout: String(stdout), stderr: String(stderr) });
+      },
+    );
+    child.stdin?.end();
   });
 
 export class Memory {
@@ -27,6 +40,8 @@ export class Memory {
   /** Where a git failure other than "nothing to commit" is reported; set by the owner of the memory (its run log). */
   onGitError: (message: string) => void = (m) => console.error(`[memory] ${m}`);
   private gitQueue: Promise<void> = Promise.resolve();
+  /** Failures already reported today, by (command, first stderr line): a persistent failure is reported once a day. */
+  private reported = new Set<string>();
   /** `author` signs the git commits (author and committer): the role (`superagent`, `lead-<name>`). */
   constructor(root: string, private clock: Clock = systemClock, private author = "superagent", private git: GitRunner = execGit) {
     this.root = resolve(root);
@@ -41,6 +56,17 @@ export class Memory {
     // The state files are derived and stay out of git.
     const ign = join(this.root, ".gitignore");
     if (!existsSync(ign)) writeFileSync(ign, "tasks/state.sqlite*\nindex.sqlite*\n*.lock\n");
+    // The repository exists from the start, so `git log` works before the first run and a crash before the first
+    // commit still leaves the files in a repository. Synchronous on purpose: this is startup, not the run path.
+    if (!existsSync(join(this.root, ".git"))) {
+      try {
+        execFileSync("git", ["-C", this.root, "init", "-q"], {
+          env: { ...process.env, ...GIT_ENV }, timeout: GIT_TIMEOUT_MS, stdio: ["ignore", "ignore", "pipe"],
+        });
+      } catch (e) {
+        this.report("git init", "startup", e);
+      }
+    }
   }
 
   path(rel: string): string {
@@ -146,10 +172,19 @@ export class Memory {
       }
       cmd = "git commit"; await g("commit", "-q", "-m", message);
     } catch (e) {
-      const err = e as { stderr?: string; message?: string };
-      const detail = (err.stderr ?? "").trim() || err.message || String(e);
-      try { this.onGitError(`memory ${this.root}: ${cmd} failed (${message}): ${detail}`); } catch { /* reporting must not throw */ }
+      this.report(cmd, message, e);
     }
+  }
+
+  /** Report a git failure through `onGitError`, once a day per (command, first stderr line). Never throws. */
+  private report(cmd: string, message: string, e: unknown): void {
+    const err = e as { stderr?: string; message?: string; killed?: boolean; signal?: string };
+    let detail = (err.stderr ?? "").trim() || err.message || String(e);
+    if (err.killed) detail = `timed out after ${GIT_TIMEOUT_MS / 1000} s (${err.signal ?? "killed"}); ${detail}`;
+    const key = `${dateOf(this.clock())}|${cmd}|${detail.split("\n")[0]}`;
+    if (this.reported.has(key)) return;
+    this.reported.add(key);
+    try { this.onGitError(`memory ${this.root}: ${cmd} failed (${message}): ${detail}`); } catch { /* reporting must not throw */ }
   }
 
   // ---- search ------------------------------------------------------------

@@ -87,7 +87,7 @@ describe("a lead refuses the superagent's memory", () => {
   it("and its own memory has the superagent's layout, with the task ledger, plus its marker; a restart reuses it", () => {
     const f = faux();
     const { memoryDir } = boot(f);
-    expect(readdirSync(memoryDir).sort()).toEqual([".gitignore", ".lead", "MEMORY.md", "gates", "handoff.md", "ledger", "log", "proposals", "runs", "tasks", "threads"]);
+    expect(readdirSync(memoryDir).sort()).toEqual([".git", ".gitignore", ".lead", "MEMORY.md", "gates", "handoff.md", "ledger", "log", "proposals", "runs", "tasks", "threads"]);
     expect(() => boot(f, { memoryDir })).not.toThrow();
     f.reg.unregister();
   });
