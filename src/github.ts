@@ -11,6 +11,8 @@ export interface PrMeta {
   reviewDecision: string; // APPROVED | CHANGES_REQUESTED | REVIEW_REQUIRED | ""
   checks: "success" | "failure" | "pending" | "none";
   comments: number; updatedAt: string;
+  /** Issues GitHub will close when the PR merges, as `owner/name#n`. Absent when the source does not say. */
+  closes?: string[];
 }
 export interface IssueMeta {
   repo: string; number: number; title: string; url: string;
@@ -107,7 +109,7 @@ function rollup(items: any[] | undefined): PrMeta["checks"] {
   return pending ? "pending" : "success";
 }
 
-const PR_FIELDS = "number,title,url,state,isDraft,headRefOid,mergeCommit,author,labels,reviewDecision,statusCheckRollup,comments,updatedAt";
+const PR_FIELDS = "number,title,url,state,isDraft,headRefOid,mergeCommit,author,labels,reviewDecision,statusCheckRollup,comments,updatedAt,closingIssuesReferences";
 const ISSUE_FIELDS = "number,title,url,state,stateReason,author,labels,comments,updatedAt";
 
 const toPr = (repo: string, j: any): PrMeta => ({
@@ -117,6 +119,7 @@ const toPr = (repo: string, j: any): PrMeta => ({
   author: j.author?.login ?? "", labels: (j.labels ?? []).map((l: any) => l.name).sort(),
   reviewDecision: j.reviewDecision ?? "", checks: rollup(j.statusCheckRollup),
   comments: j.comments?.length ?? j.comments ?? 0, updatedAt: j.updatedAt,
+  closes: Array.isArray(j.closingIssuesReferences) ? j.closingIssuesReferences.map((c: any) => `${c.repository?.nameWithOwner ?? repo}#${c.number}`) : undefined,
 });
 const toIssue = (repo: string, j: any): IssueMeta => ({
   repo, number: j.number, title: j.title, url: j.url,

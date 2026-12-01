@@ -1,0 +1,8 @@
+# A project gate script; the step is done when it exits 0.
+description = "A gate script."
+observe = []
+default_done_when = "gate"
+done_when = ["gate", "ci_green", "children_done"]
+
+[handle]
+script = "string?"

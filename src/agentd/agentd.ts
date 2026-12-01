@@ -1,6 +1,7 @@
-import { mkdirSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { execGit, prepareSlot, PrepareRefused, type Git } from "./prepare.js";
 import type { Command } from "./args.js";
 import { DiskRecord } from "./record.js";
 import { Tmux, TMUX_CONF, type Pane } from "./tmux.js";
@@ -30,6 +31,11 @@ export interface Deps {
   workers: () => Workers;
   stateDir: string;
   home?: string;
+  /** Runs git for `prepare`. Tests replace it. */
+  git?: Git;
+  /** Replaces `https://github.com/` as the place repositories come from the first time. */
+  gitBase?: string;
+  now?: () => Date;
 }
 
 export const tmuxConfPath = (stateDir: string) => join(stateDir, "tmux.conf");
@@ -47,9 +53,32 @@ export class Agentd {
       case "tail": return this.tail(c.name, c.lines);
       case "send": return this.send(c.name, c.text);
       case "kill": return this.kill(c.name);
+      case "prepare": return this.prepare(c);
       case "check": return `ok: ${Object.keys(this.d.workers()).join(", ") || "(no kinds)"}\n`;
       case "serve-ssh": throw new Error("serve-ssh is handled by main");
     }
+  }
+
+  private prepare(c: Extract<Command, { cmd: "prepare" }>): string {
+    const root = join(this.d.home ?? homedir(), "projects", "workers");
+    const base = (this.d.gitBase ?? "https://github.com/").replace(/\/?$/, "/");
+    try {
+      const r = prepareSlot({ root, slot: c.slot, repos: c.repos, facts: c.facts, job: c.job, git: this.d.git ?? execGit, now: this.d.now?.(), urlFor: (repo) => `${base}${repo}.git` });
+      return JSON.stringify(r) + "\n";
+    } catch (e) {
+      if (e instanceof PrepareRefused) throw new Refused(`${e.reason}: ${e.message}`);
+      throw e;
+    }
+  }
+
+  /** What `prepare` left for a worker whose directory is a slot: variables such as CARGO_TARGET_DIR. */
+  private slotEnv(cwd: string, home: string): Record<string, string> {
+    const root = resolve(home, "projects", "workers");
+    if (dirname(resolve(cwd)) !== root) return {};
+    try {
+      const j = JSON.parse(readFileSync(join(cwd, ".agent", "env.json"), "utf8"));
+      return Object.fromEntries(Object.entries(j).filter(([, v]) => typeof v === "string")) as Record<string, string>;
+    } catch { return {}; }
   }
 
   private state(p: Pane): string {
@@ -77,7 +106,7 @@ export class Agentd {
     const r = this.d.record;
     r.begin({ name, kind: kindName, cwd, started: new Date().toISOString(), command: kind.command });
     try {
-      await this.d.tmux.newSession(name, cwd, wrapperScript(kind.command, expandEnv(kind.env, name, home), r.readyPath(name), r.exitPath(name)));
+      await this.d.tmux.newSession(name, cwd, wrapperScript(kind.command, { ...expandEnv(kind.env, name, home), ...this.slotEnv(cwd, home) }, r.readyPath(name), r.exitPath(name)));
       await this.d.tmux.setKind(name, kindName);
       await this.d.tmux.pipeToFile(name, r.logPath(name));
       r.ready(name);

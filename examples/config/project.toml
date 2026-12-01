@@ -50,8 +50,14 @@ work_room  = "!workroom:example.org"       # phase 2
 tool_calls_per_message  = 20
 tool_seconds_per_message = 120
 turns_per_run            = 40    # hard cap on assistant turns in one run; blocked calls count
-daily_cost               = 20    # ceiling over all runs per day (UTC), in USD; reached: no new model runs until tomorrow
-subagents_per_thread_per_day = 5 # a loop of subagent_start cannot chain reviews
+daily_cost               = 20    # ceiling per AGENT per day (UTC), in USD: the superagent and each lead count their own; reached: that agent starts no new model run until tomorrow
+subagents_per_thread_per_day = 5 # per agent; a loop of subagent_start cannot chain reviews
+project_daily_cost       = 60    # optional: ceiling over the SUM of every agent per day (UTC); reached: no agent starts a new model run, the owner is told once. Absent: no project ceiling
+
+# A lead may differ from the values above; absent fields fall back to them. <name> is the file name of leads/<name>.toml.
+# Allowed: daily_cost, subagents_per_thread_per_day, tool_calls_per_message, tool_seconds_per_message.
+[budget.lead.koushi]
+daily_cost               = 10
 
 [stall]
 active_silent_hours = 6

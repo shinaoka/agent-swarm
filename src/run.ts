@@ -9,7 +9,9 @@ import { dirname } from "node:path";
 export interface InboundItem {
   kind: "owner" | "other" | "gate" | "subagent_result" | "step_ready" | "stall" | "digest" | "system"
   // lead lanes: a question or report, a debrief to record, the difference a patrol gate found
-  | "ask" | "debrief" | "patrol_diff" | "worker_event";
+  | "ask" | "debrief" | "patrol_diff" | "worker_event" | "upstream_request"
+  // the superagent's dispatch lane: worker requests are waiting
+  | "dispatch";
   text: string;
   eventId?: string;
   senderId?: string;
@@ -29,7 +31,7 @@ export function mentionToRun(first: InboundItem[], started: Date): string[] {
 
 export function formatItem(i: InboundItem): string {
   const from = `${i.senderId}, event ${i.eventId}`;
-  const who = i.kind === "owner" ? `owner, event ${i.eventId}` : i.kind === "other" || i.kind === "ask" ? from : i.kind === "debrief" || i.kind === "patrol_diff" || i.kind === "worker_event" ? `${i.kind} from ${from}` : i.kind;
+  const who = i.kind === "owner" ? `owner, event ${i.eventId}` : i.kind === "other" || i.kind === "ask" ? from : i.kind === "debrief" || i.kind === "patrol_diff" || i.kind === "worker_event" || i.kind === "upstream_request" ? `${i.kind} from ${from}` : i.kind;
   return `[${who}]\n${i.text}`;
 }
 
