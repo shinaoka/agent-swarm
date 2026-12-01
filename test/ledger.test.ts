@@ -27,6 +27,18 @@ describe("ledger rules", () => {
     expect(l.steps().map((x) => x.id)).toEqual(["p1.1"]);
   });
 
+  it("worker requests live in the log: recorded once, answered once, and replayed after a reload", () => {
+    const l = mk();
+    const r = { id: "$req", kind: "claude", repo: "org/repo", priority: 5, brief: "b" };
+    l.recordWorkerRequest(r, "lead:a");
+    l.recordWorkerRequest(r, "lead:a");
+    expect(l.workerRequests()).toEqual([{ ...r, requested: T0.toISOString() }]);
+    expect(l.answerWorkerRequest("$req", "started", "w1", "superagent")).toBe(true);
+    expect(l.answerWorkerRequest("$req", "refused", undefined, "superagent")).toBe(false);
+    l.rebuild();
+    expect(l.workerRequests()).toEqual([{ ...r, requested: T0.toISOString(), outcome: "started", note: "w1" }]);
+  });
+
   it("only the program sets a checkable step done, and done needs evidence", () => {
     const l = mk();
     l.createPlan({ title: "x", steps: [{ title: "a", done_when: merged(5) }] }, "superagent");

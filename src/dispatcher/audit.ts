@@ -22,7 +22,7 @@ export interface AuditLine {
 export function safeArgs(request: string, a: Record<string, unknown>): Record<string, unknown> {
   const pick = (...keys: string[]) => Object.fromEntries(keys.filter((k) => a[k] !== undefined && (typeof a[k] === "string" || typeof a[k] === "number")).map((k) => [k, typeof a[k] === "string" ? (a[k] as string).slice(0, 200) : a[k]]));
   switch (request) {
-    case "worker_spawn": return { ...pick("kind", "name", "cwd"), ...(a.approval !== undefined ? { approval: "present" } : {}) };
+    case "worker_spawn": return { ...pick("kind", "slot", "lead"), ...(Array.isArray(a.repos) ? { repos: a.repos.filter((r) => typeof r === "string").join(",").slice(0, 400) } : {}), ...(a.approval !== undefined ? { approval: "present" } : {}) };
     case "worker_tail": return pick("name", "lines");
     case "worker_send": return { ...pick("name"), ...(typeof a.text === "string" ? { text_length: a.text.length } : {}) };
     case "worker_kill": return pick("name");

@@ -42,8 +42,9 @@ export class SubagentRunner implements SubagentStarter {
     const role = this.d.cfg.subagents[a.role];
     if (!role) throw new Error(`no such subagent role: ${a.role} (defined: ${Object.keys(this.d.cfg.subagents).join(", ") || "none"})`);
     for (const t of role.tools) if (!SUBAGENT_TOOL_NAMES.includes(t)) throw new Error(`role ${a.role}: unknown tool ${t}`);
-    const { dailyCost, subagentsPerThreadPerDay } = this.d.cfg.project.budget;
-    if (this.d.spend.reached(dailyCost)) throw new Error(`refused: the daily cost ceiling (${dailyCost}) is reached; no model runs until tomorrow`);
+    const { dailyCost, projectDailyCost, subagentsPerThreadPerDay } = this.d.cfg.project.budget;
+    const over = this.d.spend.refusal(dailyCost, projectDailyCost);
+    if (over) throw new Error(`refused: ${over.message}; no model runs until tomorrow`);
     if (a.repos && a.repo && !a.repos.includes(a.repo)) throw new Error(`refused: ${a.repo} is not among the repositories this subagent may read (${a.repos.join(", ") || "none"})`);
     if (role.result === "review" && (!a.repo || a.pr === undefined)) throw new Error("a review needs repo and pr");
     if (!this.d.spend.takeSubagent(a.thread, subagentsPerThreadPerDay)) throw new Error(`refused: this thread has already started ${subagentsPerThreadPerDay} subagents today (the daily limit)`);
@@ -56,8 +57,8 @@ export class SubagentRunner implements SubagentStarter {
   }
 
   private haltReason(): string | undefined {
-    const limit = this.d.cfg.project.budget.dailyCost;
-    return this.d.spend.reached(limit) ? `the daily cost ceiling (${limit}) is reached` : undefined;
+    const { dailyCost, projectDailyCost } = this.d.cfg.project.budget;
+    return this.d.spend.refusal(dailyCost, projectDailyCost)?.message;
   }
 
   private tools(role: SubagentRole, a: { repo?: string; pr?: number; repos?: string[] }, setResult: (r: ReviewResult | string) => void, id: string): AgentTool<any>[] {

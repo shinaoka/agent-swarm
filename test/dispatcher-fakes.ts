@@ -1,4 +1,4 @@
-import { AgentdEntry, AgentdPort } from "../src/dispatcher/agentd.js";
+import { AgentdEntry, AgentdPort, PrepareArgs, PrepareReport } from "../src/dispatcher/agentd.js";
 import { CreateProfile, OwnerPort, OwnerSurfaceError } from "../src/dispatcher/koushi-owner.js";
 
 /** Koushi's owner surface, in memory: the rules that matter here (a held slot, one profile per slot). */
@@ -42,6 +42,15 @@ export class FakeAgentd implements AgentdPort {
     if (this.fail) throw this.fail;
     this.starts.push({ machine, ...a });
     this.running.set(a.name, { machine, kind: a.kind, cwd: a.cwd });
+  }
+  prepares: Array<{ machine: string } & PrepareArgs> = [];
+  prepareFails?: Error;
+  /** What the next prepare reports as archived. */
+  archive?: NonNullable<PrepareReport["archived"]>;
+  async prepare(machine: string, a: PrepareArgs): Promise<PrepareReport> {
+    if (this.prepareFails) throw this.prepareFails;
+    this.prepares.push({ machine, ...a });
+    return { slot: a.slot, dir: `/w/${a.slot}`, job: a.job ?? "unknown", ...(this.archive ? { archived: this.archive } : {}), clones: a.repos.map((repo) => ({ repo, sha: "a".repeat(40) })), factsDir: a.facts ? `/w/${a.slot}/.agent/facts` : null, env: { CARGO_TARGET_DIR: `/w/.cache/${a.slot}/target` } };
   }
   async list(machine: string): Promise<AgentdEntry[]> {
     if (this.listFails) throw new Error("ssh: timeout");

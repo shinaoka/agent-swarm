@@ -6,6 +6,7 @@ export type Command =
   | { cmd: "tail"; name: string; lines: number }
   | { cmd: "send"; name: string; text: string }
   | { cmd: "kill"; name: string }
+  | { cmd: "prepare"; slot: string; repos: string[]; facts?: string; job?: string }
   | { cmd: "serve-ssh" }
   | { cmd: "check" };
 
@@ -17,6 +18,7 @@ agentd list [--json]
 agentd tail <n> [--lines N]
 agentd send <n> <text>
 agentd kill <n>
+agentd prepare <slot> --repos a/b,c/d [--facts <abs-dir>] [--job <id>]
 agentd serve-ssh      run the command in SSH_ORIGINAL_COMMAND (an authorized_keys forced command)
 agentd check          validate workers.toml
 
@@ -27,7 +29,7 @@ export const NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 export const DEFAULT_TAIL_LINES = 100;
 export const MAX_TAIL_LINES = 100_000;
 
-export const COMMANDS = ["spawn", "list", "tail", "send", "kill", "serve-ssh", "check"] as const;
+export const COMMANDS = ["spawn", "list", "tail", "send", "kill", "prepare", "serve-ssh", "check"] as const;
 
 function name(v: string | undefined, what = "name"): string {
   if (v === undefined) throw new UsageError(`missing ${what}`);
@@ -100,6 +102,16 @@ export function parseCommand(argv: string[]): Command {
       const f = flags(rest, []);
       exactly(f.pos, 1, "kill <n>");
       return { cmd: "kill", name: name(f.pos[0]) };
+    }
+    case "prepare": {
+      // The slot is parsed loosely on purpose: prepare refuses a bad one with a reason, before it deletes anything.
+      const f = flags(rest, ["--repos", "--facts", "--job"]);
+      exactly(f.pos, 1, "prepare <slot> --repos a/b,c/d [--facts <abs-dir>] [--job <id>]");
+      if (f.val["--repos"] === undefined) throw new UsageError("prepare needs --repos");
+      const facts = f.val["--facts"];
+      if (facts !== undefined && !facts.startsWith("/")) throw new UsageError(`--facts must be an absolute path: ${JSON.stringify(facts)}`);
+      for (const v of [f.pos[0], f.val["--repos"], facts ?? "", f.val["--job"] ?? ""]) if (v.includes("\0")) throw new UsageError("a NUL in the arguments");
+      return { cmd: "prepare", slot: f.pos[0], repos: f.val["--repos"].split(",").filter((r) => r !== ""), ...(facts !== undefined ? { facts } : {}), ...(f.val["--job"] !== undefined ? { job: f.val["--job"] } : {}) };
     }
     case "serve-ssh":
     case "check": {

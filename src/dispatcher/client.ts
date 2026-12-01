@@ -55,9 +55,9 @@ export class DispatcherClient implements WorkerPort {
     });
   }
 
-  async spawn(a: { kind: string; name: string; cwd?: string; approval?: string }) {
+  async spawn(a: { kind: string; slot: string; repos?: string[]; approval?: string; lead?: string }) {
     const r = await this.call("worker_spawn", a);
-    return `started worker ${r.name} (kind ${r.kind} on ${r.machine}, slot ${r.slot}, cwd ${r.cwd}). Its Matrix account is ${r.slot}: mention it in a thread of the work room to give it its job.`;
+    return `started worker ${r.name} (kind ${r.kind} on ${r.machine}, cwd ${r.cwd}${r.repos?.length ? `, repositories ${r.repos.join(" ")}${r.read_only?.length ? ` (read only: ${r.read_only.join(" ")})` : ""}` : ""}). Its Matrix account is ${r.account}: mention it in a thread of the work room to give it its job.`;
   }
   async list() {
     const r = (await this.call("worker_list")) as any[];

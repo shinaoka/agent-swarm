@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fauxAssistantMessage, fauxText, fauxToolCall, registerFauxProvider } from "@mariozechner/pi-ai";
 import { GithubApi, GithubMerger, GithubReader, GithubWriter, IssueMeta, PrMeta } from "../src/github.js";
 import { MatrixMessage, MatrixPort, Mention, SendRequest } from "../src/matrix/types.js";
@@ -31,7 +31,7 @@ tools = ["pr_read"]
 budget = { tool_calls = 5 }
 result = "review"
 `);
-  for (const [f, c] of Object.entries(extra)) writeFileSync(join(dir, f), c);
+  for (const [f, c] of Object.entries(extra)) { mkdirSync(dirname(join(dir, f)), { recursive: true }); writeFileSync(join(dir, f), c); }
   return dir;
 }
 
@@ -114,7 +114,6 @@ export function router(f: ReturnType<typeof faux>, queues: { parent: any[]; sub?
 
 /** A dispatch.toml with one local and one remote machine and the design's caller. */
 export const DISPATCH_BASE = `
-cwd_root = "/home/o/work"
 [koushi]
 owner_dir = "/koushi/owner"
 [machine.here]
@@ -137,6 +136,5 @@ rooms = ["!r:x"]
 [caller.superagent]
 may_start = ["claude", "advisor"]
 max_concurrent = { claude = 2 }
-cwd_under = "~/work/koushi/"
 needs_owner = ["advisor"]
 `;

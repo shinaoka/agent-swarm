@@ -6,7 +6,7 @@ import { resolveModel } from "./model.js";
 import { CustomModel, LoadedConfig, loadConfig } from "./config.js";
 import { GateRunner, gateExitCode, makeGateRunner } from "./gates/run.js";
 import { GhCli, GithubApi, GithubReader, HttpRegistry, PackageRegistry } from "./github.js";
-import { Lanes } from "./lanes.js";
+import { Dispatch, Lanes } from "./lanes.js";
 import { World, workerAliveFrom } from "./ledger/checks.js";
 import { buildDigest } from "./ledger/digest.js";
 import { loadKinds } from "./ledger/kinds.js";
@@ -18,11 +18,12 @@ import { ThreadLog } from "./matrix/threadlog.js";
 import { Memory } from "./memory.js";
 import { InboundItem } from "./run.js";
 import { Job, Scheduler } from "./scheduler.js";
-import { makeLanes, SessionDeps } from "./session.js";
+import { DISPATCH_LANE, makeLanes, SessionDeps } from "./session.js";
 import { Spend } from "./spend.js";
 import { cursorState, jobState, spendState } from "./state.js";
 import { SubagentRunner } from "./subagents.js";
 import { WorkerPort } from "./tools/context.js";
+import { RequestBook, parseRequest, describeRequest } from "./worker-requests.js";
 import { Clock, sleep, systemClock } from "./util.js";
 
 export interface DaemonOptions {
@@ -31,6 +32,8 @@ export interface DaemonOptions {
   /** Where a lead's memory is when it is not the convention `<project>-lead-<name>` next to the configuration. */
   leadMemory?: Record<string, string>;
   stateDir: string;
+  /** The project's state directory, shared with the leads: where each agent publishes its spend for `project_daily_cost`. Absent: the project ceiling counts the superagent alone. */
+  projectStateDir?: string;
   matrix: MatrixPort;
   gh?: GithubApi & GithubReader;
   packages?: PackageRegistry;
@@ -97,6 +100,11 @@ export class Daemon {
   private ticking = false;
   private log: (m: string) => void;
   private lastStallText = new Map<string, string>();
+  readonly requests: RequestBook;
+  /** A dispatch wake was handed to the lane and its run has not answered it yet: another wake adds nothing. */
+  private dispatchWake = false;
+  /** The ids the dispatch lane was last told about. */
+  private dispatchSeen = new Set<string>();
 
   constructor(private o: DaemonOptions) {
     this.clock = o.clock ?? systemClock;
@@ -106,8 +114,9 @@ export class Daemon {
     this.memory.init();
     this.ledger = new Ledger(o.memoryDir, this.clock, { scope: "sa", kinds: loadKinds(o.configDir), peers: leadLedgers(o.configDir, this.cfg.project.name, o.leadMemory) });
     this.cursors = cursorState(o.stateDir);
-    this.spend = new Spend(spendState(o.stateDir), this.clock);
+    this.spend = new Spend(spendState(o.stateDir), this.clock, o.projectStateDir ? { dir: o.projectStateDir, agent: "superagent" } : undefined, (m) => this.log(m), "superagent");
     this.threadLog = new ThreadLog(o.stateDir);
+    this.requests = new RequestBook(o.stateDir);
     this.gh = o.gh ?? new GhCli(o.ghTimeoutMs);
     for (const i of this.memory.instructions()) this.ownerEventIds.add(i.event_id);
     this.ledger.ownerEvents = (id) => this.ownerEventIds.has(id);
@@ -124,8 +133,8 @@ export class Daemon {
     });
     const deps: SessionDeps = {
       getConfig: () => this.cfg, memory: this.memory, ledger: this.ledger, gh: this.gh, matrix: o.matrix, threadLog: this.threadLog,
-      cursors: this.cursors, subagents: this.subagents, workers: o.workers, stateDir: o.stateDir, clock: this.clock, spend: this.spend,
-      resolveModel: resolve, streamFn: o.streamFn, log: this.log, onHandled: (items) => this.markHandled(items), onFailed: (items, error) => this.markFailed(items, error), signal: this.abort.signal,
+      cursors: this.cursors, subagents: this.subagents, workers: o.workers && this.recordGrants(o.workers), requests: this.requests, stateDir: o.stateDir, clock: this.clock, spend: this.spend,
+      resolveModel: resolve, streamFn: o.streamFn, log: this.log, onHandled: (items) => { this.settleWake(items); this.markHandled(items); }, onFailed: (items, error) => { this.settleWake(items); this.markFailed(items, error); }, signal: this.abort.signal,
     };
     this.lanes = makeLanes(deps);
     this.scheduler = new Scheduler({
@@ -181,6 +190,9 @@ export class Daemon {
       if (msg.body === null) return this.finish(entry);
       const root = m.threadRoot ?? m.eventId;
       const fromOwner = m.senderId === matrix.ownerId;
+      // A lead's worker request is not an instruction and starts no conversation: it joins the dispatch queue.
+      const request = fromOwner ? undefined : parseRequest(msg.body);
+      if (request) return this.acceptRequest(m, request, entry);
       // Only the owner instructs. In the owner's room nobody else is heard.
       if (m.roomId === matrix.ownerRoom && !fromOwner) return this.finish(entry);
       this.threadLog.add(root, { eventId: m.eventId, senderId: m.senderId, timestampMs: m.timestampMs, body: msg.body, from: fromOwner ? "owner" : "other" });
@@ -206,6 +218,53 @@ export class Daemon {
         await this.reportStuck(m, attempts, (e as Error).message);
       }
     }
+  }
+
+  /**
+   * A worker request from a lead, posted in `#sir`. Soft checks (Koushi's wake filter is the hard boundary): the lead
+   * exists, and when it runs as its own account, the message is from that account. The request is queued by its event
+   * id, so a replayed feed adds nothing, and the dispatch lane wakes.
+   */
+  private acceptRequest(m: Mention, r: NonNullable<ReturnType<typeof parseRequest>>, entry: { done: boolean }): void {
+    const lead = this.cfg.leads[r.lead];
+    if (!lead || (lead.accountId && lead.accountId !== m.senderId)) {
+      this.log(`worker request ${m.eventId}: ignored, not from lead ${r.lead}`);
+      return this.finish(entry);
+    }
+    this.requests.add({ ...r, id: m.eventId!, sender: m.senderId, at: new Date(m.timestampMs).toISOString() });
+    this.cursors.value.handled.push(m.eventId!);
+    this.finish(entry);
+    this.wakeDispatch("a worker request arrived");
+  }
+
+  /**
+   * Wake the dispatch lane. One wake at a time: while a wake is with the lane and has not been answered, another adds
+   * nothing (the run takes every pending request at once and reads the queue again with `dispatch_pending`).
+   */
+  wakeDispatch(reason: string): Dispatch | "coalesced" | "idle" {
+    if (!this.requests.pending().length) return "idle";
+    if (this.dispatchWake && this.lanes.isBusy(DISPATCH_LANE)) return "coalesced";
+    this.dispatchWake = true;
+    this.dispatchSeen = new Set(this.requests.pending().map((r) => r.id));
+    return this.lanes.dispatch(DISPATCH_LANE, { kind: "dispatch", text: `Worker requests are waiting (${reason}). Take them all at once, most urgent first, and answer every one.\n${this.requests.pending().map(describeRequest).join("\n")}` });
+  }
+
+  /** A worker ended: waiting requests may now be satisfiable. The entry point of the program's worker events. */
+  workerEnded(worker: string, event: "finished" | "died" = "finished"): Dispatch | "coalesced" | "idle" {
+    return this.wakeDispatch(`worker ${worker} ${event}`);
+  }
+
+  /** A spawn the dispatcher granted is remembered: only such a worker may be reported to a lead as started. */
+  private recordGrants(w: WorkerPort): WorkerPort {
+    return { ...w, spawn: async (a) => { const r = await w.spawn(a); this.requests.grant(a.slot); return r; } };
+  }
+
+  private settleWake(items: InboundItem[]): void {
+    if (!items.some((i) => i.kind === "dispatch")) return;
+    this.dispatchWake = false;
+    // A request that came in while the run was going was not in its inbox: wake again for it. Only a request the last
+    // wake did not list counts, so a run that fails to answer cannot start itself again and again.
+    if (this.requests.pending().some((r) => !r.answeredAt && !this.dispatchSeen.has(r.id))) this.wakeDispatch("a worker request arrived during the last run");
   }
 
   /** Tell the owner once that a message could not be read. Best effort: the retries go on either way. */
@@ -295,20 +354,23 @@ export class Daemon {
   async stallTick(): Promise<void> {
     const rep = await stallCheck(this.ledger, this.world, this.memory, this.cfg.project.stall, this.clock());
     const byLane = new Map<string, string[]>();
-    const add = (thread: string | undefined, line: string) => {
-      const k = thread ? `thread:${thread}` : "job:system";
+    const add = (thread: string | undefined, line: string, lane?: string) => {
+      const k = lane ?? (thread ? `thread:${thread}` : "job:system");
       byLane.set(k, [...(byLane.get(k) ?? []), line]);
     };
     const threadOf = (plan: string) => this.ledger.plan(plan)?.thread;
     for (const s of rep.finished) add(threadOf(s.plan), `Step ${s.id} "${s.title}" is done (the program checked it).`);
     for (const s of rep.ready) add(threadOf(s.plan), `Start step ${s.id} of plan ${s.plan}: "${s.title}". ${s.notes}`);
     for (const s of rep.stalled) add(s.thread, `STALLED: ${s.detail}`);
+    // Requests nobody answered for ten minutes, or left waiting past their time, go to the dispatch lane: that is where they are answered.
+    for (const { request: r, why } of this.requests.stalled(this.clock())) add(undefined, `STALLED: worker request ${r.id} of ${r.lead} (${r.kind} for ${r.repo}${r.step ? `, step ${r.step}` : ""}): ${why}`, DISPATCH_LANE);
     for (const [lane, lines] of byLane) {
       const text = lines.join("\n");
       if (this.lastStallText.get(lane) === text && this.lanes.isBusy(lane)) continue; // already in that run's inbox
       this.lastStallText.set(lane, text);
       const stalled = lines.some((l) => l.startsWith("STALLED"));
-      this.lanes.dispatch(lane, { kind: stalled ? "stall" : "step_ready", text: (stalled ? "The stall check reports. For each stalled step: act, set waiting with a reason and until, or move it to needs_owner with one question.\n" : "") + text });
+      if (lane === DISPATCH_LANE) { this.dispatchWake = true; this.dispatchSeen = new Set(this.requests.pending().map((r) => r.id)); }
+      this.lanes.dispatch(lane, { kind: lane === DISPATCH_LANE ? "dispatch" : stalled ? "stall" : "step_ready", text: (lane === DISPATCH_LANE ? "The stall check reports worker requests without a proper answer. Answer each now (dispatch_answer), after taking every pending request:\n" : stalled ? "The stall check reports. For each stalled step: act, set waiting with a reason and until, or move it to needs_owner with one question.\n" : "") + text });
     }
   }
 

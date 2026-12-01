@@ -34,6 +34,8 @@ export interface SpendData {
   cost: number;
   /** The owner has been told today that the ceiling was reached. */
   notified: boolean;
+  /** Without a shared directory: the project ceiling's notice has been given today. */
+  projectNotified?: boolean;
   /** Subagents started today, per thread (`system` when there is none). */
   subagents: Record<string, number>;
 }

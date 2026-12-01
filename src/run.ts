@@ -9,7 +9,9 @@ import { dirname } from "node:path";
 export interface InboundItem {
   kind: "owner" | "other" | "gate" | "subagent_result" | "step_ready" | "stall" | "digest" | "system"
   // lead lanes: a question or report, a debrief to record, the difference a patrol gate found
-  | "ask" | "debrief" | "patrol_diff" | "worker_event" | "upstream_request";
+  | "ask" | "debrief" | "patrol_diff" | "worker_event" | "upstream_request"
+  // the superagent's dispatch lane: worker requests are waiting
+  | "dispatch";
   text: string;
   eventId?: string;
   senderId?: string;

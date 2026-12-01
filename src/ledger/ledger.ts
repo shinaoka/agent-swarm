@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { Clock, appendJsonl, ensureDir, iso, readJsonl, systemClock } from "../util.js";
 import { Derivation, Observation, derive } from "./derive.js";
 import { Kind, KindError, Kinds, frameworkKinds } from "./kinds.js";
-import { Actor, Artifact, CHECKABLE, DoneWhen, Handle, LedgerEvent, NewEvent, Plan, Step, StepState, Verdict } from "./types.js";
+import { Actor, Artifact, CHECKABLE, DoneWhen, Handle, LedgerEvent, NewEvent, Plan, Step, StepState, Verdict, WorkerRequest } from "./types.js";
 
 export class LedgerError extends Error {}
 
@@ -49,6 +49,7 @@ export class LedgerView {
   protected plansM = new Map<string, Plan>();
   protected stepsM = new Map<string, Step>();
   protected verdictsL: Verdict[] = [];
+  protected requestsM = new Map<string, WorkerRequest>();
   protected digestSeq = 0;
   protected seq = 0;
   protected schemaSeen = false;
@@ -70,7 +71,7 @@ export class LedgerView {
   }
 
   protected reload(): void {
-    this.plansM.clear(); this.stepsM.clear(); this.verdictsL = []; this.digestSeq = 0; this.seq = 0; this.schemaSeen = false;
+    this.plansM.clear(); this.stepsM.clear(); this.verdictsL = []; this.requestsM.clear(); this.digestSeq = 0; this.seq = 0; this.schemaSeen = false;
     for (const e of this.rawEvents()) this.apply(e);
   }
 
@@ -89,6 +90,8 @@ export class LedgerView {
     return this.verdictsL.filter((v) => v.repo === repo && v.pr === pr);
   }
   lastDigestSeq(): number { return this.digestSeq; }
+  /** The lead's worker requests, oldest first. Open ones have no `outcome`. */
+  workerRequests(): WorkerRequest[] { return [...this.requestsM.values()]; }
 
   /** Steps whose dependencies are all done, still `todo`, not yet announced. A plan needs nobody's approval. */
   readySteps(): Step[] {
@@ -162,6 +165,8 @@ export class LedgerView {
       case "condition_updated": touch(e.step, (s) => { s.done_when = e.done_when; }); break;
       case "step_ready": touch(e.step, (s) => { s.ready_notified = true; }); break;
       case "review_verdict": this.verdictsL.push(e.verdict); break;
+      case "worker_requested": this.requestsM.set(e.request.id, { ...e.request, requested: e.time }); break;
+      case "worker_request_answered": { const r = this.requestsM.get(e.id); if (r) this.requestsM.set(e.id, { ...r, outcome: e.outcome, note: e.note }); break; }
       case "digest_posted": this.digestSeq = e.seq; break;
     }
   }
@@ -280,6 +285,21 @@ export class Ledger extends LedgerView {
     for (const k of ["kind", "handle", "parent", "lane", "extra", "requested_by", "planned_start", "planned_end"] as const) if (s[k] !== undefined) (step as any)[k] = s[k];
     if (instruction) step.instruction = instruction;
     return { type: "step_added", step, actor: "" } as NewEvent;
+  }
+
+  /** Record a worker request the lead has posted in `#sir`. An id already recorded is not recorded twice. */
+  recordWorkerRequest(r: Omit<WorkerRequest, "requested" | "outcome" | "note">, actor: Actor): void {
+    if (this.workerRequests().some((x) => x.id === r.id)) return;
+    if (r.step && !this.step(r.step)) throw new LedgerError(`no such step: ${r.step}`);
+    this.emit({ type: "worker_requested", request: r, actor });
+  }
+
+  /** The superagent answered: a worker was started, or the request was refused for good. A request told to wait stays open. */
+  answerWorkerRequest(id: string, outcome: "started" | "refused", note: string | undefined, actor: Actor): boolean {
+    const r = this.workerRequests().find((x) => x.id === id);
+    if (!r || r.outcome) return false;
+    this.emit({ type: "worker_request_answered", id, outcome, note, actor });
+    return true;
   }
 
   /** Create a plan with steps. Its steps may start at once: the owner is asked only what the rules reserve. */
