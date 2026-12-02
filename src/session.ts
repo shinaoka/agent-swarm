@@ -100,7 +100,7 @@ export function dispatchContext(machines: string, book: RequestBook, tz = "UTC")
   return [`# Pending worker requests (${pending.length}; priority, then age)`, pending.map((r) => describeRequest(r, tz)).join("\n") || "(none)", `# machines.toml`, machines.trim() || "(no machines.toml: use worker_list and the dispatcher's limits)"].join("\n\n");
 }
 
-/** Tell the owner, once a day, that the cost ceiling stops model runs. */
+/** Tell the owner, once a day, that the cost ceiling was reached (a warning; the runs continue). */
 async function noticeCeiling(d: SessionDeps, r: Refusal): Promise<void> {
   const project = r.scope === "project";
   let taken = false;
@@ -109,7 +109,7 @@ async function noticeCeiling(d: SessionDeps, r: Refusal): Promise<void> {
     taken = true;
     const m = d.getConfig().project.matrix;
     const spent = r.scope === "project" ? d.spend.projectCost : d.spend.cost;
-    await d.matrix.send({ roomId: m.ownerRoom, body: `${r.message[0].toUpperCase()}${r.message.slice(1)} (spent ${spent.toFixed(2)}). ${r.scope === "project" ? "No agent starts more" : "I start no more"} model runs today; messages sent until tomorrow are not answered.`, mentions: [m.ownerId] });
+    await d.matrix.send({ roomId: m.ownerRoom, body: `${r.message[0].toUpperCase()}${r.message.slice(1)} (spent ${spent.toFixed(2)}). This is a warning: the runs continue; nothing stops.`, mentions: [m.ownerId] });
   } catch (e) {
     d.log(`could not tell the owner about the cost ceiling: ${e}`);
     // Not told: give the notice back so a later refusal tries again.
@@ -122,14 +122,12 @@ export function makeRunFn(d: SessionDeps): (lane: string, first: InboundItem[], 
   return async (lane, first, inbox) => {
     const cfg = d.getConfig();
     const { dailyCost, projectDailyCost } = cfg.project.budget;
-    const refused = d.spend.refusal(dailyCost, projectDailyCost);
-    if (refused) {
-      // No model run today. Owner instructions are failed (recorded, not replayed); the owner hears once.
-      d.log(`lane ${lane}: not run, ${refused.message}`);
-      await noticeCeiling(d, refused);
-      const lost = first.filter((i) => i.eventId);
-      if (lost.length) d.onFailed(lost, refused.message);
-      return;
+    // The cost ceiling is a warning, not a stop: the owner hears once a day and the run continues (the per-message tool
+    // budget and the turns per run still bound it).
+    const costOver = d.spend.refusal(dailyCost, projectDailyCost);
+    if (costOver) {
+      d.log(`lane ${lane}: warning, ${costOver.message}`);
+      await noticeCeiling(d, costOver);
     }
     const thread = lane.startsWith("thread:") ? lane.slice(7) : undefined;
     const id = `run-${stamp(d.clock()).replace(/[-:TZ]/g, "")}-${++counter}`;
@@ -153,7 +151,7 @@ export function makeRunFn(d: SessionDeps): (lane: string, first: InboundItem[], 
       handoverFraction: cfg.project.handoverFraction,
       maxTurns: cfg.project.budget.turnsPerRun,
       onCost: (c) => d.spend.add(c),
-      halt: () => d.spend.refusal(dailyCost, projectDailyCost)?.message,
+      halt: () => undefined, // the cost ceiling does not halt a run
       transcriptPath: d.memory.path(d.memory.transcriptPath(id)),
       untasked: () => d.memory.instructions().filter((i) => i.status === "open" && (!thread || i.thread === thread)).map((i) => i.event_id),
       answers: {

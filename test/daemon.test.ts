@@ -301,19 +301,21 @@ describe("the poll loop", () => {
 });
 
 describe("spend", () => {
-  it("refuses a new run once the daily ceiling is reached, and tells the owner once", async () => {
+  it("warns once at the daily ceiling and keeps running", async () => {
     const f = faux();
     const { d, matrix } = boot(f);
-    router(f, { parent: [f.say("should not be asked")] });
+    router(f, { parent: [
+      f.call("matrix_send", { room: "owner", body: "still here", mentions: [] }), f.say("done"),
+      f.call("matrix_send", { room: "owner", body: "still here again", mentions: [] }), f.say("done"),
+    ] });
     d.spend.add(d.cfg.project.budget.dailyCost);
     await d.handleMention(matrix.incoming("$c1", "first"));
     await d.lanes.idle();
     await d.handleMention(matrix.incoming("$c2", "second"));
     await d.lanes.idle();
-    expect(matrix.sent).toHaveLength(1);
-    expect(matrix.sent[0].roomId).toBe("!owner:x");
-    expect(matrix.sent[0].body).toContain("reached its daily cost limit");
-    expect(d.memory.instructions().map((i) => i.status)).toEqual(["failed", "failed"]);
+    expect(matrix.sent.filter((s) => /This is a warning/.test(s.body))).toHaveLength(1);
+    expect(matrix.sent.map((s) => s.body)).toContain("still here");
+    expect(matrix.sent.map((s) => s.body)).toContain("still here again");
     // the program is alive: the next day starts fresh
     expect(d.spend.reached(d.cfg.project.budget.dailyCost)).toBe(true);
     f.reg.unregister();

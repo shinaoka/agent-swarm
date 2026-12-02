@@ -348,11 +348,11 @@ The rules for a thread:
    - `turns_per_run` (40): a hard cap on assistant turns in one run. At the cap
      the run ends with status `limit` and the reason is in its log.
    - `daily_cost` (20, USD, UTC day): the cost of every assistant message of
-     every run, subagents included, is added up in `state/spend.json`. When the
-     ceiling is reached, running runs stop after their current turn, no new
-     model run starts (owner messages are recorded as failed), and the owner is
-     told once in the owner's room. The program stays up; the next UTC day
-     starts at zero.
+     every run, subagents included, is added up in `state/spend.json`. The
+     ceiling is a **warning, not a stop**: when it is reached the owner is told
+     once in the owner's room (with the budget's name and the amount spent),
+     and the runs continue — the per-message tool budget and the turns per run
+     still bound each run. The next UTC day starts at zero.
    - `subagents_per_thread_per_day` (5): `subagent_start` over the cap is
      refused with a reason. Subagents started with no thread share one count.
    - These limits apply per agent: the superagent and each lead have their
@@ -360,8 +360,8 @@ The rules for a thread:
      them and the per-message tool budget), and `[budget] project_daily_cost`
      caps the sum. Each agent writes its day's cost to
      `<project state>/spend/<agent>.json`; the project total is the sum of
-     today's files. At the project ceiling no agent starts a model run and
-     the owner is told once. A refusal names the budget it hit.
+     today's files. The project ceiling is a warning too: the owner is told
+     once, and the agents keep running. The warning names the budget it hit.
 7. **It acknowledges at once.** The first reply to a new request comes within
    seconds ("received, starting a worker on it"); results follow.
 
@@ -594,8 +594,9 @@ workers do it, and follows it until it is done.
   room a lead reacts only when it is mentioned; its own work wakes it as
   above.
 - **Its own budget.** Spend limits (cost per day, subagents per day, tool
-  calls per message) are per agent, so one busy lead cannot stop the others.
-  The project has an overall ceiling on top.
+  calls per message) are per agent, so one busy lead's warning is not the
+  others'. The cost ceilings warn (the owner is told once); the project has an
+  overall ceiling on top.
 - **Who may wake it.** The owner, the superagent, other leads and its own
   workers. The program checks the sender of every pushed event against the
   list before anything reaches the model.

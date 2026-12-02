@@ -551,7 +551,7 @@ export class LeadDaemon {
       if (!this.spend.firstProjectNotice()) return;
       taken = true;
       const m = this.cfg.project.matrix;
-      await this.o.matrix.send({ roomId: m.ownerRoom, body: `${message[0].toUpperCase()}${message.slice(1)} (spent ${this.spend.projectCost.toFixed(2)}). No agent starts more model runs today; messages sent until tomorrow are not answered.`, mentions: [m.ownerId] });
+      await this.o.matrix.send({ roomId: m.ownerRoom, body: `${message[0].toUpperCase()}${message.slice(1)} (spent ${this.spend.projectCost.toFixed(2)}). This is a warning: the runs continue; nothing stops.`, mentions: [m.ownerId] });
     } catch (e) {
       this.log(`could not tell the owner about the project ceiling: ${e}`);
       // Not told: give the notice back so the next refusal tries again.
@@ -566,7 +566,7 @@ export class LeadDaemon {
       if (!this.spend.firstNotice()) return;
       taken = true;
       const m = this.cfg.project.matrix;
-      await this.o.matrix.send({ roomId: m.ownerRoom, body: `${message[0].toUpperCase()}${message.slice(1)} (spent ${this.spend.cost.toFixed(2)}). I start no more model runs today; messages sent until tomorrow are not answered.`, mentions: [m.ownerId] });
+      await this.o.matrix.send({ roomId: m.ownerRoom, body: `${message[0].toUpperCase()}${message.slice(1)} (spent ${this.spend.cost.toFixed(2)}). This is a warning: the runs continue; nothing stops.`, mentions: [m.ownerId] });
     } catch (e) {
       this.log(`could not tell the owner about the cost ceiling: ${e}`);
       if (taken) { try { this.spend.releaseNotice(); } catch (e2) { this.log(`could not release the notice: ${e2}`); } }
@@ -577,13 +577,11 @@ export class LeadDaemon {
     const cfg = this.cfg;
     const { dailyCost, projectDailyCost } = cfg.project.budget;
     const thread = lane.startsWith("thread:") ? lane.slice("thread:".length) : undefined;
-    const refused = this.spend.refusal(dailyCost, projectDailyCost);
-    if (refused) {
-      this.log(`lane ${lane}: not run, ${refused.message}`);
-      for (const i of first) if (i.kind === "ask" || i.kind === "owner") await this.reply(i, `I cannot answer today: ${refused.message}.`).catch(() => {});
-      this.markFailed(first.filter((i) => i.eventId), refused.message);
-      if (refused.scope === "project") await this.noticeProjectCeiling(refused.message);
-      return;
+    // The cost ceiling is a warning, not a stop (the per-message tool budget and the turns per run still bound a run).
+    const costOver = this.spend.refusal(dailyCost, projectDailyCost);
+    if (costOver) {
+      this.log(`lane ${lane}: warning, ${costOver.message}`);
+      await (costOver.scope === "project" ? this.noticeProjectCeiling(costOver.message) : this.noticeAgentCeiling(costOver.message));
     }
     const id = `run-${stamp(this.clock()).replace(/[-:TZ]/g, "")}-${++this.counter}`;
     let replies = 0;
@@ -617,7 +615,7 @@ export class LeadDaemon {
       handoverFraction: cfg.project.handoverFraction,
       maxTurns: cfg.project.budget.turnsPerRun,
       onCost: (c) => this.spend.add(c),
-      halt: () => this.spend.refusal(dailyCost, projectDailyCost)?.message,
+      halt: () => undefined, // the cost ceiling does not halt a run
       transcriptPath: this.memory.path(this.memory.transcriptPath(id)),
       answers: { sends: () => replies, fallback: (item, text) => this.reply(item, text) },
       onHandled: (items) => this.markHandled(items), signal: this.abort.signal,

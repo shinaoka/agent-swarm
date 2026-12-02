@@ -46,20 +46,28 @@ function agents(f: ReturnType<typeof faux>, budget: string, clock?: () => Date) 
 const ask = (m: FakeMatrix, id: string) => m.incoming(id, "hello", { sender: "@owner:x", room: "!owner:x" });
 
 describe("a lead that reaches its own ceiling in the middle of a run", () => {
-  it("tells the owner once, and the next run is refused without a second notice", async () => {
+  it("warns the owner once at the next run's start, and the run continues without a second notice", async () => {
     const f = faux();
     const { lead } = agents(f, "[budget]\ndaily_cost = 5\n");
     const l = lead("demo");
-    // the model's answer arrives together with the cost that takes the day over the limit
-    router(f, { parent: [(ctx: any) => { l.d.spend.add(6); return f.call("matrix_send", { body: "Working on it.", mentions: [], needs: "none" }); }, f.say("done")] });
+    // the first run spends the day over the limit; the warning is said when the next run starts, which continues
+    router(f, { parent: [
+      (ctx: any) => { l.d.spend.add(6); return f.call("matrix_send", { body: "Working on it.", mentions: [], needs: "none" }); }, f.say("done"),
+      f.call("matrix_send", { body: "Still working.", mentions: [], needs: "none" }), f.say("done"),
+    ] });
     await l.d.handleMention(ask(l.matrix, "$l1"));
     await l.d.lanes.idle();
-    const notices = l.matrix.sent.filter((s) => /I start no more model runs/.test(s.body) && s.mentions.includes("@owner:x"));
-    expect(notices).toHaveLength(1);
-    expect(notices[0].body).toContain("Lead-demo reached its daily cost limit (5)");
+    expect(l.matrix.sent.filter((s) => /This is a warning/.test(s.body))).toHaveLength(0);
     await l.d.handleMention(ask(l.matrix, "$l2"));
     await l.d.lanes.idle();
-    expect(l.matrix.sent.filter((s) => /I start no more model runs/.test(s.body) && s.mentions.includes("@owner:x"))).toHaveLength(1);
+    const notices = l.matrix.sent.filter((s) => /This is a warning/.test(s.body) && s.mentions.includes("@owner:x"));
+    expect(notices).toHaveLength(1);
+    expect(notices[0].body).toContain("Lead-demo reached its daily cost limit (5)");
+    expect(l.matrix.sent.map((s) => s.body)).toContain("Still working."); // the run continued
+    // a third run: no second notice
+    await l.d.handleMention(ask(l.matrix, "$l3"));
+    await l.d.lanes.idle();
+    expect(l.matrix.sent.filter((s) => /This is a warning/.test(s.body))).toHaveLength(1);
     f.reg.unregister();
   });
 });
@@ -69,12 +77,16 @@ describe("budgets are per agent", () => {
     const f = faux();
     const { superagent, sa, lead } = agents(f, "[budget]\ndaily_cost = 5\n");
     const l = lead("demo");
-    router(f, { parent: [f.call("matrix_send", { room: "owner", body: "Hi from the superagent.", mentions: [] }), f.say("done")] });
     l.d.spend.add(5); // the lead's day is spent
+    router(f, { parent: [
+      f.call("matrix_send", { body: "Lead still answers.", mentions: [], needs: "none" }), f.say("done"),
+      f.call("matrix_send", { room: "owner", body: "Hi from the superagent.", mentions: [] }), f.say("done"),
+    ] });
     await l.d.handleMention(ask(l.matrix, "$l1"));
     await l.d.lanes.idle();
-    expect(l.matrix.sent).toHaveLength(1);
-    expect(l.matrix.sent[0].body).toBe("I cannot answer today: lead-demo reached its daily cost limit (5).");
+    const warning = l.matrix.sent.find((x) => /This is a warning/.test(x.body) && x.mentions.includes("@owner:x"));
+    expect(warning?.body).toContain("Lead-demo reached its daily cost limit (5)");
+    expect(l.matrix.sent.map((x) => x.body)).toContain("Lead still answers."); // it ran anyway
     // The superagent's own count is untouched and it still runs.
     expect(superagent.spend.cost).toBe(0);
     await superagent.handleMention(sa.incoming("$s1", "hello"));
@@ -137,15 +149,13 @@ describe("project_daily_cost", () => {
     await superagent.handleMention(sa.incoming("$s1", "hello"));
     await superagent.handleMention(sa.incoming("$s2", "again"));
     for (const x of [a.d, b.d, superagent]) await x.lanes.idle();
-    // Refused with the project's budget named, in the words of each agent.
-    expect(a.matrix.sent[0].body).toBe("I cannot answer today: the project's daily cost ceiling (10) is reached.");
-    expect(b.matrix.sent[0].body).toBe("I cannot answer today: the project's daily cost ceiling (10) is reached.");
-    // The owner is told once over the whole project (one agent sent the notice; no second).
-    const notices = [...a.matrix.sent, ...b.matrix.sent, ...sa.sent].filter((s) => s.body.includes("No agent starts more model runs today"));
+    // Warned with the project's budget named, in the words of each agent; the runs continue.
+    // The owner is told once over the whole project (one agent sent the notice; no second); the others only log.
+    const notices = [...a.matrix.sent, ...b.matrix.sent, ...sa.sent].filter((s) => s.body.includes("This is a warning"));
     expect(notices).toHaveLength(1);
+    expect(notices[0].body).toContain("The project's daily cost ceiling (10) is reached");
     expect(notices[0].roomId).toBe("!owner:x");
     expect(notices[0].body).toContain("The project's daily cost ceiling (10) is reached (spent 10.00)");
-    expect(superagent.memory.instructions().map((i) => i.status)).toEqual(["failed", "failed"]);
     // Next UTC day: nobody is refused.
     now = new Date("2026-05-02T00:00:01Z");
     expect(superagent.spend.refusal(100, 10)).toBeUndefined();
@@ -192,10 +202,11 @@ describe("project_daily_cost", () => {
     const l = lead("demo");
     const start = (d: { subagents: { start(a: any): Promise<string> } }) => d.subagents.start({ role: "reviewer", task: "t", repo: "org/repo", pr: 1, parentRun: "r" });
     l.d.spend.add(3);
-    await expect(start(l.d)).rejects.toThrow("refused: lead-demo reached its daily cost limit (3); no model runs until tomorrow");
+    // The cost gate no longer refuses: the start proceeds and fails on the next check (the PR does not exist here).
+    await expect(start(l.d)).rejects.toThrow("no pr");
     superagent.spend.add(7);
     const other = lead("other");
-    await expect(start(other.d)).rejects.toThrow("refused: the project's daily cost ceiling (10) is reached; no model runs until tomorrow");
+    await expect(start(other.d)).rejects.toThrow("no pr");
     f.reg.unregister();
   });
 });
@@ -220,8 +231,8 @@ describe("review fixes", () => {
     fail = false;
     await superagent.handleMention(sa.incoming("$s2", "again"));
     await superagent.lanes.idle();
-    expect(sa.sent).toHaveLength(1);
-    expect(sa.sent[0].body).toContain("The project's daily cost ceiling (10) is reached");
+    const notice = sa.sent.find((m) => m.body.includes("The project's daily cost ceiling (10) is reached"));
+    expect(notice?.body).toContain("This is a warning");
     expect(existsSync(marker(projectStateDir))).toBe(true); // kept after a successful send
     // The lead's path releases too.
     a.matrix.send = async () => { throw new Error("matrix down"); };

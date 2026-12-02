@@ -52,7 +52,7 @@ export class SubagentRunner implements SubagentStarter {
     for (const t of role.tools) if (!SUBAGENT_TOOL_NAMES.includes(t)) throw new Error(`role ${a.role}: unknown tool ${t}`);
     const { dailyCost, projectDailyCost, subagentsPerThreadPerDay } = this.d.cfg.project.budget;
     const over = this.d.spend.refusal(dailyCost, projectDailyCost);
-    if (over) throw new Error(`refused: ${over.message}; no model runs until tomorrow`);
+    if (over) this.d.log?.(`warning: ${over.message}; the subagent runs anyway`);
     if (a.repos && a.repo && !a.repos.includes(a.repo)) throw new Error(`refused: ${a.repo} is not among the repositories this subagent may read (${a.repos.join(", ") || "none"})`);
     if (role.result === "review" && (!a.repo || a.pr === undefined)) throw new Error("a review needs repo and pr");
     if (!this.d.spend.takeSubagent(a.thread ?? a.lane, subagentsPerThreadPerDay)) throw new Error(`refused: this thread has already started ${subagentsPerThreadPerDay} subagents today (the daily limit)`);
@@ -69,8 +69,7 @@ export class SubagentRunner implements SubagentStarter {
   }
 
   private haltReason(): string | undefined {
-    const { dailyCost, projectDailyCost } = this.d.cfg.project.budget;
-    return this.d.spend.refusal(dailyCost, projectDailyCost)?.message;
+    return undefined; // the cost ceiling does not halt a run
   }
 
   private tools(role: SubagentRole, a: { repo?: string; pr?: number; repos?: string[] }, setResult: (r: ReviewResult | string) => void, id: string): AgentTool<any>[] {
