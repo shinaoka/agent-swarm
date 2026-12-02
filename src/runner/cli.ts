@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { homedir } from "node:os";
+import { readFileSync } from "node:fs";
 import { loadRunnerConfig } from "./config.js";
 import { ClaudeAdapter } from "./claude.js";
 import { PiAdapter } from "./pi.js";
@@ -56,7 +58,18 @@ let proxy: KeyProxy | undefined;
 if (o.cli === "pi") {
   const need = (k: string) => o.pi[k] ?? fail(`--cli pi needs --${k}`);
   const keyName = need("api-key-env");
-  const key = process.env[keyName];
+  // The worker's tmux session is started by the agentd daemon, whose environment may predate a secret added later:
+  // fall back to the deployment's secrets file (0600), which the runner is trusted with anyway.
+  const keyFromFile = (name: string): string | undefined => {
+    try {
+      for (const line of readFileSync(join(homedir(), ".config/agent-swarm/secrets.env"), "utf8").split("\n")) {
+        const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line);
+        if (m && m[1] === name) return m[2].replace(/^['"]|['"]$/g, "").trim();
+      }
+    } catch { /* no secrets file */ }
+    return undefined;
+  };
+  const key = process.env[keyName] ?? keyFromFile(keyName);
   if (!key) fail(`the environment variable ${keyName} (--api-key-env) is not set: the runner holds the key for the worker's proxy`);
   // The worker never has the key: the runner calls the provider for it through a localhost proxy that adds the header; pi gets
   // the proxy's URL and a placeholder key, and an environment without the variable. Nothing of the key is written to the slot.
