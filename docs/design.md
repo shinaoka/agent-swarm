@@ -1407,7 +1407,11 @@ A daemon that keeps CLI agents running in pseudo-terminals, and nothing else.
      directory to `.archive/` and reports it to the superagent and the
      previous job's lead (the ball goes back to that lead); it never
      deletes unpushed work. Gitignored files count as work except
-     `target/` and `node_modules/`. Anything under `.agent/` beyond what
+     `target/` and `node_modules/` (build output, at any depth), which are
+     removed from a clone before it is kept. The archive is for reading the
+     work, not for keeping the build cache: directories older than half a day
+     are pruned at the next prepare, so a nearly-full machine gets the disk
+     back without anyone remembering. Anything under `.agent/` beyond what
      prepare writes counts as work too;
   2. empties the slot. The slot is first renamed to `.trash/<slot>-<random>`
      (a rename never follows a symlink at the last component), and

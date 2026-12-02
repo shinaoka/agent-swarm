@@ -57,7 +57,7 @@ const REPO_RE = /^([A-Za-z0-9][A-Za-z0-9_.-]*)\/([A-Za-z0-9][A-Za-z0-9_.-]*)$/;
 /** What `prepare` itself writes into `<slot>/.agent`. */
 const AGENT_OWN = new Set(["facts", "env.json", "job.json", "runner.json"]);
 /** Ignored paths that are build products, not work. */
-const IGNORED_OK = /^(target|node_modules)\//;
+const IGNORED_OK = /(^|\/)(target|node_modules)\//;
 
 /** `.agent` is ours only when it is a real directory holding nothing but what prepare writes; AGENTS.md only when it is a regular file (CLAUDE.md too: slots prepared by an older version still hold one). */
 function isOwn(dir: string, name: string): boolean {
@@ -180,6 +180,13 @@ export function prepareSlot(i: PrepareInput): PrepareResult {
   for (const n of [".archive", ".mirrors", ".cache"]) if (existsSync(join(root, n))) inside(join(root, n));
   if (i.beforeTrash) i.beforeTrash();
 
+  // The archive holds unpushed work, not build output; half a day is enough to read it, then the disk gets it back.
+  const ARCHIVE_TTL_MS = 12 * 3600_000;
+  const archiveDir = join(root, ".archive");
+  if (existsSync(archiveDir)) {
+    try { for (const e of readdirSync(archiveDir)) { const p = join(archiveDir, e); if (now.getTime() - lstatSync(p).mtimeMs > ARCHIVE_TTL_MS) rmSync(p, { recursive: true, force: true }); } } catch { /* best effort */ }
+  }
+
   let archived: PrepareResult["archived"];
   if (isLink(dir) || existsSync(dir)) {
     // Move the slot out of the namespace other workers can write to, in one step that never follows the last component.
@@ -197,6 +204,17 @@ export function prepareSlot(i: PrepareInput): PrepareResult {
       try { previousJob = String(JSON.parse(readFileSync(join(held, ".agent/job.json"), "utf8")).job ?? "unknown"); } catch { /* none */ }
       if (!JOB_RE.test(previousJob)) previousJob = "unknown";
       const archive = reserved(".archive");
+      // Build output is not work: remove target/ and node_modules/ from each clone before it is kept (the tracked
+      // changes, untracked work, other ignored files and commits stay).
+      for (const l of leftovers) {
+        const p = join(held, l.dir);
+        if (!isGitDir(p)) continue;
+        try {
+          for (const rel of git(["ls-files", "--others", "--ignored", "--exclude-standard", "--directory"], { cwd: p }).split("\n")) {
+            if (rel && IGNORED_OK.test(rel)) rmSync(join(p, rel), { recursive: true, force: true });
+          }
+        } catch { /* keep as it is */ }
+      }
       const base = join(archive, `${i.slot}-${previousJob}-${isoDate(now)}`);
       let path = base;
       for (let n = 2; existsSync(path); n++) path = `${base}-${n}`;

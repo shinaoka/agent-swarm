@@ -1,4 +1,4 @@
-import { realpathSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { realpathSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -121,6 +121,44 @@ describe("what the previous job left", () => {
     // and the slot is fresh
     expect(existsSync(join(root, "s1", "repo-a", "new.txt"))).toBe(false);
     expect(readdirSync(join(root, "s1", "repo-a")).sort()).toContain("f.txt");
+  });
+
+  it("ignored build output is not work: a clone that is otherwise clean is dropped, not archived", () => {
+    const repo = first();
+    writeFileSync(join(repo, ".git", "info", "exclude"), "target/\n");
+    mkdirSync(join(repo, "target"));
+    writeFileSync(join(repo, "target", "huge.o"), "x");
+    const r = prep({ job: "job-2" });
+    expect(r.archived).toBeUndefined();
+    expect(existsSync(join(root, ".archive")) ? readdirSync(join(root, ".archive")) : []).toEqual([]);
+    expect(existsSync(join(root, "s1", "repo-a", "target"))).toBe(false);
+  });
+
+  it("build output is cleaned out of a clone that is archived for its work", () => {
+    const repo = first();
+    writeFileSync(join(repo, ".git", "info", "exclude"), "target/\n");
+    mkdirSync(join(repo, "target"));
+    writeFileSync(join(repo, "target", "huge.o"), "x");
+    writeFileSync(join(repo, "new.txt"), "wip");
+    const r = prep({ job: "job-2" });
+    expect(r.archived!.leftovers).toEqual([{ dir: "repo-a", reasons: ["uncommitted changes"] }]);
+    expect(existsSync(join(r.archived!.path, "repo-a", "new.txt"))).toBe(true);
+    expect(existsSync(join(r.archived!.path, "repo-a", "target"))).toBe(false);
+  });
+
+  it("archives older than half a day are pruned", () => {
+    const archive = join(root, ".archive");
+    mkdirSync(archive, { recursive: true });
+    const old = join(archive, "s1-job-0-2026-11-30");
+    const fresh = join(archive, "s1-job-0-2026-12-01");
+    mkdirSync(old); mkdirSync(fresh);
+    writeFileSync(join(old, "keep.txt"), "old");
+    writeFileSync(join(fresh, "keep.txt"), "fresh");
+    const oldTime = new Date(NOW.getTime() - 13 * 3600_000);
+    utimesSync(old, oldTime, oldTime);
+    prep();
+    expect(existsSync(old)).toBe(false);
+    expect(existsSync(join(fresh, "keep.txt"))).toBe(true);
   });
 
   it("a second archive on the same day gets a distinct directory", () => {
