@@ -165,7 +165,8 @@ koushi-memory/                   local git repository, no remote
   tasks/events.jsonl             the task ledger: plans and steps, as events
   ledger/decisions/*.jsonl       consequential decisions with the rule ids used
   ledger/verdicts/*.jsonl        rejections confirmed by the owner
-  proposals/<date>-<name>.md     proposed rule, gate or schedule changes, for the owner
+  proposals/<date>-<name>.md     a proposed rule, gate or schedule change; writing it posts its body to the
+                                 owner in Matrix; only the owner applies it (an agent never edits the configuration)
   log/<date>/<run-id>.md         one file per run: what it did and why
   gates/<job>/<time>.out         a gate's output, saved only when it changed
   runs/<run-id>.jsonl            the full transcript of a run; not read normally
@@ -1162,12 +1163,15 @@ program's. Leads must not wait on it, so it is built to be quick.
   each lead in `#sir` with the worker's name or a reason and, for a wait,
   when it will look again.
 - **One step, one request, one worker, enforced by the program.** A request's
-  identity is (lead, step). `worker_request` posts nothing while a request for
-  that step is open or a worker serves it; the superagent's program closes a
-  duplicate request itself with a refusal naming the existing one, without a
-  model run; the dispatcher refuses a second live worker for the same step. A
-  `waiting` answer keeps the request open, so it cannot be mistaken for a lost
-  one and resent.
+  identity is (lead, step, kind). `worker_request` posts nothing while a request
+  for that step is open (any kind) or a worker serves it; the superagent's
+  program closes a duplicate request itself with a refusal naming the existing
+  one, without a model run; the dispatcher refuses a second live worker of the
+  same kind for the same step. A request for the same step with a **different
+  kind** is a replacement (a stronger reviewer, a different CLI), not a
+  duplicate: it is queued, and the dispatcher lets it start beside the old
+  worker. A `waiting` answer keeps the request open, so it cannot be mistaken
+  for a lost one and resent.
 - **No request waits silently.** A request not answered within ten minutes,
   or told to wait past its time, is reported by the stall check. When a
   worker ends, the dispatch lane wakes for the waiting requests.
@@ -1524,7 +1528,10 @@ Koushi. They talk to the server directly.
   superagent reads with the leads' ledgers.
   The wake budget counts accepted wakes per sender in a sliding window
   (default 20 in 10 minutes; the owner is never counted) so a looping agent
-  cannot keep waking another.
+  cannot keep waking another. A busy lead can exceed it with legitimate traffic
+  (requests, answers, reports), and a dropped wake is only logged: raise
+  `[matrix.appservice] wake_max` when a lead's worker requests disappear, and
+  remember that a dropped message is not replayed.
 - **Accounts come with the namespace.** The appservice acts as any user in
   its namespace, so slot accounts need no passwords and no sign-up flow. When a
   worker is dispatched, the dispatcher (which holds the superagent's

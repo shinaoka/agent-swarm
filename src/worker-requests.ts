@@ -116,12 +116,13 @@ export class RequestBook {
   duplicateOf(lead: string, step: string | undefined, id: string, running: Set<string> = new Set(), kind?: string): QueuedRequest | undefined {
     if (!step) return undefined;
     return this.s.value.requests.find((x) => {
-      // The same step with a different kind is a replacement (a stronger model for a review, say), not a duplicate.
-      if (x.id === id || x.lead !== lead || x.step !== step || (kind !== undefined && x.kind !== kind)) return false;
-      if (x.until) return true;                                   // told to wait: still queued
-      if (!x.closed) return true;                                 // still open
+      if (x.id === id || x.lead !== lead || x.step !== step) return false;
+      if (x.until) return true;                                   // told to wait: still queued (any kind)
+      if (!x.closed) return true;                                 // still open (any kind)
       if (x.closed.outcome !== "started") return false;           // refused: the lead may ask again
-      return !!x.closed.worker && running.has(x.closed.worker);   // started and that worker still runs
+      // A started worker of another kind is a replacement (a stronger reviewer for the same step), not a duplicate.
+      if (kind !== undefined && x.kind !== kind) return false;
+      return !!x.closed.worker && running.has(x.closed.worker);   // the same kind, and that worker still runs
     });
   }
 
