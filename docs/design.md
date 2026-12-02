@@ -394,10 +394,11 @@ Writing into a done thread opens it again.
 
 ### What each run reads
 
-A run reads its memory (`MEMORY.md`, `handoff.md`), its open instructions and steps, the thread's messages since its
-last run, and — because `#sir` is a flat timeline where every top-level message starts its own thread — the room's
-**recent messages** (the last twelve, including the agent's own), so a follow-up that says "the rule you just gave"
-refers to something the run can see.
+A run reads its memory (`MEMORY.md`, `handoff.md`), its open instructions and steps, and the thread's messages since
+its last run. The superagent's runs also read the **owner room's recent messages** (the last twelve, including its own),
+because `#sir` is a flat timeline where every top-level message starts its own thread: a follow-up that says "the rule
+you just gave" refers to something the run can see. Further back, `matrix_read` reads a thread or a room's history (up to
+200 messages per call) from the program's log — what the program has seen, not the server's whole archive.
 
 1. The framework's system prompt for its role and the rules, pinned by tree
    hash.

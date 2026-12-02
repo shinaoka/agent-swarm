@@ -324,7 +324,7 @@ user = "${LEAD}"
   describe("2. the CLI crashes mid-turn; the runner says so and the ball is with the lead", () => {
     beforeAll(async () => {
       await owner.say(SIR, ASK2, { mentions: [SA] });
-      await until("the second worker's config", () => existsSync(join(home, "projects", "workers", "here-w2", ".agent", "runner.json")));
+      try { await until("the second worker's config", () => existsSync(join(home, "projects", "workers", "here-w2", ".agent", "runner.json"))); } catch (e) { await diagnose(e); }
       oldW2Token = tokenOf("here-w2");
       try { await waitFor("the lead's report of the crash", () => WORK, /Report: the worker for the crash crashed/); await settle(); } catch (e) { await diagnose(e); }
     });

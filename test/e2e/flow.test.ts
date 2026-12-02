@@ -44,7 +44,9 @@ function script(f: ReturnType<typeof faux>, calls: string[]) {
   const text = (m: any): string => (typeof m.content === "string" ? m.content : (m.content ?? []).map((b: any) => b.text ?? "").join(""));
   f.reg.setResponses(Array.from({ length: 200 }, () => (ctx: any) => {
     const sys = String(ctx.systemPrompt);
-    const users = ctx.messages.filter((m: any) => m.role === "user").map(text).join("\n");
+    // The current message only: the run's context (the first user message) now carries the room's recent history, and a
+    // scripted model that reads it would mistake yesterday's items for today's.
+    const users = ctx.messages.filter((m: any) => m.role === "user").map(text).at(-1) ?? "";
     const at = ctx.messages.filter((m: any) => m.role === "toolResult").length;
     const lead = sys.startsWith("You are a lead");
     const pick = <T>(steps: T[]): any => (at < steps.length ? steps[at] : f.say("done"));
