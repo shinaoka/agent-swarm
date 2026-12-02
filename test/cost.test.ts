@@ -18,6 +18,14 @@ describe("the cost of a message", () => {
     expect(costOf(usage, Date.parse("2026-12-02T12:00:00Z"), base, windows)).toBeCloseTo(0.3 + 1.2 + 0.006, 6);
     expect(costOf(usage, Date.parse("2026-12-02T18:00:00Z"), base, windows)).toBeCloseTo(0.15 + 0.6 + 0.003, 6);
   });
+  it("honours the weekdays: a weekday peak band does not apply on the weekend", () => {
+    const peak = { from: 12 * 60, to: 18 * 60, input: 0.3, output: 1.2, cacheRead: 0.006, cacheWrite: 0, days: [1, 2, 3, 4, 5] };
+    const monday = Date.parse("2026-12-07T13:00:00Z"); // a Monday
+    const saturday = Date.parse("2026-12-05T13:00:00Z");
+    expect(ratesAt(base, [peak], monday)).toEqual({ input: 0.3, output: 1.2, cacheRead: 0.006, cacheWrite: 0 });
+    expect(ratesAt(base, [peak], saturday)).toEqual(base);
+    expect(ratesAt(base, [peak], Date.parse("2026-12-07T11:59:00Z"))).toEqual(base);
+  });
   it("has no window at the boundary (to is exclusive)", () => {
     expect(ratesAt(base, windows, Date.parse("2026-12-02T16:30:00Z"))).toEqual({ input: 0.15, output: 0.6, cacheRead: 0.003, cacheWrite: 0 });
     expect(ratesAt(base, windows, Date.parse("2026-12-02T00:30:00Z"))).toEqual(base);

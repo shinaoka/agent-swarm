@@ -7,7 +7,8 @@ export interface Rates { input: number; output: number; cacheRead: number; cache
 export function ratesAt(base: Rates, windows: CostWindow[], at: number): Rates {
   const d = new Date(at);
   const minutes = d.getUTCHours() * 60 + d.getUTCMinutes();
-  const w = windows.find((x) => (x.from <= x.to ? minutes >= x.from && minutes < x.to : minutes >= x.from || minutes < x.to));
+  const day = d.getUTCDay();
+  const w = windows.find((x) => (!x.days || x.days.includes(day)) && (x.from <= x.to ? minutes >= x.from && minutes < x.to : minutes >= x.from || minutes < x.to));
   return w ? { input: w.input, output: w.output, cacheRead: w.cacheRead, cacheWrite: w.cacheWrite } : base;
 }
 

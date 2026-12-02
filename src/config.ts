@@ -6,8 +6,8 @@ import { parse } from "smol-toml";
 import { parseGateRef } from "./gates/ref.js";
 
 /** `[models.custom]`: a model pi-ai's registry does not know (or knows differently). */
-/** A time band (UTC, `HH:MM`; `to` may wrap past midnight) with its own rates, e.g. an off-peak discount. */
-export interface CostWindow { from: number; to: number; input: number; output: number; cacheRead: number; cacheWrite: number }
+/** A time band (UTC, `HH:MM`; `to` may wrap past midnight) with its own rates, e.g. a peak-price band. */
+export interface CostWindow { from: number; to: number; input: number; output: number; cacheRead: number; cacheWrite: number; /** UTC weekdays (0 = Sunday); absent: every day. */ days?: number[] }
 
 export interface CustomModel {
   provider: string;
@@ -204,10 +204,21 @@ function parseCostWindows(v: unknown): CostWindow[] {
     if (typeof x !== "number" || !Number.isFinite(x) || x < 0) throw new Error(`config: models.custom.cost.windows.${what} must be a non-negative number`);
     return x;
   };
+  const DAYS: Record<string, number> = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 };
+  const days = (x: unknown, what: string): number[] | undefined => {
+    if (x === undefined) return undefined;
+    if (!Array.isArray(x) || !x.length) throw new Error(`config: models.custom.cost.windows.${what} must be a non-empty list of weekdays (sun..sat)`);
+    return x.map((d) => {
+      const n = DAYS[String(d).toLowerCase()];
+      if (n === undefined) throw new Error(`config: models.custom.cost.windows.${what} names ${JSON.stringify(d)}; use sun..sat`);
+      return n;
+    });
+  };
   return v.map((w: any, i: number) => ({
     from: at(w.from, `[${i}].from`), to: at(w.to, `[${i}].to`),
     input: num(w.input, `[${i}].input`), output: num(w.output, `[${i}].output`),
     cacheRead: num(w.cache_read, `[${i}].cache_read`), cacheWrite: num(w.cache_write, `[${i}].cache_write`),
+    ...(w.days !== undefined ? { days: days(w.days, `[${i}].days`) } : {}),
   }));
 }
 
