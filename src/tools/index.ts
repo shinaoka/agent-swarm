@@ -65,7 +65,8 @@ function within(root: string, rel: string): string {
   return full;
 }
 
-function repoAllowed(ctx: ToolContext, repo: string): string {
+function repoAllowed(ctx: ToolContext, repo: string, issueOnly = false): string {
+  if (issueOnly && ctx.cfg.project.issueRepos?.includes(repo)) return repo;
   if (!ctx.cfg.project.repositories.includes(repo)) throw new Error(`repository not in this project: ${repo}`);
   return repo;
 }
@@ -527,10 +528,10 @@ function matrixAndGh(ctx: ToolContext): AgentTool<any>[] {
 
   // ---- GitHub (metadata only) -------------------------------------------------
   tools.push(
-    mk("gh", "GitHub metadata only: state, checks, reviews, labels, titles. No diffs, no file contents. Actions: pr, issue, open (open PRs and issues of a repository), comment, label.",
-      Type.Object({ action: Type.String(), repo: Type.String(), number: opt(Type.Integer()), body: opt(Type.String()), label: opt(Type.String()) }),
+    mk("gh", "GitHub metadata only: state, checks, reviews, labels, titles. No diffs, no file contents. Actions: pr, issue, open (open PRs and issues of a repository), comment, label, issue_create (only in the issue-only repositories of the project, e.g. the framework's own).",
+      Type.Object({ action: Type.String(), repo: Type.String(), number: opt(Type.Integer()), body: opt(Type.String()), label: opt(Type.String()), title: opt(Type.String()), labels: opt(Type.Array(Type.String())) }),
       async (a) => {
-        const repo = repoAllowed(ctx, a.repo);
+        const repo = repoAllowed(ctx, a.repo, true);
         const need = () => { if (a.number === undefined) throw new Error("number is required"); return a.number; };
         switch (a.action) {
           case "pr": return text(await ctx.gh.pr(repo, need()));
@@ -538,6 +539,13 @@ function matrixAndGh(ctx: ToolContext): AgentTool<any>[] {
           case "open": return text(await ctx.gh.listOpen(repo));
           case "comment": if (!a.body) throw new Error("body is required"); await ctx.gh.comment(repo, need(), a.body); return "commented";
           case "label": if (!a.label) throw new Error("label is required"); await ctx.gh.addLabel(repo, need(), a.label); return "labelled";
+          case "issue_create": {
+            // Only the issue-only repositories: the superagent's GitHub stays metadata-only on the project.
+            if (!ctx.cfg.project.issueRepos?.includes(a.repo)) throw new Error(`refused: issues may be filed only in ${(ctx.cfg.project.issueRepos ?? []).join(", ") || "no repository"}`);
+            if (!a.title) throw new Error("title is required");
+            const writer = ctx.gh as unknown as { createIssue(repo: string, a: { title: string; body: string; labels?: string[] }): Promise<string> };
+            return `created ${await writer.createIssue(a.repo, { title: a.title, body: a.body ?? "", labels: a.labels })}`;
+          }
           default: throw new Error(`unknown action: ${a.action}`);
         }
       }),
