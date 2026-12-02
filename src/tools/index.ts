@@ -238,7 +238,7 @@ async function postChecked(ctx: Pick<SharedContext, "matrix" | "guard" | "thread
     return v.reason;
   }
   const { eventId } = await ctx.matrix.send({ roomId: m.roomId, threadRoot: m.threadRoot, body: m.body, mentions: r.mentions });
-  const sent = { eventId, senderId: ctx.cfg.project.matrix.accountId, timestampMs: ctx.clock().getTime(), body: m.body, from: "agent" as const };
+  const sent = { eventId, senderId: ctx.cfg.project.matrix.accountId, timestampMs: ctx.clock().getTime(), body: m.body, from: "agent" as const, ...(m.threadRoot ? { thread: m.threadRoot } : {}) };
   ctx.threadLog.add(m.threadRoot ?? eventId, sent);
   ctx.threadLog.add(`room:${m.roomId}`, sent);
   return `sent ${eventId}${m.threadRoot ? "" : " (new thread)"}${r.note ?? ""}`;

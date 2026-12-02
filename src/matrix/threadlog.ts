@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { appendJsonl, readJsonl } from "../util.js";
 
-export interface ThreadEntry { eventId: string; senderId: string; timestampMs: number; body: string; from: "owner" | "agent" | "other" | "system" }
+export interface ThreadEntry { eventId: string; senderId: string; timestampMs: number; body: string; from: "owner" | "agent" | "other" | "system"; /** The thread root, when the message is a reply. */ thread?: string }
 
 /**
  * The thread transcripts the program has seen or sent, in its state directory. The context of a run

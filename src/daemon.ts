@@ -231,7 +231,7 @@ export class Daemon {
       // Only the owner instructs. In the owner's room the leads are heard too (a result, a question, an upstream matter that
       // mentions the superagent): their messages are data on a thread lane, never an instruction. Nobody else is.
       if (m.roomId === matrix.ownerRoom && !fromOwner && !this.isLead(m.senderId)) { this.log(`dropped ${m.eventId} from ${m.senderId}: not the owner or a lead`); return this.finish(entry); }
-      const logEntry = { eventId: m.eventId, senderId: m.senderId, timestampMs: m.timestampMs, body: msg.body, from: fromOwner ? ("owner" as const) : ("other" as const) };
+      const logEntry = { eventId: m.eventId, senderId: m.senderId, timestampMs: m.timestampMs, body: msg.body, from: fromOwner ? ("owner" as const) : ("other" as const), ...(m.threadRoot && m.threadRoot !== m.eventId ? { thread: m.threadRoot } : {}) };
       this.threadLog.add(root, logEntry);
       this.threadLog.add(`room:${m.roomId}`, logEntry);
       // No model run for what asks nothing of the superagent: a lead's acknowledgement, and a lead's message to the owner (a

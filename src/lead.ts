@@ -394,8 +394,9 @@ export class LeadDaemon {
       const answer = m.senderId === this.superagentId ? parseAnswer(msg.body) : undefined;
       if (answer && answer.outcome !== "waiting") this.ledger.answerWorkerRequest(answer.id, answer.outcome, answer.text.slice(0, 500), "superagent");
       const { kind, text } = classify(answer ? answer.text : msg.body, fromOwner);
-      this.threadLog.add(root, { eventId: m.eventId, senderId: m.senderId, timestampMs: m.timestampMs, body: msg.body, from: fromOwner ? "owner" : "other" });
-      this.threadLog.add(`room:${m.roomId}`, { eventId: m.eventId, senderId: m.senderId, timestampMs: m.timestampMs, body: msg.body, from: fromOwner ? "owner" : "other" });
+      const logEntry = { eventId: m.eventId, senderId: m.senderId, timestampMs: m.timestampMs, body: msg.body, from: fromOwner ? ("owner" as const) : ("other" as const), ...(m.threadRoot && m.threadRoot !== m.eventId ? { thread: m.threadRoot } : {}) };
+      this.threadLog.add(root, logEntry);
+      this.threadLog.add(`room:${m.roomId}`, logEntry);
       // Nothing here asks the lead to do anything, so no model run is made for it (the message is kept in the thread's log):
       // the superagent's "started" for a worker request (the program has recorded it on the ledger above), and a colleague's
       // acknowledgement or thanks.

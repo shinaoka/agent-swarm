@@ -66,16 +66,20 @@ export function buildContext(d: Pick<SessionDeps, "memory" | "ledger" | "threadL
   if (thread) {
     const summary = read(`threads/${thread.replace(/[^\w.!:$-]/g, "_")}.md`);
     if (summary) parts.push(`# Summary of this thread so far\n${summary}`);
+    const all = d.threadLog.read(thread);
+    const rootEntry = all.find((e) => e.eventId === thread);
+    // The message the thread answers is the subject of the reply, even when it was seen in an earlier run.
+    if (rootEntry) parts.push(`# The message this thread answers\n[${rootEntry.from} ${rootEntry.senderId} ${rootEntry.eventId}] ${rootEntry.body}`);
     const seen = new Set(first.map((i) => i.eventId));
-    const msgs = d.threadLog.read(thread, d.cursors.value.threads[thread]).filter((e) => !seen.has(e.eventId));
-    if (msgs.length) parts.push(`# Thread messages since the last run\n${msgs.map((e) => `[${e.from} ${e.eventId}] ${e.body}`).join("\n")}`);
+    const msgs = all.filter((e) => e.eventId !== thread && !seen.has(e.eventId));
+    if (msgs.length) parts.push(`# Thread messages since the last run\n${msgs.map((e) => `[${e.from} ${e.eventId}${e.thread ? ` in thread ${e.thread}` : ""}] ${e.body}`).join("\n")}`);
   }
   // #sir is a flat timeline (each top-level message is its own thread), so a follow-up must still see what was just said:
   // the room's recent messages, including this agent's own.
   if (room) {
     const seen = new Set(first.map((i) => i.eventId));
     const recent = d.threadLog.read(`room:${room}`, undefined, RECENT_ROOM_MESSAGES).filter((e) => !seen.has(e.eventId));
-    if (recent.length) parts.push(`# Recent messages in this room (the conversation so far)\n${recent.map((e) => `[${e.from} ${e.eventId}] ${e.body}`).join("\n")}`);
+    if (recent.length) parts.push(`# Recent messages in this room (the conversation so far)\n${recent.map((e) => `[${e.from} ${e.eventId}${e.thread ? ` in thread ${e.thread}` : ""}] ${e.body}`).join("\n")}`);
   }
   parts.push("# Now");
   return parts.join("\n\n");

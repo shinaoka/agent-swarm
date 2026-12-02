@@ -67,6 +67,21 @@ describe("an owner message, end to end", () => {
     expect(sent[0].threadRoot).toBeUndefined();
   });
 
+  it("a thread reply carries the message it answers, so the reply's subject is not lost", async () => {
+    const f = faux();
+    const { d, matrix } = boot(f);
+    router(f, { parent: [...Array.from({ length: 4 }, () => f.say("done"))] });
+    await d.handleMention(matrix.incoming("$root1", "the evo root FS is full; a kache gc is needed"));
+    await d.lanes.idle();
+    let seen = "";
+    router(f, { parent: [(ctx: any) => { seen = JSON.stringify(ctx.messages); return f.say("done"); }] });
+    await d.handleMention(matrix.incoming("$r1", "すぐに対処して", { thread: "$root1" }));
+    await d.lanes.idle();
+    expect(seen).toContain("The message this thread answers");
+    expect(seen).toContain("the evo root FS is full");
+    expect(seen).toContain("reply in thread $root1");
+  });
+
   it("answers a thread reply in its thread", async () => {
     const f = faux();
     const { d, matrix } = boot(f);

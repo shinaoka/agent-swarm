@@ -36,7 +36,8 @@ export function mentionToRun(first: InboundItem[], started: Date): string[] {
 export function formatItem(i: InboundItem): string {
   const from = `${i.senderId}, event ${i.eventId}`;
   const who = i.kind === "owner" ? `owner, event ${i.eventId}` : i.kind === "other" || i.kind === "ask" ? from : i.kind === "debrief" || i.kind === "patrol_diff" || i.kind === "worker_event" || i.kind === "upstream_request" ? `${i.kind} from ${from}` : i.kind;
-  return `[${who}]\n${i.text}`;
+  const thread = i.thread && i.thread !== i.eventId ? `, reply in thread ${i.thread}` : "";
+  return `[${who}${thread}]\n${i.text}`;
 }
 
 /** A message the run must answer: the owner's, or a lead's question. */
