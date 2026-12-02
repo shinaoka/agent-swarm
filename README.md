@@ -1,8 +1,9 @@
 # Agent swarm
 
 Status: phase 1 (the superagent alone, no workers) is implemented; phases 2 and 3 are not. Design:
-[docs/design.md](docs/design.md). The earlier, larger design is kept in
-[docs/archive/v1/](docs/archive/v1/design.md).
+[docs/design.md](docs/design.md). To put it on machines — the homeserver, the configuration repository, the resident
+programs, the worker machines and the first run — follow [docs/setup.md](docs/setup.md). The earlier, larger design is
+kept in [docs/archive/v1/](docs/archive/v1/design.md).
 
 One **superagent** runs a project for its owner. You talk to it in a Matrix
 room. **Leads** are responsible for groups of repositories: each keeps its
