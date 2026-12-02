@@ -27,6 +27,8 @@ export interface SchedulerDeps {
   memory: Memory;
   state: JsonState<JobData>;
   clock: Clock;
+  /** The project's IANA zone: the cron fields are wall-clock there, not on the machine. */
+  timezone?: () => string;
   runGate: GateRunner;
   /** True when the job's lane already has a run: the fire is skipped. */
   busy: (jobId: string) => boolean;
@@ -65,7 +67,7 @@ export class Scheduler {
     for (const j of this.jobs) {
       const st = this.d.state.value.jobs[j.id];
       const last = st.lastFire ? new Date(st.lastFire) : now;
-      const next = nextAfter(j.schedule, last);
+      const next = nextAfter(j.schedule, last, this.d.timezone?.() ?? "UTC");
       if (!next || next > now) continue;
       // However many times it was missed, it runs once.
       st.lastFire = iso(now);

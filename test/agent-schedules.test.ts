@@ -81,7 +81,7 @@ describe("schedule_add, schedule_list, schedule_remove", () => {
   it("adds a job: told to #sir first, stored as an event, derived as active, scheduler notified", async () => {
     const t = setup();
     const r = await t.call("schedule_add", GOOD);
-    expect(r).toContain("added stale; next run 2026-03-10T");
+    expect(r).toContain("added stale; next run 2026-03-10 15:00 +00:00");
     expect(t.matrix.sent).toHaveLength(1);
     expect(t.matrix.sent[0]).toMatchObject({ roomId: "!owner:x", mentions: ["@owner:x"] });
     expect(t.matrix.sent[0].body).toBe('superagent adds schedule stale "stale": 0 */3 * * *\ngate: github-prs --repos org/repo --idle-hours 24\nreport: on-change\nprompt: Who has the ball?');

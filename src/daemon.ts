@@ -163,7 +163,7 @@ export class Daemon {
     };
     this.lanes = makeLanes(deps);
     this.scheduler = new Scheduler({
-      memory: this.memory, state: jobState(o.stateDir), clock: this.clock, runGate: gateRunner, log: this.log,
+      memory: this.memory, state: jobState(o.stateDir), clock: this.clock, timezone: () => this.cfg.project.timezone, runGate: gateRunner, log: this.log,
       busy: (id) => this.lanes.isBusy(`job:${id}`) || this.subagents.runningFor(`job:${id}`),
       start: ({ job, text }) => this.lanes.dispatch(`job:${job.id}`, { kind: "gate", text }),
       // The raw output goes to the subagent; its result comes back to the job's lane as an event.
@@ -322,7 +322,7 @@ export class Daemon {
     if (this.dispatchWake && this.lanes.isBusy(DISPATCH_LANE)) return "coalesced";
     this.dispatchWake = true;
     this.dispatchSeen = new Set(this.requests.pending().map((r) => r.id));
-    return this.lanes.dispatch(DISPATCH_LANE, { kind: "dispatch", text: `Worker requests are waiting (${reason}). Take them all at once, most urgent first, and answer every one.\n${this.requests.pending().map(describeRequest).join("\n")}` });
+    return this.lanes.dispatch(DISPATCH_LANE, { kind: "dispatch", text: `Worker requests are waiting (${reason}). Take them all at once, most urgent first, and answer every one.\n${this.requests.pending().map((r) => describeRequest(r, this.cfg.project.timezone)).join("\n")}` });
   }
 
   /** A worker ended: waiting requests may now be satisfiable. The entry point of the program's worker events. */

@@ -44,6 +44,8 @@ export interface LeadBudget {
 
 export interface ProjectConfig {
   name: string;
+  /** IANA zone for every time the program writes; the agents write their times in it too. */
+  timezone: string;
   purpose: string;
   /** Repositories the superagent may look at, as `owner/name`. */
   repositories: string[];
@@ -248,6 +250,11 @@ function schedLimit(v: unknown, what: string, dflt: number): number {
   return x;
 }
 
+function checkTimezone(tz: string): string {
+  try { new Intl.DateTimeFormat("en-US", { timeZone: tz }); } catch { throw new Error(`config: timezone must be an IANA zone (e.g. Asia/Tokyo), not ${tz}`); }
+  return tz;
+}
+
 export function parseProject(text: string): ProjectConfig {
   const t = parse(text) as any;
   const m = req(t.matrix, "[matrix]");
@@ -258,6 +265,7 @@ export function parseProject(text: string): ProjectConfig {
   return {
     name: req(t.name, "name"),
     purpose: t.purpose ?? "",
+    timezone: checkTimezone(t.timezone ?? "UTC"),
     repositories: t.repositories ?? [],
     model: req(t.models?.superagent ?? t.model ?? (custom && `${custom.provider}/${custom.model}`), "models.superagent"),
     ...(custom ? { custom } : {}),

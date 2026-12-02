@@ -91,9 +91,9 @@ export function memoryText(d: { memory: Pick<Memory, "read"> }): { memo: string;
 }
 
 /** What the dispatch lane reads besides the usual files: every open request, most urgent first, and the machines. */
-export function dispatchContext(machines: string, book: RequestBook): string {
+export function dispatchContext(machines: string, book: RequestBook, tz = "UTC"): string {
   const pending = book.pending();
-  return [`# Pending worker requests (${pending.length}; priority, then age)`, pending.map(describeRequest).join("\n") || "(none)", `# machines.toml`, machines.trim() || "(no machines.toml: use worker_list and the dispatcher's limits)"].join("\n\n");
+  return [`# Pending worker requests (${pending.length}; priority, then age)`, pending.map((r) => describeRequest(r, tz)).join("\n") || "(none)", `# machines.toml`, machines.trim() || "(no machines.toml: use worker_list and the dispatcher's limits)"].join("\n\n");
 }
 
 /** Tell the owner, once a day, that the cost ceiling stops model runs. */
@@ -141,7 +141,7 @@ export function makeRunFn(d: SessionDeps): (lane: string, first: InboundItem[], 
     const outcome: RunOutcome = await executeRun({
       id, model: d.resolveModel(cfg.project.model), streamFn: d.streamFn, tools,
       systemPrompt: systemPrompt(cfg.project, cfg.rules, cfg.rulesHash, memoryText(d)),
-      context: lane === DISPATCH_LANE && d.requests ? buildContext(d, thread, first, first.find((i) => i.roomId)?.roomId).replace(/# Now$/, `${dispatchContext(cfg.machines, d.requests)}\n\n# Now`) : buildContext(d, thread, first, first.find((i) => i.roomId)?.roomId), first, inbox,
+      context: lane === DISPATCH_LANE && d.requests ? buildContext(d, thread, first, first.find((i) => i.roomId)?.roomId).replace(/# Now$/, `${dispatchContext(cfg.machines, d.requests, cfg.project.timezone)}\n\n# Now`) : buildContext(d, thread, first, first.find((i) => i.roomId)?.roomId), first, inbox,
       idleMs: thread ? cfg.project.idleMinutes * 60_000 : 0,
       budget: { toolCalls: cfg.project.budget.toolCallsPerMessage, toolMs: cfg.project.budget.toolSecondsPerMessage * 1000 },
       requireAck: first.some((i) => i.kind === "owner"),

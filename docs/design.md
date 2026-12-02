@@ -1096,6 +1096,11 @@ report   = "on-change"
   by one: at start, each job whose time passed runs once. This is reported
   afterwards.
 
+**Times.** `project.toml` names one IANA zone (`timezone`, UTC by default). Every time the
+program writes for a person or a model — a request's `asked`/`waiting until`, a schedule's next run, the agents'
+prompts — is that zone, with its offset (`2026-12-02 12:17 +09:00`); the ledgers and the book keep UTC ISO
+strings. A schedule's cron is wall-clock in that zone, not on the machine.
+
 Generic gates (GitHub patrol, working-tree drift) belong to the framework and
 take their parameters from the configuration. Project-specific gates live in
 the configuration's `gates/`.

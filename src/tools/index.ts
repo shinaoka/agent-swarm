@@ -12,6 +12,7 @@ import { LedgerError, LedgerView } from "../ledger/ledger.js";
 import { closingReferenceMissing } from "../ledger/stall.js";
 import { upstreamRequestMessage } from "../ledger/request.js";
 import { DEFAULT_PRIORITY, describeRequest, formatAnswer, formatRequest } from "../worker-requests.js";
+import { formatIn } from "../time.js";
 import { RequestBook } from "../worker-requests.js";
 import { LeadContext, SubagentStarter, NotAvailableYet, SharedContext, ToolContext, WorkerPort } from "./context.js";
 
@@ -708,7 +709,7 @@ export function workerTools(w: WorkerPort): AgentTool<any>[] {
 export function dispatchTools(ctx: Pick<ToolContext, "cfg" | "matrix" | "threadLog" | "clock">, book: RequestBook): AgentTool<any>[] {
   return [
     mk("dispatch_pending", "The open worker requests, most urgent first (priority, then age). Includes the ones you told to wait.", Type.Object({}),
-      () => book.pending().map(describeRequest).join("\n") || "(none)"),
+      () => book.pending().map((r) => describeRequest(r, ctx.cfg.project.timezone)).join("\n") || "(none)"),
     mk("dispatch_answer", "Answer one worker request where it was asked (the lead's work room), in its thread, mentioning its lead. outcome `started`: give `worker` (the name worker_spawn returned). `waiting`: give `reason` and `look_again_minutes` (when you will look again; the stall check reports it if you do not). `refused`: give `reason`; the request is closed.",
       Type.Object({ id: Type.String(), outcome: Type.Union([Type.Literal("started"), Type.Literal("waiting"), Type.Literal("refused")]), worker: opt(Type.String()), reason: opt(Type.String()), look_again_minutes: opt(Type.Integer({ minimum: 1 })) }),
       async (a) => {
@@ -725,7 +726,7 @@ export function dispatchTools(ctx: Pick<ToolContext, "cfg" | "matrix" | "threadL
         } else if (a.outcome === "waiting") {
           if (!a.reason || !a.look_again_minutes) throw new Error("waiting needs a reason and look_again_minutes: no request waits without a time");
           const until = new Date(now.getTime() + a.look_again_minutes * 60_000);
-          msg = `Request ${r.id} (${what}): not started yet: ${a.reason}. I will look again at ${until.toISOString()} (in ${a.look_again_minutes} min). (A worker that ends does not wake me yet: I look at the stated time.)`;
+          msg = `Request ${r.id} (${what}): not started yet: ${a.reason}. I will look again at ${formatIn(until.getTime(), ctx.cfg.project.timezone)} (in ${a.look_again_minutes} min). (A worker that ends does not wake me yet: I look at the stated time.)`;
         } else {
           if (!a.reason) throw new Error("refused needs a reason");
           msg = `Request ${r.id} (${what}): refused: ${a.reason}`;

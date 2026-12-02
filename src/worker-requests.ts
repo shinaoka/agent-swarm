@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { formatIn } from "./time.js";
 import { JsonState } from "./state.js";
 
 /** What a lead asks for, in its work room. The message is the durable form: the superagent rebuilds its queue from it. */
@@ -174,6 +175,8 @@ export class RequestBook {
 }
 
 /** One line per request, in the order given: what the dispatch lane reads. */
-export function describeRequest(r: QueuedRequest): string {
-  return `- ${r.id} [priority ${r.priority}] ${r.lead} wants a ${r.kind} for ${r.repo}${r.step ? `, step ${r.step}` : ""} (asked ${r.at}${r.until ? `; told to wait until ${r.until}` : ""})\n  brief: ${r.brief.replace(/\n/g, "\n  ")}`;
+export function describeRequest(r: QueuedRequest, tz = "UTC"): string {
+  const at = formatIn(Date.parse(r.at), tz);
+  const until = r.until ? `; told to wait until ${formatIn(Date.parse(r.until), tz)}` : "";
+  return `- ${r.id} [priority ${r.priority}] ${r.lead} wants a ${r.kind} for ${r.repo}${r.step ? `, step ${r.step}` : ""} (asked ${at}${until})\n  brief: ${r.brief.replace(/\n/g, "\n  ")}`;
 }

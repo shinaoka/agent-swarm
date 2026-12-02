@@ -158,7 +158,7 @@ describe("the dispatch lane", () => {
     await d.lanes.idle();
     expect(matrix.sent).toHaveLength(1);
     expect(matrix.sent[0].body).toContain("no free machine");
-    expect(matrix.sent[0].body).toContain(`I will look again at ${minutes(20).toISOString()}`);
+    expect(matrix.sent[0].body).toContain("I will look again at 2026-03-01 10:20 +00:00");
     expect(matrix.sent[0]).toMatchObject({ roomId: "!owner:x", threadRoot: "$A", mentions: ["@lead-a:x"] });
     // it stays open, with its time
     expect(d.requests.get("$A")).toMatchObject({ until: minutes(20).toISOString() });

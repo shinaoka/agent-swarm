@@ -40,10 +40,10 @@ Memory
 
 Write short messages. When you are unsure of something that matters, ask.`;
 
-export function systemPrompt(project: { name: string; purpose: string }, rules: string, rulesHash: string, memory?: { memo: string; handoff: string }): string {
+export function systemPrompt(project: { name: string; purpose: string; timezone?: string }, rules: string, rulesHash: string, memory?: { memo: string; handoff: string }): string {
   // The memory is part of the fixed prefix: it changes rarely, and putting it here (before the per-run conversation)
   // lets the provider's prefix cache carry it from run to run.
-  const parts = [`${FRAMEWORK_PROMPT}\n\n# Project: ${project.name}\n${project.purpose}\n\n# Rules (tree ${rulesHash})\n\n${rules}`];
+  const parts = [`${FRAMEWORK_PROMPT}\n\n# Project: ${project.name}\n${project.purpose}\n\n# Time\nThe project's timezone is ${project.timezone ?? "UTC"}. Give every time you write in it, with the offset (2026-12-02 12:17 +09:00); the program's times are in it too.\n\n# Rules (tree ${rulesHash})\n\n${rules}`];
   if (memory?.memo.trim()) parts.push(`# MEMORY.md\n\n${memory.memo.trim()}`);
   if (memory?.handoff.trim()) parts.push(`# handoff.md\n\n${memory.handoff.trim()}`);
   return parts.join("\n\n");
@@ -85,8 +85,8 @@ Rules of your work
 - Every call costs a model run: call independent tools together in one turn, plan one step for one piece of work, do not read repositories or configuration for facts you do not need, and write nothing to memory for a routine hand-off or report. A hand-off from the superagent is not answered: the plan and the worker request are the answer. When a worker's report says what was done and gives the result, report it to the superagent in your work room (matrix_send report: true, mentioning the superagent) and stop; check only what the report leaves doubtful.
 - Tool calls are limited per message; past the limit, answer with what you have.`;
 
-export function leadPrompt(project: { name: string; purpose: string }, lead: { name: string; repos: string[]; upstream: string[] }, rules: string, rulesHash: string, memory?: { memo: string; handoff: string }): string {
-  const parts = [`${LEAD_PROMPT}\n\n# Project: ${project.name}\n${project.purpose}\n\n# You: ${lead.name}\nYour repositories: ${lead.repos.join(", ") || "none"}\nUpstream (read-only): ${lead.upstream.join(", ") || "none"}\n\n# The project's rules (tree ${rulesHash})\n\n${rules}`];
+export function leadPrompt(project: { name: string; purpose: string; timezone?: string }, lead: { name: string; repos: string[]; upstream: string[] }, rules: string, rulesHash: string, memory?: { memo: string; handoff: string }): string {
+  const parts = [`${LEAD_PROMPT}\n\n# Project: ${project.name}\n${project.purpose}\n\n# Time\nThe project's timezone is ${project.timezone ?? "UTC"}. Give every time you write in it, with the offset (2026-12-02 12:17 +09:00).\n\n# You: ${lead.name}\nYour repositories: ${lead.repos.join(", ") || "none"}\nUpstream (read-only): ${lead.upstream.join(", ") || "none"}\n\n# The project's rules (tree ${rulesHash})\n\n${rules}`];
   if (memory?.memo.trim()) parts.push(`# MEMORY.md\n\n${memory.memo.trim()}`);
   if (memory?.handoff.trim()) parts.push(`# handoff.md\n\n${memory.handoff.trim()}`);
   return parts.join("\n\n");

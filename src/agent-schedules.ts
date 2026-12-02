@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { LoadedConfig, ScheduleJob } from "./config.js";
 import { minGapMinutes, nextAfter, parseCron } from "./cron.js";
+import { formatIn } from "./time.js";
 import { GateRef, SCRIPT_NAME, parseGateRef, reposArg } from "./gates/ref.js";
 import { Memory } from "./memory.js";
 import { Clock, readJsonl } from "./util.js";
@@ -170,6 +171,7 @@ export class ScheduleBook {
 
   /** When the next run of a schedule is, for the answer to the agent. */
   nextRun(schedule: string): string {
-    return nextAfter(schedule, this.o.clock())?.toISOString() ?? "never";
+    const next = nextAfter(schedule, this.o.clock(), this.o.cfg().project.timezone);
+    return next ? formatIn(next.getTime(), this.o.cfg().project.timezone) : "never";
   }
 }

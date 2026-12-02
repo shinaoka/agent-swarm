@@ -1,4 +1,4 @@
-/** Five-field cron (minute hour day-of-month month day-of-week), local time. Lists, ranges, steps. */
+/** Five-field cron (minute hour day-of-month month day-of-week), wall-clock in the configured zone. Lists, ranges, steps. */
 export interface Cron { min: Set<number>; hour: Set<number>; dom: Set<number>; mon: Set<number>; dow: Set<number>; domAny: boolean; dowAny: boolean }
 
 function field(s: string, lo: number, hi: number): Set<number> {
@@ -19,6 +19,8 @@ function field(s: string, lo: number, hi: number): Set<number> {
   return out;
 }
 
+import { offsetMs } from "./time.js";
+
 export function parseCron(expr: string): Cron {
   const f = expr.trim().split(/\s+/);
   if (f.length !== 5) throw new Error(`cron needs 5 fields: ${expr}`);
@@ -27,21 +29,25 @@ export function parseCron(expr: string): Cron {
   return { min: field(f[0], 0, 59), hour: field(f[1], 0, 23), dom: field(f[2], 1, 31), mon: field(f[3], 1, 12), dow, domAny: f[2] === "*", dowAny: f[4] === "*" };
 }
 
-/** The first matching minute strictly after `after`; undefined if none within five years. */
-export function nextAfter(expr: string | Cron, after: Date): Date | undefined {
+/**
+ * The first matching minute strictly after `after`, in `tz` (an IANA zone; the cron fields are wall-clock there). The
+ * walk is done on a wall-clock Date (its UTC getters read as the zone's local fields); the offset is recomputed at the
+ * answer, so a fixed-offset zone (Asia/Tokyo, UTC) is exact and a DST zone is right except within the change itself.
+ */
+export function nextAfter(expr: string | Cron, after: Date, tz = "UTC"): Date | undefined {
   const c = typeof expr === "string" ? parseCron(expr) : expr;
-  const d = new Date(after.getTime());
+  const d = new Date(after.getTime() + offsetMs(after.getTime(), tz));
   d.setSeconds(0, 0);
-  d.setMinutes(d.getMinutes() + 1);
-  const limit = after.getTime() + 5 * 366 * 86_400_000;
+  d.setUTCMinutes(d.getUTCMinutes() + 1);
+  const limit = d.getTime() + 5 * 366 * 86_400_000;
   while (d.getTime() < limit) {
-    if (!c.mon.has(d.getMonth() + 1)) { d.setMonth(d.getMonth() + 1, 1); d.setHours(0, 0, 0, 0); continue; }
-    const dom = c.dom.has(d.getDate()), dow = c.dow.has(d.getDay());
+    if (!c.mon.has(d.getUTCMonth() + 1)) { d.setUTCMonth(d.getUTCMonth() + 1, 1); d.setUTCHours(0, 0, 0, 0); continue; }
+    const dom = c.dom.has(d.getUTCDate()), dow = c.dow.has(d.getUTCDay());
     const dayOk = c.domAny || c.dowAny ? dom && dow : dom || dow;
-    if (!dayOk) { d.setDate(d.getDate() + 1); d.setHours(0, 0, 0, 0); continue; }
-    if (!c.hour.has(d.getHours())) { d.setHours(d.getHours() + 1, 0, 0, 0); continue; }
-    if (!c.min.has(d.getMinutes())) { d.setMinutes(d.getMinutes() + 1); continue; }
-    return d;
+    if (!dayOk) { d.setUTCDate(d.getUTCDate() + 1); d.setUTCHours(0, 0, 0, 0); continue; }
+    if (!c.hour.has(d.getUTCHours())) { d.setUTCHours(d.getUTCHours() + 1, 0, 0, 0); continue; }
+    if (!c.min.has(d.getUTCMinutes())) { d.setUTCMinutes(d.getUTCMinutes() + 1); continue; }
+    return new Date(d.getTime() - offsetMs(d.getTime(), tz));
   }
   return undefined;
 }
