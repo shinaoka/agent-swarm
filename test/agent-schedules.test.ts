@@ -97,7 +97,7 @@ describe("schedule_add, schedule_list, schedule_remove", () => {
     await t.call("schedule_add", { ...GOOD, schedule: "0 */6 * * *" });
     expect(t.matrix.sent.map((s) => s.roomId)).toEqual(["!dm:x", "!dm:x"]);
     expect(t.matrix.sent[1].body).toContain("superagent changes schedule stale");
-    expect(t.matrix.sent[1].body).toContain("(was:\nstale");
+    expect(t.matrix.sent[1].body).toContain("schedule = 0 */6 * * *"); // only what changed
     expect(t.book.active()).toHaveLength(1);
     expect(t.book.active()[0].schedule).toBe("0 */6 * * *");
   });
@@ -151,7 +151,7 @@ describe("schedule_add, schedule_list, schedule_remove", () => {
     const t = setup();
     await t.call("schedule_add", GOOD);
     await t.call("schedule_remove", { id: "stale" });
-    expect(t.matrix.sent.map((s) => s.body.split("\n")[0])).toEqual(['superagent adds schedule stale "stale": 0 */3 * * *', 'superagent removes schedule stale "stale": 0 */3 * * *']);
+    expect(t.matrix.sent.map((s) => s.body.split("\n")[0])).toEqual(['superagent adds schedule stale "stale": 0 */3 * * *', 'superagent removes schedule stale']);
     expect(t.book.active()).toEqual([]);
     expect(t.book.events().map((e) => e.op)).toEqual(["add", "remove"]);
   });

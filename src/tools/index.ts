@@ -112,7 +112,12 @@ function scheduleTools(ctx: Shared): AgentTool<any>[] {
       async (a) => {
         const b = book();
         const { job, change, previous } = b.check(a);
-        await tell(`${b.agent} ${change === "added" ? "adds" : "changes"} schedule ${describe(job)}${previous ? `\n(was:\n${describe(previous)})` : ""}`);
+        // A change says what changed, in one line: repeating the whole job (and its prompt) for every script tweak is noise.
+        const FIELDS = ["name", "schedule", "gate", "prepare", "subagent", "prompt", "report"] as const;
+        const clip = (v: unknown) => { const t = String(v ?? "").replace(/\n/g, " "); return t.length > 120 ? t.slice(0, 117) + "..." : t; };
+        const changed = previous ? FIELDS.filter((k) => JSON.stringify((job as any)[k]) !== JSON.stringify((previous as any)[k])) : [];
+        const what = change === "added" ? `adds schedule ${describe(job)}` : `changes schedule ${job.id}: ${changed.map((k) => `${k} = ${clip((job as any)[k])}`).join("; ") || "no field changed"}`;
+        await tell(`${b.agent} ${what}`);
         b.add(job);
         return `${change} ${job.id}; next run ${b.nextRun(job.schedule)}. The owner was told.`;
       }),
@@ -126,7 +131,7 @@ function scheduleTools(ctx: Shared): AgentTool<any>[] {
       async (a) => {
         const b = book();
         const job = b.checkRemove(a.id);
-        await tell(`${b.agent} removes schedule ${describe(job)}`);
+        await tell(`${b.agent} removes schedule ${a.id}`);
         b.remove(a.id);
         return `removed ${a.id}. The owner was told.`;
       }),

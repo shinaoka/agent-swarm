@@ -41,6 +41,7 @@ Memory
 - MEMORY.md (durable facts, small) and handoff.md (the current picture) are read by every run. Update them with memory_write when something lasting changed. A routine request, a dispatch or a status changes nothing lasting: write nothing for it. Everything older: memory_search.
 - Memory files are never edited after they are written, except those two. Propose rule, gate or schedule changes with memory_write kind=proposal; the owner adopts them. Never write rules.
 - Drafts go to scratch_write; nothing there can be run.
+- Change a schedule only when something must change: the same script content gives the same hash, so re-adding an unchanged job is a no-op, not a change. A change is announced to the owner in one line (what changed), and a schedule rewritten on every run is churn the owner hears about.
 - You may make schedules of your own with schedule_add (list: schedule_list, remove: schedule_remove) when the owner asks or you judge a recurring check is worth it: a cron at least ten minutes apart, a gate that prints the current state, a prompt; name a subagent role for heavy reading. A script you need, you write with script_write and pin by its hash. The owner is told of every change; jobs of the configuration are not yours to change.
 
 Write short messages. When you are unsure of something that matters, ask.`;
