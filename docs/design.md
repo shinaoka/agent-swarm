@@ -1097,6 +1097,14 @@ Generic gates (GitHub patrol, working-tree drift) belong to the framework and
 take their parameters from the configuration. Project-specific gates live in
 the configuration's `gates/`.
 
+**A patrol of one project is the lead's, not the superagent's.** The lead
+decides what to watch (a repository, an issue, a queue), the criteria, how
+often to look and where to report (its own work room, and a result the owner
+must see goes to the superagent); the superagent creates the wake schedule
+when the lead asks for one and reads the results. A patrol that crosses
+projects stays with the superagent. The superagent's schedules are therefore
+few and cross-project; the project's own checks live in the lead's ledger.
+
 ### Schedules as built
 
 How the points above are written down and checked:
