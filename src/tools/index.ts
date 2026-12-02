@@ -500,7 +500,10 @@ function matrixAndGh(ctx: ToolContext): AgentTool<any>[] {
         // #sir and the DM are the owner's timeline: a message there is top-level, except when the owner wrote a **thread
         // reply** (then the answer belongs in that thread) and the answer to a colleague's message (a lead's), which stays in
         // that message's thread. In a work room a message starts a thread; a follow-up to a job passes its thread explicitly.
-        const inThread = ctx.inThread || (ctx.colleagueThread && ctx.wokenRoom === ctx.cfg.project.matrix.ownerRoom);
+        // The run's thread is only used when it was woken in the destination room: a lead's thread in a work room is not a
+        // root that exists in #sir (the client would show "the original message cannot be shown").
+        const sameRoom = ctx.wokenRoom === room;
+        const inThread = sameRoom && (ctx.inThread || (ctx.colleagueThread && room === ctx.cfg.project.matrix.ownerRoom));
         const thread = a.thread ?? (a.room === "owner" && inThread ? ctx.thread : undefined);
         const text = await postChecked(ctx, { roomId: room, threadRoot: thread, body: a.body, mentions, needs: a.needs }, a.room === "owner");
         if (a.room === "owner" && text.startsWith("sent ")) ctx.onOwnerReply();
