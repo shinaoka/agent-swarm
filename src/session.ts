@@ -76,12 +76,15 @@ export function buildContext(d: Pick<SessionDeps, "memory" | "ledger" | "threadL
   // the room's recent messages, including this agent's own.
   if (room) {
     const seen = new Set(first.map((i) => i.eventId));
-    const recent = d.threadLog.read(`room:${room}`, undefined, 12).filter((e) => !seen.has(e.eventId));
+    const recent = d.threadLog.read(`room:${room}`, undefined, RECENT_ROOM_MESSAGES).filter((e) => !seen.has(e.eventId));
     if (recent.length) parts.push(`# Recent messages in this room (the conversation so far)\n${recent.map((e) => `[${e.from} ${e.eventId}] ${e.body}`).join("\n")}`);
   }
   parts.push("# Now");
   return parts.join("\n\n");
 }
+
+/** How many of the room's messages a run sees without asking: enough for a conversation, small enough to stay cheap. */
+export const RECENT_ROOM_MESSAGES = 40;
 
 /** What the dispatch lane reads besides the usual files: every open request, most urgent first, and the machines. */
 export function dispatchContext(machines: string, book: RequestBook): string {
