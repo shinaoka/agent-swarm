@@ -14,6 +14,7 @@ import { Refusal, Spend } from "./spend.js";
 import { RequestBook, describeRequest } from "./worker-requests.js";
 import { systemPrompt } from "./prompt.js";
 import { costFnFor } from "./cost.js";
+import { formatIn } from "./time.js";
 import { InboundItem, RunOutcome, executeRun, mentionToRun } from "./run.js";
 import { CursorData, JsonState } from "./state.js";
 import { SubagentStarter, WorkerPort } from "./tools/context.js";
@@ -56,7 +57,7 @@ let counter = 0;
 export const DISPATCH_LANE = "job:dispatch";
 
 /** What a run is given to read first: small files, open work, the thread. */
-export function buildContext(d: Pick<SessionDeps, "memory" | "ledger" | "threadLog" | "cursors">, thread: string | undefined, first: InboundItem[], room?: string): string {
+export function buildContext(d: Pick<SessionDeps, "memory" | "ledger" | "threadLog" | "cursors">, thread: string | undefined, first: InboundItem[], room?: string, now: Date = new Date(), tz = "UTC", extra?: string): string {
   const { memory, ledger } = d;
   const parts: string[] = [];
   const read = (f: string) => { try { return memory.read(f).trim(); } catch { return ""; } };
@@ -82,7 +83,9 @@ export function buildContext(d: Pick<SessionDeps, "memory" | "ledger" | "threadL
     const recent = d.threadLog.read(`room:${room}`, undefined, RECENT_ROOM_MESSAGES).filter((e) => !seen.has(e.eventId));
     if (recent.length) parts.push(`# Recent messages in this room (history; not a task list)\n${recent.map((e) => `[${e.from} ${e.eventId}${e.thread ? ` in thread ${e.thread}` : ""}] ${e.body}`).join("\n")}\n\nThe messages to answer in this run are the ones under # Now. A message here that another run already answered is not yours to answer again.`);
   }
-  parts.push("# Now");
+  if (extra) parts.push(extra);
+  const utc = now.toISOString().slice(0, 16).replace("T", " ");
+  parts.push(`# Now\n${formatIn(now.getTime(), tz)} (UTC ${utc}; the peak/off-peak prices follow UTC)`);
   return parts.join("\n\n");
 }
 
@@ -144,7 +147,7 @@ export function makeRunFn(d: SessionDeps): (lane: string, first: InboundItem[], 
     const outcome: RunOutcome = await executeRun({
       id, model: d.resolveModel(cfg.project.model), streamFn: d.streamFn, tools,
       systemPrompt: systemPrompt(cfg.project, cfg.rules, cfg.rulesHash, memoryText(d)),
-      context: lane === DISPATCH_LANE && d.requests ? buildContext(d, thread, first, first.find((i) => i.roomId)?.roomId).replace(/# Now$/, `${dispatchContext(cfg.machines, d.requests, cfg.project.timezone)}\n\n# Now`) : buildContext(d, thread, first, first.find((i) => i.roomId)?.roomId), first, inbox,
+      context: buildContext(d, thread, first, first.find((i) => i.roomId)?.roomId, d.clock(), cfg.project.timezone, lane === DISPATCH_LANE && d.requests ? dispatchContext(cfg.machines, d.requests, cfg.project.timezone) : undefined), first, inbox,
       idleMs: thread ? cfg.project.idleMinutes * 60_000 : 0,
       budget: { toolCalls: cfg.project.budget.toolCallsPerMessage, toolMs: cfg.project.budget.toolSecondsPerMessage * 1000 },
       requireAck: first.some((i) => i.kind === "owner"),

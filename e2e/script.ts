@@ -27,7 +27,10 @@ export function script(f: Faux, calls: string[]): void {
     const sys = String(ctx.systemPrompt);
     // The current message only: the run's context (the first user message) now carries the room's recent history, and a
     // scripted model that reads it would mistake yesterday's items for today's.
-    const users = ctx.messages.filter((m: any) => m.role === "user").map(text).at(-1) ?? "";
+    // The context and the current items share one user message: the branches below are about the items, which follow
+    // the last "# Now" line (the history above it is not this run's work).
+    const lastUser = ctx.messages.filter((m: any) => m.role === "user").map(text).at(-1) ?? "";
+    const users = lastUser.slice(Math.max(0, lastUser.lastIndexOf("# Now")));
     const results = ctx.messages.filter((m: any) => m.role === "toolResult");
     const at = results.length;
     const lastResult = at ? text(results[at - 1]) : "";
