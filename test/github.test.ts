@@ -1,3 +1,4 @@
+import { toPr } from "../src/github.js";
 import { chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -54,5 +55,12 @@ describe("GhCli argv (injected runner)", () => {
     expect(calls[1]).toEqual(["api", "repos/org/repo/pulls/7/comments", "--paginate", "--slurp"]);
     expect(out).toContain("- a f:1 (thread 1): one");
     expect(out).toContain("- b g:2 (thread 2): two");
+  });
+});
+
+describe("a PR's merge", () => {
+  it("carries the account that merged it and when", () => {
+    expect(toPr("org/repo", { number: 1, title: "t", url: "u", state: "MERGED", draft: false, headRefOid: "h", mergeCommit: { oid: "m" }, author: { login: "a" }, labels: [], reviewDecision: "", statusCheckRollup: [], comments: 0, updatedAt: "2026-12-02T04:20:36Z", mergedBy: { login: "shinaoka" }, mergedAt: "2026-12-02T04:20:36Z" })).toMatchObject({ state: "merged", mergeCommit: "m", mergedBy: "shinaoka", mergedAt: "2026-12-02T04:20:36Z" });
+    expect(toPr("org/repo", { number: 2, state: "OPEN", author: { login: "a" } })).not.toHaveProperty("mergedBy");
   });
 });
