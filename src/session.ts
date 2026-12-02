@@ -59,8 +59,6 @@ export function buildContext(d: Pick<SessionDeps, "memory" | "ledger" | "threadL
   const { memory, ledger } = d;
   const parts: string[] = [];
   const read = (f: string) => { try { return memory.read(f).trim(); } catch { return ""; } };
-  parts.push(`# MEMORY.md\n${read("MEMORY.md") || "(empty)"}`);
-  parts.push(`# handoff.md\n${read("handoff.md") || "(empty)"}`);
   const open = memory.instructions().filter((i) => i.status === "open" || i.status === "planned");
   parts.push(`# Open instructions\n${open.map((i) => `- ${i.event_id} [${i.status}] ${i.body?.slice(0, 160) ?? ""}`).join("\n") || "(none)"}`);
   const steps = ledger.steps().filter((s) => s.state !== "done" && s.state !== "dropped");
@@ -85,6 +83,12 @@ export function buildContext(d: Pick<SessionDeps, "memory" | "ledger" | "threadL
 
 /** How many of the room's messages a run sees without asking: enough for a conversation, small enough to stay cheap. */
 export const RECENT_ROOM_MESSAGES = 40;
+
+/** The memory that goes into the system prompt (the fixed prefix), not into the run's own message. */
+export function memoryText(d: { memory: Pick<Memory, "read"> }): { memo: string; handoff: string } {
+  const read = (f: string) => { try { return d.memory.read(f); } catch { return ""; } };
+  return { memo: read("MEMORY.md"), handoff: read("handoff.md") };
+}
 
 /** What the dispatch lane reads besides the usual files: every open request, most urgent first, and the machines. */
 export function dispatchContext(machines: string, book: RequestBook): string {
@@ -136,7 +140,7 @@ export function makeRunFn(d: SessionDeps): (lane: string, first: InboundItem[], 
     const started = d.clock();
     const outcome: RunOutcome = await executeRun({
       id, model: d.resolveModel(cfg.project.model), streamFn: d.streamFn, tools,
-      systemPrompt: systemPrompt(cfg.project, cfg.rules, cfg.rulesHash),
+      systemPrompt: systemPrompt(cfg.project, cfg.rules, cfg.rulesHash, memoryText(d)),
       context: lane === DISPATCH_LANE && d.requests ? buildContext(d, thread, first, first.find((i) => i.roomId)?.roomId).replace(/# Now$/, `${dispatchContext(cfg.machines, d.requests)}\n\n# Now`) : buildContext(d, thread, first, first.find((i) => i.roomId)?.roomId), first, inbox,
       idleMs: thread ? cfg.project.idleMinutes * 60_000 : 0,
       budget: { toolCalls: cfg.project.budget.toolCallsPerMessage, toolMs: cfg.project.budget.toolSecondsPerMessage * 1000 },

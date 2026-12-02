@@ -22,7 +22,7 @@ import { Memory } from "./memory.js";
 import { defaultResolveModel } from "./daemon.js";
 import { leadPrompt } from "./prompt.js";
 import { InboundItem, executeRun, mentionToRun } from "./run.js";
-import { buildContext } from "./session.js";
+import { buildContext, memoryText } from "./session.js";
 import { Spend } from "./spend.js";
 import { cursorState, jobState, spendState } from "./state.js";
 import { SubagentRunner } from "./subagents.js";
@@ -606,7 +606,7 @@ export class LeadDaemon {
     const started = this.clock();
     const outcome = await executeRun({
       id, model: this.resolve(this.lead.model), streamFn: this.o.streamFn, tools: buildLeadTools(ctx),
-      systemPrompt: leadPrompt(cfg.project, this.lead, cfg.rules, cfg.rulesHash),
+      systemPrompt: leadPrompt(cfg.project, this.lead, cfg.rules, cfg.rulesHash, memoryText({ memory: this.memory })),
       context: this.context(thread, first), first, inbox,
       idleMs: 0, // answer and end; a follow-up is a new mention and a new run
       budget: { toolCalls: cfg.project.budget.toolCallsPerMessage, toolMs: cfg.project.budget.toolSecondsPerMessage * 1000 },
