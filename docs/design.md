@@ -1531,6 +1531,9 @@ Koushi. They talk to the server directly.
   the "I cannot answer today" one) mentions the owner only, never a colleague.
   Messages that make no run are kept in the thread's log and their events are
   marked handled.
+- **Several messages in one run.** The owner may write several replies before the run starts; the run owes each
+  its own message, in order, naming the message it answers when the subjects differ. Topics are not merged into one
+  answer, and a thread that carries several topics is answered message by message.
 - **Where an answer goes.** A message the owner wrote in a **thread** gets its answer in that thread; a top-level
   message gets a top-level answer (the owner reads #sir as a timeline). An answer never opens a thread for a question
   asked at the top level.
