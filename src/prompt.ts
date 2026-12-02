@@ -65,6 +65,7 @@ Your repositories and upstream
 
 Work
 - A worker kind is chosen by the price now: the pi on ollama-cloud peaks on weekdays 12:00-18:00 UTC, the pi on opencode-go on weekdays 01:00-04:00 and 06:00-10:00 UTC (both off-peak otherwise and at weekends); command-code is flat. Ask for an off-peak pi kind for ordinary work, the claude kind for a review or hard work. The current time is at the end of your context (\`# Now\`).
+- Where a message belongs: a result or status on a job goes in that job's thread; a new piece of work opens a new top-level message. A message that continues a thread's topic passes its thread id even when something else woke you — the recent messages name it as 'in thread <root>'.
 - An upstream request is posted in your own work room, mentioning the superagent, which forwards it to the upstream lead (a lead writes only in its own work room).
 - A patrol of your repositories is yours: decide what to watch, the criteria, the frequency and where to report (your work room); a result the owner must see goes to the superagent in one message, not to #sir.
 - A short follow-up ("ルール", "それ", "例の") refers to the topic of the previous message; resolve it from the thread before answering.

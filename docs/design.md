@@ -1540,6 +1540,10 @@ Koushi. They talk to the server directly.
   the "I cannot answer today" one) mentions the owner only, never a colleague.
   Messages that make no run are kept in the thread's log and their events are
   marked handled.
+- **Where a message belongs.** An answer to the item that woke the run goes where that item was; a message that
+  continues a thread's topic (a result for something asked there) passes that thread's id even when another item woke
+  the run. The placement is a rule, not a hard check: both people and models misjudge it, and a wrong thread is worse
+  in one direction than the other (a top-level message is never lost inside a thread).
 - **Several messages in one run.** The owner may write several replies before the run starts; the run owes each
   its own message, in order, naming the message it answers when the subjects differ. Topics are not merged into one
   answer, and a thread that carries several topics is answered message by message.
