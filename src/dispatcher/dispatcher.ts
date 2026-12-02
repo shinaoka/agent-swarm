@@ -134,7 +134,8 @@ export class Dispatcher {
     const k = this.d.cfg.kinds[kind];
     // One step, one live worker: a second worker for the same lead's step would work on the same branch twice.
     if (lead && step) {
-      const other = this.d.book.list().find((w) => w.lead === lead && w.step === step && !w.endedAt && w.slot !== decision.account);
+      // The same step with a different kind is a replacement, not a duplicate: only the same kind is refused.
+      const other = this.d.book.list().find((w) => w.lead === lead && w.step === step && w.kind === kind && !w.endedAt && w.slot !== decision.account);
       if (other) return asVerdict(refuse("duplicate_step", `lead ${lead} already runs ${other.name} for step ${step}: one step has one live worker. Follow that one, or kill it first.`));
     }
     // The book can undercount (it never saw a worker started by hand): ask the machine about this slot before any

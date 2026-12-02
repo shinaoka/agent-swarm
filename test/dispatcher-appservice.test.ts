@@ -27,7 +27,7 @@ key = "~/.ssh/k"
 [kind.claude]
 machine = "here"
 template = "worker"
-slots = ["@here-w1:x"]
+slots = ["@here-w1:x", "@here-w2:x"]
 senders = ["@superagent:x"]
 [kind.remote]
 machine = "evo"
@@ -93,12 +93,14 @@ describe("a worker under the runner", () => {
     expect(agentd.starts).toHaveLength(1);
   });
 
-  it("refuses a second live worker for the same lead's step: one step, one worker", async () => {
+  it("refuses a second live worker of the same kind for the same lead's step; a different kind is a replacement, another step another worker", async () => {
     expect((await spawn({ step: "p1.1", brief: "one" })).outcome).toBe("granted");
-    const v: any = await d.handle("superagent", "worker_spawn", { kind: "remote", slot: "evo-w1", lead: "a", repos: ["org/repo"], step: "p1.1", brief: "two" });
+    const v: any = await d.handle("superagent", "worker_spawn", { kind: "claude", slot: "here-w2", lead: "a", repos: ["org/repo"], step: "p1.1", brief: "two" });
     expect([v.outcome, v.reason]).toEqual(["refused", "duplicate_step"]);
     expect(agentd.starts).toHaveLength(1);
-    const other: any = await d.handle("superagent", "worker_spawn", { kind: "remote", slot: "evo-w1", lead: "a", repos: ["org/repo"], step: "p2.1" });
+    const replacement: any = await d.handle("superagent", "worker_spawn", { kind: "remote", slot: "evo-w1", lead: "a", repos: ["org/repo"], step: "p1.1", brief: "a stronger model for the same step" });
+    expect(replacement.outcome).toBe("granted");
+    const other: any = await d.handle("superagent", "worker_spawn", { kind: "claude", slot: "here-w2", lead: "a", repos: ["org/repo"], step: "p2.1" });
     expect(other.outcome).toBe("granted"); // another step is another worker
   });
 

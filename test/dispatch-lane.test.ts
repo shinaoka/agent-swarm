@@ -107,10 +107,10 @@ function boot(f: ReturnType<typeof faux>, now: () => Date = () => minutes(0), wo
   });
   return { d, matrix };
 }
-const request = (priority: number, brief: string, step = "p1.1") =>
-  `dispatch-input: worker-request\nlead: lead-a\nkind: claude\nrepo: org/repo\nstep: ${step}\npriority: ${priority}\n\n${brief}`;
-const arrive = (matrix: FakeMatrix, id: string, ts: number, priority: number, brief: string, step = "p1.1", sender = "@lead-a:x") =>
-  matrix.incoming(id, request(priority, brief, step), { sender, room: "!owner:x", ts });
+const request = (priority: number, brief: string, step = "p1.1", kind = "claude") =>
+  `dispatch-input: worker-request\nlead: lead-a\nkind: ${kind}\nrepo: org/repo\nstep: ${step}\npriority: ${priority}\n\n${brief}`;
+const arrive = (matrix: FakeMatrix, id: string, ts: number, priority: number, brief: string, step = "p1.1", sender = "@lead-a:x", kind = "claude") =>
+  matrix.incoming(id, request(priority, brief, step, kind), { sender, room: "!owner:x", ts });
 
 describe("the dispatch lane", () => {
   it("one run takes every pending request, orders them by priority then age, and answers each lead in #sir", async () => {
@@ -178,6 +178,14 @@ describe("the dispatch lane", () => {
     expect(matrix.sent[0].body).toMatch(/^lead-input: worker-answer \$R2 refused\nduplicate of request \$R1/);
     expect(d.requests.get("$R2")?.closed?.outcome).toBe("refused");
     expect(d.requests.pending()).toEqual([]); // nothing reached the dispatch lane
+    // a different kind for the same step is a replacement, not a duplicate: it stays queued for the dispatch lane
+    const port2 = { list: async () => "w1\tclaude\trunning\tevo\t/x\tstarted 2026-03-01T10:01:00.000Z", spawn: async () => "", tail: async () => "", send: async () => "", kill: async () => "" };
+    const { d: d2, matrix: m2 } = boot(f, () => minutes(0), port2);
+    d2.requests.add({ id: "$S1", lead: "lead-a", kind: "claude", repo: "org/repo", step: "p2.2", priority: 3, brief: "b", sender: "@lead-a:x", room: "!owner:x", at: minutes(0).toISOString() });
+    d2.requests.close("$S1", "started", "worker w1", minutes(1), "w1");
+    await d2.handleMention(arrive(m2, "$S2", T0 + 60_000, 3, "same step, stronger model", "p2.2", "@lead-a:x", "claude-opus"));
+    expect(d2.requests.get("$S2")?.closed).toBeUndefined();
+    expect(d2.requests.pending().map((r) => r.id)).toEqual(["$S2"]);
     f.reg.unregister();
   });
 

@@ -113,10 +113,11 @@ export class RequestBook {
    * An earlier request for the same (lead, step) that still stands: unanswered, told to wait, or answered `started`. A
    * refused one does not: the lead may ask again with a corrected brief.
    */
-  duplicateOf(lead: string, step: string | undefined, id: string, running: Set<string> = new Set()): QueuedRequest | undefined {
+  duplicateOf(lead: string, step: string | undefined, id: string, running: Set<string> = new Set(), kind?: string): QueuedRequest | undefined {
     if (!step) return undefined;
     return this.s.value.requests.find((x) => {
-      if (x.id === id || x.lead !== lead || x.step !== step) return false;
+      // The same step with a different kind is a replacement (a stronger model for a review, say), not a duplicate.
+      if (x.id === id || x.lead !== lead || x.step !== step || (kind !== undefined && x.kind !== kind)) return false;
       if (x.until) return true;                                   // told to wait: still queued
       if (!x.closed) return true;                                 // still open
       if (x.closed.outcome !== "started") return false;           // refused: the lead may ask again
