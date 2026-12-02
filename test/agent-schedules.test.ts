@@ -102,6 +102,24 @@ describe("schedule_add, schedule_list, schedule_remove", () => {
     expect(t.book.active()[0].schedule).toBe("0 */6 * * *");
   });
 
+  it("re-adding the same job changes nothing and tells nobody", async () => {
+    const t = setup();
+    await t.call("schedule_add", GOOD);
+    const r = await t.call("schedule_add", GOOD);
+    expect(r).toContain("unchanged");
+    expect(t.matrix.sent).toHaveLength(1); // only the first add
+    expect(t.book.events().map((e) => e.op)).toEqual(["add"]);
+  });
+
+  it("writing the same script twice is one notice", async () => {
+    const t = setup();
+    const content = "#!/bin/bash\necho hi\n";
+    await t.call("script_write", { name: "x.sh", content });
+    const r = await t.call("script_write", { name: "x.sh", content });
+    expect(r).toContain("already holds this text");
+    expect(t.matrix.sent).toHaveLength(1);
+  });
+
   it("refuses a schedule that can run more often than every ten minutes", async () => {
     const t = setup();
     await expect(t.call("schedule_add", { ...GOOD, schedule: "*/5 * * * *" })).rejects.toThrow('refused: "*/5 * * * *" can run 5 minutes after its last run; the least is 10 minutes');

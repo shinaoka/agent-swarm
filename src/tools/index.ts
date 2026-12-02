@@ -112,6 +112,7 @@ function scheduleTools(ctx: Shared): AgentTool<any>[] {
       async (a) => {
         const b = book();
         const { job, change, previous } = b.check(a);
+        if (change === "unchanged") return `unchanged ${job.id}; nothing was stored and the owner was not told.`;
         // A change says what changed, in one line: repeating the whole job (and its prompt) for every script tweak is noise.
         const FIELDS = ["name", "schedule", "gate", "prepare", "subagent", "prompt", "report"] as const;
         const clip = (v: unknown) => { const t = String(v ?? "").replace(/\n/g, " "); return t.length > 120 ? t.slice(0, 117) + "..." : t; };
@@ -140,7 +141,9 @@ function scheduleTools(ctx: Shared): AgentTool<any>[] {
       async (a) => {
         const b = book();
         const { hash, previous } = b.checkScript(a.name, a.content);
-        await tell(`${b.agent} ${previous ? (previous === hash ? "re-writes (same text)" : "changes") : "adds"} script ${a.name}\nsha256 ${hash}${previous && previous !== hash ? ` (was ${previous})` : ""}\n\`\`\`\n${a.content}\n\`\`\``);
+        // The same text is the same script: no write, and nothing to tell (a full script post is for a real change).
+        if (previous === hash) return `scripts/${a.name} already holds this text (sha256 ${hash}); nothing was written and the owner was not told.`;
+        await tell(`${b.agent} ${previous ? "changes" : "adds"} script ${a.name}\nsha256 ${hash}${previous ? ` (was ${previous})` : ""}\n\`\`\`\n${a.content}\n\`\`\``);
         b.writeScript(a.name, a.content);
         return `stored scripts/${a.name}; use it as script:${a.name}#${hash}${previous && previous !== hash ? `. Jobs that name ${previous} are refused until you update them` : ""}. The owner was told.`;
       }),

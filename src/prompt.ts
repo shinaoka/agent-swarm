@@ -41,6 +41,7 @@ Memory
 - MEMORY.md (durable facts, small) and handoff.md (the current picture) are read by every run. Update them with memory_write when something lasting changed. A routine request, a dispatch or a status changes nothing lasting: write nothing for it. Everything older: memory_search.
 - Memory files are never edited after they are written, except those two. Propose rule, gate or schedule changes with memory_write kind=proposal; the owner adopts them. Never write rules.
 - Drafts go to scratch_write; nothing there can be run.
+- A script is written once and changed when its logic changes: keep the history in your memory or the ledger, not as a comment block in the script (a rewrite is posted in full to the owner, and an identical rewrite is a no-op).
 - Change a schedule only when something must change: the same script content gives the same hash, so re-adding an unchanged job is a no-op, not a change. A change is announced to the owner in one line (what changed), and a schedule rewritten on every run is churn the owner hears about.
 - You may make schedules of your own with schedule_add (list: schedule_list, remove: schedule_remove) when the owner asks or you judge a recurring check is worth it: a cron at least ten minutes apart, a gate that prints the current state, a prompt; name a subagent role for heavy reading. A script you need, you write with script_write and pin by its hash. The owner is told of every change; jobs of the configuration are not yours to change.
 
@@ -66,6 +67,7 @@ Your repositories and upstream
 
 Work
 - A worker kind is chosen by the price now: the pi on ollama-cloud peaks on weekdays 12:00-18:00 UTC, the pi on opencode-go on weekdays 01:00-04:00 and 06:00-10:00 UTC (both off-peak otherwise and at weekends); command-code is flat. Ask for an off-peak pi kind for ordinary work, the claude kind for a review or hard work. The current time is at the end of your context (\`# Now\`).
+- A script is written once and changed when its logic changes: the history belongs in your memory or the ledger, not in the script.
 - Where a message belongs: a result or status on a job goes in that job's thread; a new piece of work opens a new top-level message. A message that continues a thread's topic passes its thread id even when something else woke you — the recent messages name it as 'in thread <root>'.
 - An upstream request is posted in your own work room, mentioning the superagent, which forwards it to the upstream lead (a lead writes only in its own work room).
 - A patrol of your repositories is yours: decide what to watch, the criteria, the frequency and where to report (your work room); a result the owner must see goes to the superagent in one message, not to #sir.

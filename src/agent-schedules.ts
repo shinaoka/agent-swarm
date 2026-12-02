@@ -103,7 +103,7 @@ export class ScheduleBook {
   }
 
   /** Everything that can be refused about a new or changed job. Returns the job and whether it is new or changes one. */
-  check(a: JobInput): { job: ScheduleJob; change: "added" | "changed"; previous?: ScheduleJob } {
+  check(a: JobInput): { job: ScheduleJob; change: "added" | "changed" | "unchanged"; previous?: ScheduleJob } {
     const cfg = this.o.cfg();
     if (!ID.test(a.id)) throw new Error(`refused: id must be lower-case letters, digits and dashes (at most 40): ${a.id}`);
     if (this.reserved().includes(a.id)) throw new Error(`refused: ${a.id} is a job of the configuration (or of the program); agents do not change those`);
@@ -124,7 +124,10 @@ export class ScheduleBook {
     const max = cfg.project.schedules.maxPerAgent;
     if (!previous && mine.length >= max) throw new Error(`refused: ${this.o.agent} already has ${mine.length} schedules (the most is ${max}); remove one first`);
     const job: ScheduleJob = { id: a.id, name: a.name?.trim() || a.id, owner: this.o.agent, schedule: a.schedule.trim(), gate: a.gate.trim(), ...(a.prepare ? { prepare: a.prepare.trim() } : {}), ...(a.subagent ? { subagent: a.subagent } : {}), prompt: a.prompt, report: a.report === "always" ? "always" : "on-change" };
-    return { job, change: previous ? "changed" : "added", previous };
+    // The same job re-said is not a change: nothing is stored and the owner is not told again.
+    const canonical = (j: ScheduleJob) => JSON.stringify({ id: j.id, name: j.name, schedule: j.schedule, gate: j.gate, prepare: j.prepare ?? null, subagent: j.subagent ?? null, prompt: j.prompt, report: j.report ?? "on-change" });
+    const same = previous && canonical(job) === canonical(previous);
+    return { job, change: same ? "unchanged" : previous ? "changed" : "added", previous };
   }
 
   /** Record a job (after `check`, and after the owner was told). */
