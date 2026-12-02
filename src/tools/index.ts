@@ -372,7 +372,8 @@ const upstreamRequest = (ctx: LeadContext) =>
       const step = plan.steps[0];
       let eventId: string;
       try {
-        ({ eventId } = await ctx.matrix.send({ roomId: ctx.cfg.project.matrix.ownerRoom, body: upstreamRequestMessage({ from: ctx.actor, repo: a.repo, title: a.title, brief: a.brief, done_when: when, step: step.id }), mentions: [a.to] }));
+        const sup = ctx.cfg.project.matrix.accountId;
+        ({ eventId } = await ctx.matrix.send({ roomId: ctx.workRoom ?? ctx.cfg.project.matrix.ownerRoom, body: `${upstreamRequestMessage({ from: ctx.actor, repo: a.repo, title: a.title, brief: a.brief, done_when: when, step: step.id })}\n\n(The superagent forwards this to ${a.to}'s work room; a lead writes in its own work room only.)`, mentions: [sup] }));
       } catch (e) {
         ctx.ledger.setState(step.id, "dropped", { actor: ctx.actor, reason: `the request could not be sent: ${(e as Error).message}` });
         throw e;

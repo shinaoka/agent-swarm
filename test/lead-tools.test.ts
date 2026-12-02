@@ -193,13 +193,13 @@ describe("what the lead's tools can do", () => {
     expect(ctx.posted).toEqual([]);
   });
 
-  it("upstream_request: a request in #sir that wakes the upstream lead, and a linked waiting step; the upstream step is added by the upstream lead's own program", async () => {
-    const ctx = leadCtx();
+  it("upstream_request: a request in the lead's own work room (the superagent forwards it upstream), and a linked waiting step", async () => {
+    const ctx = leadCtx({ workRoom: "!work:x" });
     ctx.ledger.createPlan({ title: "mine", steps: [{ title: "needs upstream", done_when: { type: "owner_confirms" } }] }, "lead:demo");
     const out = JSON.parse((await call(ctx, "upstream_request", { repo: "org/up", to: "@up:x", title: "expose X", brief: "I need X", done_when: { type: "issue_closed", repo: "org/up", issue: 7 }, blocks: "p1.1" })).content[0].text);
     const sent = (ctx.matrix as FakeMatrix).sent;
     expect(sent).toHaveLength(1);
-    expect(sent[0]).toMatchObject({ roomId: "!owner:x", mentions: ["@up:x"] });
+    expect(sent[0]).toMatchObject({ roomId: "!work:x", mentions: ["ACC"] });
     expect(sent[0].threadRoot).toBeUndefined();
     const step = ctx.ledger.step(out.my_waiting_step)!;
     expect(step).toMatchObject({ state: "waiting", owner: "lead:demo", waiting: { on: expect.stringContaining("org/up") }, parent: "p1.1", done_when: { type: "issue_closed", issue: 7 } });
