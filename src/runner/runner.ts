@@ -13,6 +13,8 @@ export interface RunnerOptions {
   log?: (line: string) => void;
   /** A turn that has not ended after this long is a failure. Default 30 minutes. */
   turnTimeoutMs?: number;
+  /** How long a worker waits for a follow-up after its turn's answer before it releases the slot (default five minutes). */
+  releaseAfterMs?: number;
   maxPostBytes?: number;
   pollTimeoutMs?: number;
   retryMs?: number;
@@ -87,12 +89,14 @@ export class Runner {
       const cli: CliProcess = this.o.adapter.spawn();
       const stop = new AbortController();
       let turn: { timer: NodeJS.Timeout } | null = null;
+      let release: NodeJS.Timeout | null = null;
       let finished = false;
 
       const finish = async (code: number, message: string, note: (x: CliExit) => string = () => "") => {
         if (finished) return;
         finished = true;
         if (turn) clearTimeout(turn.timer);
+        if (release) clearTimeout(release);
         stop.abort();
         cli.kill();
         const x = await cli.exit;
@@ -102,6 +106,7 @@ export class Runner {
       };
 
       const pump = () => {
+        if (release) { clearTimeout(release); release = null; }
         if (turn || finished || this.queue.length === 0) return;
         const batch = this.queue.splice(0);
         const text = batch.map((m) => `[message from ${m.sender}, event ${m.id}]\n${m.body}`).join("\n\n");
@@ -123,7 +128,15 @@ export class Runner {
         let text = e.text || "(the turn ended with no text)";
         if (e.denials.length) text += `\n\nNot allowed to use: ${[...new Set(e.denials)].join(", ")} — the CLI's permission rules refused it for this job. A compound command (with &&, ; or a pipe), a command outside the allowed patterns, or a tool this kind does not have is refused as a whole: try one simple allowed command instead.`;
         this.log("turn end");
-        void this.post(text, true).then(pump);
+        void this.post(text, true).then(() => {
+          pump();
+          // The slot is worth more than an idle session: a worker that has answered waits a few minutes for a follow-up,
+          // then releases the slot (the dispatcher sees the session end and reaps the record).
+          if (!turn && !finished && this.queue.length === 0) {
+            const ms = this.o.releaseAfterMs ?? 5 * 60_000;
+            release = setTimeout(() => void finish(0, `the turn ended and no message came within ${Math.round(ms / 60_000)} minutes; the worker is released`), ms);
+          }
+        });
       });
 
       void cli.exit.then((x) => {

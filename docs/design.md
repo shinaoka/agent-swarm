@@ -1631,6 +1631,10 @@ Koushi. They talk to the server directly.
     timeout of thirty minutes unless the kind sets
     `--turn-timeout-seconds` (the reference kinds set sixty); a turn past
     it is cut, the runner posts why, and the lead replaces the worker.
+  - **A worker that answered releases its slot.** After a turn's answer it waits five minutes for a follow-up in the job
+    thread; no message, and it stops itself (`the turn ended and no message came within five minutes; the worker is
+    released`). The agentd session ends, the dispatcher's next list reconciles the record as ended, and the slot is free
+    — capacity is not counted against a worker that is only history. A follow-up after that is a new worker request.
   - **No prompts:** a headless CLI has no one to answer a permission
     question, so each kind sets its permissions up front (permission mode,
     allowed tools). The reference kinds for Claude Code run with

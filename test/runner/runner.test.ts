@@ -44,6 +44,15 @@ describe("runner turns", () => {
     expect(logs.some((l) => l.startsWith("out $e1 (mentions @lead:test)"))).toBe(true);
   });
 
+  it("a worker that answered releases the slot when no follow-up comes", async () => {
+    const exit = start({}, { releaseAfterMs: 50 });
+    await until(() => hs.syncQueries.length >= 2);
+    hs.add(LEAD, thread("start the job"), "$m1");
+    await until(() => hs.sent.length >= 2);
+    expect(hs.sent[1].body).toContain("the worker is released");
+    expect(await exit).toBe(0);
+  });
+
   it("the first sync delivers the thread's opening message", async () => {
     hs.add(LEAD, { msgtype: "m.text", body: "the brief", "m.mentions": { user_ids: [SLOT] } }, ROOT);
     start();
