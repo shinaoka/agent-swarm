@@ -193,6 +193,14 @@ describe("what the lead's tools can do", () => {
     expect(ctx.posted).toEqual([]);
   });
 
+  it("an issue-only repository: issues may be filed there, PRs may not", async () => {
+    const ctx = leadCtx();
+    const r: any = await call(ctx, "gh", { action: "issue_create", repo: "org/framework", title: "a framework bug", body: "x" });
+    expect(r.content[0].text).toMatch(/^created /);
+    await expect(call(ctx, "gh", { action: "pr_create", repo: "org/framework", title: "t", head: "h", base: "main" })).rejects.toThrow(/not one of this lead's repositories/);
+    await expect(call(ctx, "gh", { action: "tag", repo: "org/framework", tag: "v1", sha: "abc" })).rejects.toThrow(/not one of this lead's repositories/);
+  });
+
   it("upstream_request: a request in the lead's own work room (the superagent forwards it upstream), and a linked waiting step", async () => {
     const ctx = leadCtx({ workRoom: "!work:x" });
     ctx.ledger.createPlan({ title: "mine", steps: [{ title: "needs upstream", done_when: { type: "owner_confirms" } }] }, "lead:demo");

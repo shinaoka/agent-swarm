@@ -13,6 +13,7 @@ export function makeConfigDir(extra: Record<string, string> = {}): string {
   writeFileSync(join(dir, "project.toml"), `name = "demo"
 purpose = "A demo."
 repositories = ["org/repo"]
+issue_repos = ["org/framework"]
 idle_minutes = 0.0005
 [models]
 superagent = "faux/m"

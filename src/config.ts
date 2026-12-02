@@ -54,6 +54,8 @@ export interface ProjectConfig {
   purpose: string;
   /** Repositories the superagent may look at, as `owner/name`. */
   repositories: string[];
+  /** Repositories outside the project's where an agent may open/read issues only (the framework's own repository, say). */
+  issueRepos?: string[];
   /** `provider/model-id`, as known to pi's model registry. */
   model: string;
   custom?: CustomModel;
@@ -303,6 +305,7 @@ export function parseProject(text: string): ProjectConfig {
     purpose: t.purpose ?? "",
     timezone: checkTimezone(t.timezone ?? "UTC"),
     repositories: t.repositories ?? [],
+    ...(Array.isArray(t.issue_repos) && t.issue_repos.length ? { issueRepos: t.issue_repos.map((r: unknown) => { if (typeof r !== "string" || !/^[\w.-]+\/[\w.-]+$/.test(r)) throw new Error(`config: issue_repos entries must be owner/name, not ${JSON.stringify(r)}`); return r; }) } : {}),
     model: req(t.models?.superagent ?? t.model ?? (custom && `${custom.provider}/${custom.model}`), "models.superagent"),
     ...(custom ? { custom } : {}),
     matrix: {

@@ -196,7 +196,9 @@ const memoryWrite = (ctx: Shared, kinds: string[]) =>
  * A repository a lead may name. `read`: its own and its upstream; `write`: its own only. Upstream is given: a lead
  * reads it and changes nothing there. Anything else is not its repository at all.
  */
-function leadRepo(ctx: LeadContext, repo: string, mode: "read" | "write"): string {
+function leadRepo(ctx: LeadContext, repo: string, mode: "read" | "write", issueOnly = false): string {
+  // The project may name repositories where an agent may read and file issues only (the framework's own repository).
+  if (issueOnly && ctx.cfg.project.issueRepos?.includes(repo)) return repo;
   if (ctx.repos.includes(repo)) return repo;
   if (ctx.upstream.includes(repo)) {
     if (mode === "read") return repo;
@@ -273,15 +275,15 @@ const leadGh = (ctx: LeadContext) =>
       const kind = (): "issue" | "pr" => { if (a.kind !== "issue" && a.kind !== "pr") throw new Error("kind is required: issue or pr"); return a.kind; };
       switch (a.action) {
         case "pr": return text(await ctx.gh.pr(leadRepo(ctx, a.repo, "read"), need()));
-        case "issue": return text(await ctx.gh.issue(leadRepo(ctx, a.repo, "read"), need()));
-        case "open": return text(await ctx.gh.listOpen(leadRepo(ctx, a.repo, "read")));
+        case "issue": return text(await ctx.gh.issue(leadRepo(ctx, a.repo, "read", true), need()));
+        case "open": return text(await ctx.gh.listOpen(leadRepo(ctx, a.repo, "read", true)));
         case "comment": { const r = leadRepo(ctx, a.repo, "write"); await ctx.gh.comment(r, need(), req(a.body, "body")); return "commented"; }
         case "label": { const r = leadRepo(ctx, a.repo, "write"); await ctx.gh.addLabel(r, need(), req(a.label, "label")); return "labelled"; }
         case "unlabel": { const r = leadRepo(ctx, a.repo, "write"); await ctx.gh.removeLabel(r, need(), req(a.label, "label")); return "label removed"; }
-        case "issue_create": { const r = leadRepo(ctx, a.repo, "write"); return `created ${await ctx.gh.createIssue(r, { title: req(a.title, "title"), body: a.body ?? "", labels: a.labels })}`; }
+        case "issue_create": { const r = leadRepo(ctx, a.repo, "write", true); return `created ${await ctx.gh.createIssue(r, { title: req(a.title, "title"), body: a.body ?? "", labels: a.labels })}`; }
         case "pr_create": { const r = leadRepo(ctx, a.repo, "write"); return `created ${await ctx.gh.createPr(r, { title: req(a.title, "title"), body: a.body ?? "", head: req(a.head, "head"), base: req(a.base, "base"), draft: a.draft })}`; }
-        case "edit": { const r = leadRepo(ctx, a.repo, "write"); await ctx.gh.edit(r, kind(), need(), { title: a.title, body: a.body }); return "edited"; }
-        case "close": { const r = leadRepo(ctx, a.repo, "write"); await ctx.gh.close(r, kind(), need(), { reason: a.reason, comment: a.body }); return "closed"; }
+        case "edit": { const k = kind(); const r = leadRepo(ctx, a.repo, "write", k === "issue"); await ctx.gh.edit(r, k, need(), { title: a.title, body: a.body }); return "edited"; }
+        case "close": { const k = kind(); const r = leadRepo(ctx, a.repo, "write", k === "issue"); await ctx.gh.close(r, k, need(), { reason: a.reason, comment: a.body }); return "closed"; }
         case "tag": { const r = leadRepo(ctx, a.repo, "write"); await ctx.gh.createTag(r, checkTag(req(a.tag, "tag")), req(a.sha, "sha")); return `tag ${a.tag} created`; }
         case "release": { const r = leadRepo(ctx, a.repo, "write"); return `released ${await ctx.gh.createRelease(r, checkTag(req(a.tag, "tag")), { title: a.title, notes: a.body ?? "", draft: a.draft, prerelease: a.prerelease })}`; }
         default: throw new Error(`refused: gh action "${a.action}" is not allowed${GH_REFUSED[a.action] ? `: ${GH_REFUSED[a.action]}` : ""}. Allowed: pr, issue, open, comment, label, unlabel, issue_create, pr_create, edit, close, tag, release`);
