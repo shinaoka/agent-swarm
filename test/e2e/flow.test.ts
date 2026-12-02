@@ -303,7 +303,7 @@ user = "${LEAD}"
     expect(existsSync(join(home, "projects", "workers", "here-w1", "repo", "flaky.txt"))).toBe(true);
     expect(readFileSync(join(dispatcherDir, "dispatch.jsonl"), "utf8")).not.toContain(j.access_token);
     expect(readFileSync(join(dispatcherDir, "dispatch.jsonl"), "utf8")).not.toContain("Fix the flaky test in org/repo; answer");
-    const grants = readJsonl<any>(join(dispatcherDir, "dispatch.jsonl")).map((l) => [l.request, l.outcome]);
+    const grants = readJsonl<any>(join(dispatcherDir, "dispatch.jsonl")).filter((l) => l.request === "worker_spawn").map((l) => [l.request, l.outcome]);
     expect(grants).toEqual([["worker_spawn", "granted"]]);
   });
 

@@ -120,6 +120,20 @@ describe("what the lead's tools can do", () => {
     await expect(call(ctx, "subagent_start", { role: "reviewer", task: "t", repo: "org/elsewhere", pr: 1 })).rejects.toThrow(/not one of this lead's repositories or its upstream/);
   });
 
+  it("does not post a second request for a step that already has one (open, or with a worker)", async () => {
+    const ctx = leadCtx();
+    ctx.ledger.createPlan({ title: "p", steps: [{ title: "fix it", kind: "job", done_when: { type: "owner_confirms" } }] }, "lead:demo");
+    const first: any = await call(ctx, "worker_request", { kind: "claude", repo: "org/repo-a", step: "p1.1", brief: "b" });
+    const second: any = await call(ctx, "worker_request", { kind: "pi", repo: "org/repo-a", step: "p1.1", priority: 1, brief: "another brief" });
+    expect(JSON.parse(second.content[0].text)).toMatchObject({ duplicate: true, requested: JSON.parse(first.content[0].text).requested });
+    expect((ctx.matrix as any).sent).toHaveLength(1); // only the first request was posted
+    ctx.ledger.answerWorkerRequest(JSON.parse(first.content[0].text).requested, "started", "worker evo-w1", "superagent");
+    await call(ctx, "task_update", { step: "p1.1", to: "active", handle: { worker: "evo-w1" } });
+    const third: any = await call(ctx, "worker_request", { kind: "pi", repo: "org/repo-a", step: "p1.1", brief: "b3" });
+    expect(third.content[0].text).toMatch(/worker evo-w1 already serves this step/);
+    expect((ctx.matrix as any).sent).toHaveLength(1);
+  });
+
   it("upstream is read-only: comment, label and merge are refused", async () => {
     const ctx = leadCtx();
     await expect(call(ctx, "gh", { action: "comment", repo: "org/up", number: 1, body: "x" })).rejects.toThrow(/upstream of this lead and read-only/);

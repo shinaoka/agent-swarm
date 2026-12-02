@@ -98,18 +98,19 @@ const LEAD_TOML_ASKERS = LEAD_A;
 
 // ---- the superagent's dispatch lane ---------------------------------------------------------------
 
-function boot(f: ReturnType<typeof faux>, now: () => Date = () => minutes(0)) {
+function boot(f: ReturnType<typeof faux>, now: () => Date = () => minutes(0), workers?: any) {
   const matrix = new FakeMatrix();
   const d = new Daemon({
     configDir: makeConfigDir({ "leads/lead-a.toml": LEAD_A, "machines.toml": MACHINES }), memoryDir: tmp(), stateDir: tmp(), matrix, gh: new FakeGh(),
     gateRunner: async () => ({ code: 0, out: "" }), packages: { published: async () => false }, resolveModel: () => f.reg.getModel(), log: () => {}, clock: now,
+    ...(workers ? { workers } : {}),
   });
   return { d, matrix };
 }
-const request = (priority: number, brief: string) =>
-  `dispatch-input: worker-request\nlead: lead-a\nkind: claude\nrepo: org/repo\nstep: p1.1\npriority: ${priority}\n\n${brief}`;
-const arrive = (matrix: FakeMatrix, id: string, ts: number, priority: number, brief: string, sender = "@lead-a:x") =>
-  matrix.incoming(id, request(priority, brief), { sender, room: "!owner:x", ts });
+const request = (priority: number, brief: string, step = "p1.1") =>
+  `dispatch-input: worker-request\nlead: lead-a\nkind: claude\nrepo: org/repo\nstep: ${step}\npriority: ${priority}\n\n${brief}`;
+const arrive = (matrix: FakeMatrix, id: string, ts: number, priority: number, brief: string, step = "p1.1", sender = "@lead-a:x") =>
+  matrix.incoming(id, request(priority, brief, step), { sender, room: "!owner:x", ts });
 
 describe("the dispatch lane", () => {
   it("one run takes every pending request, orders them by priority then age, and answers each lead in #sir", async () => {
@@ -131,9 +132,9 @@ describe("the dispatch lane", () => {
     ] });
     // A: older, priority 5. B: newer, priority 5. C: newest, priority 1.
     await Promise.all([
-      d.handleMention(arrive(matrix, "$A", 1000, 5, "job A")),
-      d.handleMention(arrive(matrix, "$B", 2000, 5, "job B")),
-      d.handleMention(arrive(matrix, "$C", 3000, 1, "job C")),
+      d.handleMention(arrive(matrix, "$A", 1000, 5, "job A", "p1.1")),
+      d.handleMention(arrive(matrix, "$B", 2000, 5, "job B", "p1.2")),
+      d.handleMention(arrive(matrix, "$C", 3000, 1, "job C", "p1.3")),
     ]);
     await d.lanes.idle();
 
@@ -143,7 +144,7 @@ describe("the dispatch lane", () => {
     for (const a of answers) expect(a).toMatchObject({ roomId: "!owner:x", mentions: ["@lead-a:x"] });
     expect(answers.map((a) => a.threadRoot)).toEqual(["$C", "$A", "$B"]);
     expect(answers[0].body).toContain("worker w1 started");
-    expect(answers[0].body).toContain("claude for org/repo, step p1.1");
+    expect(answers[0].body).toContain("claude for org/repo, step p1.3");
     expect(answers[0].body.startsWith("lead-input: worker-answer $C started")).toBe(true);
     expect(d.requests.pending().map((r) => r.id)).toEqual(["$A"]); // the one told to wait stays open, with its time
     f.reg.unregister();
@@ -164,10 +165,26 @@ describe("the dispatch lane", () => {
     f.reg.unregister();
   });
 
+  it("answers a second request for a step that already has one as a duplicate itself, without a model run", async () => {
+    const f = faux();
+    const port = { list: async () => "w1\tclaude\trunning\tevo\t/x\tstarted 2026-03-01T10:01:00.000Z", spawn: async () => "", tail: async () => "", send: async () => "", kill: async () => "" };
+    const { d, matrix } = boot(f, () => minutes(0), port);
+    d.requests.add({ id: "$R1", lead: "lead-a", kind: "claude", repo: "org/repo", step: "p1.1", priority: 3, brief: "b", sender: "@lead-a:x", room: "!owner:x", at: minutes(0).toISOString() });
+    d.requests.close("$R1", "started", "worker w1", minutes(1), "w1");
+    await d.handleMention(arrive(matrix, "$R2", T0 + 60_000, 3, "b again"));
+    await d.lanes.idle();
+    expect(matrix.sent).toHaveLength(1);
+    expect(matrix.sent[0]).toMatchObject({ roomId: "!owner:x", threadRoot: "$R2", mentions: ["@lead-a:x"] });
+    expect(matrix.sent[0].body).toMatch(/^lead-input: worker-answer \$R2 refused\nduplicate of request \$R1/);
+    expect(d.requests.get("$R2")?.closed?.outcome).toBe("refused");
+    expect(d.requests.pending()).toEqual([]); // nothing reached the dispatch lane
+    f.reg.unregister();
+  });
+
   it("a request from someone who is not the lead it names is ignored; waiting without a time is refused by the tool", async () => {
     const f = faux();
     const { d, matrix } = boot(f);
-    await d.handleMention(arrive(matrix, "$F", T0, 1, "forged", "@someone:x"));
+    await d.handleMention(arrive(matrix, "$F", T0, 1, "forged", "p1.1", "@someone:x"));
     expect(d.requests.get("$F")).toBeUndefined();
     expect(d.requests.pending()).toEqual([]);
     d.requests.add({ id: "$A", lead: "lead-a", kind: "claude", repo: "org/repo", priority: 5, brief: "b", sender: "@lead-a:x", at: minutes(0).toISOString() });

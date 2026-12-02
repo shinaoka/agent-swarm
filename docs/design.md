@@ -1161,6 +1161,13 @@ program's. Leads must not wait on it, so it is built to be quick.
   machine, the workers already running), whether one must wait. It answers
   each lead in `#sir` with the worker's name or a reason and, for a wait,
   when it will look again.
+- **One step, one request, one worker, enforced by the program.** A request's
+  identity is (lead, step). `worker_request` posts nothing while a request for
+  that step is open or a worker serves it; the superagent's program closes a
+  duplicate request itself with a refusal naming the existing one, without a
+  model run; the dispatcher refuses a second live worker for the same step. A
+  `waiting` answer keeps the request open, so it cannot be mistaken for a lost
+  one and resent.
 - **No request waits silently.** A request not answered within ten minutes,
   or told to wait past its time, is reported by the stall check. When a
   worker ends, the dispatch lane wakes for the waiting requests.

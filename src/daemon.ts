@@ -26,7 +26,7 @@ import { Spend } from "./spend.js";
 import { cursorState, jobState, spendState } from "./state.js";
 import { SubagentRunner } from "./subagents.js";
 import { WorkerPort } from "./tools/context.js";
-import { RequestBook, parseRequest, describeRequest } from "./worker-requests.js";
+import { RequestBook, parseRequest, describeRequest, formatAnswer } from "./worker-requests.js";
 import { Clock, dateOf, sleep, systemClock } from "./util.js";
 
 export interface DaemonOptions {
@@ -227,7 +227,7 @@ export class Daemon {
       const root = m.threadRoot ?? m.eventId;
       // A lead's worker request is not an instruction and starts no conversation: it joins the dispatch queue.
       const request = fromOwner ? undefined : parseRequest(msg.body);
-      if (request) return this.acceptRequest(m, request, entry);
+      if (request) return await this.acceptRequest(m, request, entry);
       // Only the owner instructs. In the owner's room the leads are heard too (a result, a question, an upstream matter that
       // mentions the superagent): their messages are data on a thread lane, never an instruction. Nobody else is.
       if (m.roomId === matrix.ownerRoom && !fromOwner && !this.isLead(m.senderId)) { this.log(`dropped ${m.eventId} from ${m.senderId}: not the owner or a lead`); return this.finish(entry); }
@@ -279,11 +279,30 @@ export class Daemon {
    * exists, and when it runs as its own account, the message is from that account. The request is queued by its event
    * id, so a replayed feed adds nothing, and the dispatch lane wakes.
    */
-  private acceptRequest(m: Mention, r: NonNullable<ReturnType<typeof parseRequest>>, entry: { done: boolean }): void {
+  private async acceptRequest(m: Mention, r: NonNullable<ReturnType<typeof parseRequest>>, entry: { done: boolean }): Promise<void> {
     const lead = this.cfg.leads[r.lead];
     const account = lead && (lead.accountId ?? leadUserId(this.cfg.project, lead));
     if (!lead || (account && account !== m.senderId)) {
       this.log(`worker request ${m.eventId}: ignored, not from lead ${r.lead}`);
+      return this.finish(entry);
+    }
+    // A request for a step that already has one (unanswered, waiting, or started) is a duplicate: the program answers it
+    // itself and it never reaches the model. One step, one request.
+    let running = new Set<string>();
+    try {
+      const list = (await this.o.workers?.list()) ?? "";
+      for (const line of list.split("\n")) { const [name, , state] = line.split("\t"); if (name && state === "running") running.add(name); }
+    } catch { /* the dispatcher is not reachable: assume nothing runs, so a retry is not refused */ }
+    const prior = this.requests.duplicateOf(r.lead, r.step, m.eventId!, running);
+    if (prior) {
+      const why = prior.closed?.outcome === "started" ? "a worker is already started for it" : prior.until ? `it is queued until ${prior.until}` : "it is still open";
+      const text = `duplicate of request ${prior.id} (lead ${r.lead}, step ${r.step}): ${why}. Do not resend: follow the existing worker or wait for the answer.`;
+      this.requests.add({ ...r, id: m.eventId!, sender: m.senderId, room: m.roomId, at: new Date(m.timestampMs).toISOString() });
+      this.requests.close(m.eventId!, "refused", text, this.clock());
+      try {
+        await this.o.matrix.send({ roomId: m.roomId, threadRoot: m.eventId!, body: formatAnswer(m.eventId!, "refused", text), mentions: [m.senderId] });
+      } catch (e) { this.log(`duplicate request ${m.eventId}: the answer could not be sent (${(e as Error).message})`); }
+      this.cursors.value.handled.push(m.eventId!);
       return this.finish(entry);
     }
     this.requests.add({ ...r, id: m.eventId!, sender: m.senderId, room: m.roomId, at: new Date(m.timestampMs).toISOString() });

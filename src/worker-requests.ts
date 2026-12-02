@@ -70,7 +70,7 @@ export interface QueuedRequest extends RequestFields {
   at: string;
   /** Set when a lead was told to wait: the time the superagent said it would look again. */
   until?: string;
-  closed?: { at: string; outcome: "started" | "refused"; text: string };
+  closed?: { at: string; outcome: "started" | "refused"; text: string; /** the worker that started, for a `started` answer */ worker?: string };
   /** The superagent has answered at least once (started, refused, or told to wait). */
   answeredAt?: string;
 }
@@ -109,6 +109,21 @@ export class RequestBook {
     return this.s.value.requests.find((x) => x.id === id);
   }
 
+  /**
+   * An earlier request for the same (lead, step) that still stands: unanswered, told to wait, or answered `started`. A
+   * refused one does not: the lead may ask again with a corrected brief.
+   */
+  duplicateOf(lead: string, step: string | undefined, id: string, running: Set<string> = new Set()): QueuedRequest | undefined {
+    if (!step) return undefined;
+    return this.s.value.requests.find((x) => {
+      if (x.id === id || x.lead !== lead || x.step !== step) return false;
+      if (x.until) return true;                                   // told to wait: still queued
+      if (!x.closed) return true;                                 // still open
+      if (x.closed.outcome !== "started") return false;           // refused: the lead may ask again
+      return !!x.closed.worker && running.has(x.closed.worker);   // started and that worker still runs
+    });
+  }
+
   /** Not closed: unanswered, or told to wait. Highest priority (lowest number) first, then oldest. */
   pending(): QueuedRequest[] {
     return this.s.value.requests.filter((r) => !r.closed)
@@ -125,10 +140,10 @@ export class RequestBook {
     return true;
   }
 
-  close(id: string, outcome: "started" | "refused", text: string, now: Date): boolean {
+  close(id: string, outcome: "started" | "refused", text: string, now: Date, worker?: string): boolean {
     const r = this.get(id);
     if (!r || r.closed) return false;
-    r.closed = { at: now.toISOString(), outcome, text };
+    r.closed = { at: now.toISOString(), outcome, text, ...(worker ? { worker } : {}) };
     r.answeredAt = now.toISOString();
     delete r.until;
     this.s.save();

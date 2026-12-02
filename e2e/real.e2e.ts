@@ -296,7 +296,7 @@ user = "${LEAD}"
       const jsonl = readFileSync(join(dispatcherDir, "dispatch.jsonl"), "utf8");
       expect(jsonl).not.toContain(j.access_token);
       expect(jsonl).not.toContain("answer with what you changed");
-      expect(readJsonl<any>(join(dispatcherDir, "dispatch.jsonl")).slice(0, 1).map((l) => [l.request, l.outcome])).toEqual([["worker_spawn", "granted"]]);
+      expect(readJsonl<any>(join(dispatcherDir, "dispatch.jsonl")).filter((l) => l.request === "worker_spawn").slice(0, 1).map((l) => [l.request, l.outcome])).toEqual([["worker_spawn", "granted"]]);
     });
 
     it("the scripted runs are exactly these, in this order of arrival", () => {
