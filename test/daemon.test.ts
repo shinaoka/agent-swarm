@@ -56,6 +56,15 @@ describe("an owner message, end to end", () => {
     f.reg.unregister();
   });
 
+  it("an explicit thread from another room is not used: the message is posted at the top level", async () => {
+    const f = faux();
+    const { d, matrix } = boot(f);
+    router(f, { parent: [f.call("matrix_send", { room: "owner", body: "top level after all", mentions: [], thread: "$notinthisroom" }), ...Array.from({ length: 4 }, () => f.say("done"))] });
+    await d.handleMention(matrix.incoming("$t1", "a question"));
+    await d.lanes.idle();
+    expect(matrix.sent.map((x) => [x.body, x.threadRoot])).toEqual([["top level after all", undefined]]);
+  });
+
   it("a colleague's thread in a work room does not make the owner's answer a thread reply (the root is in another room)", async () => {
     const f = faux();
     const { d, matrix } = boot(f);
