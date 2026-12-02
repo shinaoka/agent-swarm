@@ -257,13 +257,17 @@ describe("what the lead's tools can do", () => {
   it("matrix_send replies in the asking thread, or reports top-level in #sir; nowhere else", async () => {
     const ctx = leadCtx();
     const m = ctx.matrix as FakeMatrix;
-    await call(ctx, "matrix_send", { body: "answer", mentions: ["@a:x"], room: "work", thread: "$elsewhere" });
+    await call(ctx, "matrix_send", { body: "answer", mentions: ["@a:x"] });
     expect(m.sent).toEqual([{ roomId: "!owner:x", threadRoot: "$t", body: "answer", mentions: ["@a:x"] }]);
+    // a job thread of the work room can be named: the correction goes there, to the running worker
+    ctx.threadLog.add("room:!owner:x", { eventId: "$job", senderId: "@w1:x", timestampMs: 0, body: "the answer", from: "other" });
+    await call(ctx, "matrix_send", { body: "correction", mentions: ["@w1:x"], thread: "$job" });
+    expect(m.sent[1]).toEqual({ roomId: "!owner:x", threadRoot: "$job", body: "correction", mentions: ["@w1:x"] });
     await call(ctx, "matrix_send", { body: "result", mentions: [], report: true });
-    expect(m.sent[1]).toEqual({ roomId: "!owner:x", threadRoot: undefined, body: "result", mentions: [] });
+    expect(m.sent[2]).toEqual({ roomId: "!owner:x", threadRoot: undefined, body: "result", mentions: [] });
     // a run the program started has no thread: what it sends is a report in #sir
     await call({ ...ctx, thread: undefined, replyRoom: undefined }, "matrix_send", { body: "x", mentions: [] });
-    expect(m.sent[2]).toMatchObject({ roomId: "!owner:x", threadRoot: undefined, body: "x" });
+    expect(m.sent[3]).toMatchObject({ roomId: "!owner:x", threadRoot: undefined, body: "x" });
   });
 
   it("memory_write refuses the superagent's kinds", async () => {

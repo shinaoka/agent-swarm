@@ -218,13 +218,15 @@ const cap = (s: string, n = 60_000) => (s.length > n ? s.slice(0, n) + "\n[trunc
  */
 const leadReply = (ctx: LeadContext) =>
   mk("matrix_send", "Reply in the thread you were woken in, or with `report: true` post a new top-level message in your work room, mentioning the superagent: the result of your repositories, a worker request, a question. With `instruction` (the event id of an owner message in your memory) answer the owner where they asked (their DM), whatever woke you. A run without a thread can only report. You cannot write anywhere else. `mentions` is required: the Matrix ids to wake (whoever must act on it), [] for nobody.",
-    Type.Object({ body: Type.String(), mentions: Type.Array(Type.String(), { description: "Matrix user ids this message wakes; [] for nobody" }), needs: NEEDS, report: opt(Type.Boolean({ description: "a new top-level message in your work room instead of a thread reply" })), instruction: opt(Type.String({ description: "the owner's message (event id) this answers: the message goes into that message's own thread, in the room it was written in (their DM), whatever woke you" })) }),
+    Type.Object({ body: Type.String(), mentions: Type.Array(Type.String(), { description: "Matrix user ids this message wakes; [] for nobody" }), needs: NEEDS, report: opt(Type.Boolean({ description: "a new top-level message in your work room instead of a thread reply" })), thread: opt(Type.String({ description: "a job thread of your work room (the thread of a worker's answer): the message goes there, to correct the running worker" })), instruction: opt(Type.String({ description: "the owner's message (event id) this answers: the message goes into that message's own thread, in the room it was written in (their DM), whatever woke you" })) }),
     async (a) => {
       const asked = a.instruction ? ctx.memory.instructions().find((i) => i.event_id === a.instruction) : undefined;
       if (a.instruction && (!asked?.room || !asked.thread)) throw new Error(`no owner instruction ${a.instruction} with a known room and thread in your memory`);
-      const reply = asked ? true : !a.report && ctx.thread && ctx.replyRoom;
-      const roomId = asked ? asked.room! : reply ? ctx.replyRoom! : (ctx.workRoom ?? ctx.cfg.project.matrix.ownerRoom);
-      const threadRoot = asked ? asked.thread : reply ? ctx.thread : undefined;
+      const workRoom = ctx.workRoom ?? ctx.cfg.project.matrix.ownerRoom;
+      if (a.thread && !ctx.threadLog.read(`room:${workRoom}`).some((e) => e.eventId === a.thread)) throw new Error(`refused: ${a.thread} is not a message in your work room; pass the event id of the worker's answer (or the job thread's root)`);
+      const reply = asked ? true : a.thread ? false : !a.report && ctx.thread && ctx.replyRoom;
+      const roomId = asked ? asked.room! : a.thread ? workRoom : reply ? ctx.replyRoom! : workRoom;
+      const threadRoot = asked ? asked.thread : a.thread ?? (reply ? ctx.thread : undefined);
       // A room of two needs no mention, and the pill is noise: the owner's mention is taken off in the DM.
       const ownerConversation = roomId === ctx.cfg.project.matrix.ownerRoom || (ctx.dmRoom !== undefined && roomId === ctx.dmRoom);
       const mentions = ownerConversation ? a.mentions.filter((id) => id !== ctx.cfg.project.matrix.ownerId) : a.mentions;
