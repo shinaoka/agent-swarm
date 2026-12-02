@@ -533,7 +533,7 @@ export class LeadDaemon {
 
   /** What a run starts from: this lead's own small files, its open work and its thread. Never the superagent's. */
   private context(thread: string | undefined, first: InboundItem[]): string {
-    return buildContext({ memory: this.memory, ledger: this.ledger, threadLog: this.threadLog, cursors: this.cursors }, thread, first);
+    return buildContext({ memory: this.memory, ledger: this.ledger, threadLog: this.threadLog, cursors: this.cursors }, thread, first, first.find((i) => i.roomId)?.roomId);
   }
 
   private async reply(item: InboundItem, text: string): Promise<void> {

@@ -55,7 +55,7 @@ let counter = 0;
 export const DISPATCH_LANE = "job:dispatch";
 
 /** What a run is given to read first: small files, open work, the thread. */
-export function buildContext(d: Pick<SessionDeps, "memory" | "ledger" | "threadLog" | "cursors">, thread: string | undefined, first: InboundItem[]): string {
+export function buildContext(d: Pick<SessionDeps, "memory" | "ledger" | "threadLog" | "cursors">, thread: string | undefined, first: InboundItem[], room?: string): string {
   const { memory, ledger } = d;
   const parts: string[] = [];
   const read = (f: string) => { try { return memory.read(f).trim(); } catch { return ""; } };
@@ -71,6 +71,13 @@ export function buildContext(d: Pick<SessionDeps, "memory" | "ledger" | "threadL
     const seen = new Set(first.map((i) => i.eventId));
     const msgs = d.threadLog.read(thread, d.cursors.value.threads[thread]).filter((e) => !seen.has(e.eventId));
     if (msgs.length) parts.push(`# Thread messages since the last run\n${msgs.map((e) => `[${e.from} ${e.eventId}] ${e.body}`).join("\n")}`);
+  }
+  // #sir is a flat timeline (each top-level message is its own thread), so a follow-up must still see what was just said:
+  // the room's recent messages, including this agent's own.
+  if (room) {
+    const seen = new Set(first.map((i) => i.eventId));
+    const recent = d.threadLog.read(`room:${room}`, undefined, 12).filter((e) => !seen.has(e.eventId));
+    if (recent.length) parts.push(`# Recent messages in this room (the conversation so far)\n${recent.map((e) => `[${e.from} ${e.eventId}] ${e.body}`).join("\n")}`);
   }
   parts.push("# Now");
   return parts.join("\n\n");
@@ -127,7 +134,7 @@ export function makeRunFn(d: SessionDeps): (lane: string, first: InboundItem[], 
     const outcome: RunOutcome = await executeRun({
       id, model: d.resolveModel(cfg.project.model), streamFn: d.streamFn, tools,
       systemPrompt: systemPrompt(cfg.project, cfg.rules, cfg.rulesHash),
-      context: lane === DISPATCH_LANE && d.requests ? buildContext(d, thread, first).replace(/# Now$/, `${dispatchContext(cfg.machines, d.requests)}\n\n# Now`) : buildContext(d, thread, first), first, inbox,
+      context: lane === DISPATCH_LANE && d.requests ? buildContext(d, thread, first, first.find((i) => i.roomId)?.roomId).replace(/# Now$/, `${dispatchContext(cfg.machines, d.requests)}\n\n# Now`) : buildContext(d, thread, first, first.find((i) => i.roomId)?.roomId), first, inbox,
       idleMs: thread ? cfg.project.idleMinutes * 60_000 : 0,
       budget: { toolCalls: cfg.project.budget.toolCallsPerMessage, toolMs: cfg.project.budget.toolSecondsPerMessage * 1000 },
       requireAck: first.some((i) => i.kind === "owner"),

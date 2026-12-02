@@ -19,6 +19,24 @@ function boot(f: ReturnType<typeof faux>, clock?: () => Date) {
 }
 
 describe("an owner message, end to end", () => {
+  it("a follow-up in #sir sees the conversation: the room's recent messages, including this agent's own, are in the context", async () => {
+    const f = faux();
+    const { d, matrix } = boot(f);
+    let seen = "";
+    router(f, { parent: [
+      f.call("matrix_send", { room: "owner", body: "The reporting rule is now: decisions only.", mentions: [] }),
+      f.say("done"),
+      (ctx: any) => { seen = JSON.stringify(ctx.messages); return f.say("done"); },
+    ] });
+    await d.handleMention(matrix.incoming("$m1", "what is the reporting rule?"));
+    await d.lanes.idle();
+    await d.handleMention(matrix.incoming("$m2", "and since when?"));
+    await d.lanes.idle();
+    expect(seen).toContain("The reporting rule is now: decisions only.");
+    expect(seen).toContain("what is the reporting rule?");
+    f.reg.unregister();
+  });
+
   it("acknowledges, records the instruction as a plan, answers at the top level of #sir, and commits the feed cursor", async () => {
     const f = faux();
     const { d, matrix, memoryDir } = boot(f);

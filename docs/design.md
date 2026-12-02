@@ -394,6 +394,11 @@ Writing into a done thread opens it again.
 
 ### What each run reads
 
+A run reads its memory (`MEMORY.md`, `handoff.md`), its open instructions and steps, the thread's messages since its
+last run, and — because `#sir` is a flat timeline where every top-level message starts its own thread — the room's
+**recent messages** (the last twelve, including the agent's own), so a follow-up that says "the rule you just gave"
+refers to something the run can see.
+
 1. The framework's system prompt for its role and the rules, pinned by tree
    hash.
 2. Its own `MEMORY.md`, `handoff.md`, and open instructions (the
