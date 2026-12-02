@@ -519,7 +519,10 @@ function matrixAndGh(ctx: ToolContext): AgentTool<any>[] {
         const inThread = sameRoom && (ctx.inThread || (ctx.colleagueThread && room === ctx.cfg.project.matrix.ownerRoom));
         // An answer bound to an item goes where that item was: into its thread, or at the top level if it had none.
         const replyToThread = a.reply_to ? ctx.threadLog.read(`room:${room}`).find((x) => x.eventId === a.reply_to)?.thread : undefined;
-        const thread = a.thread ?? (a.reply_to ? replyToThread : (a.room === "owner" && inThread ? ctx.thread : undefined));
+        let thread = a.thread ?? (a.reply_to ? replyToThread : (a.room === "owner" && inThread ? ctx.thread : undefined));
+        // A reply to a message the owner wrote at the top level stays at the top level: threading it on that message would
+        // show the message in the timeline and again as the thread's root (what looks like a duplicate).
+        if (thread && !ctx.inThread && !ctx.colleagueThread && ctx.thread === thread && ctx.wokenRoom === room) thread = undefined;
         const text = await postChecked(ctx, { roomId: room, threadRoot: thread, body: a.body, mentions, needs: a.needs }, a.room === "owner");
         if (a.room === "owner" && text.startsWith("sent ")) ctx.onOwnerReply();
         return text;
