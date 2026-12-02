@@ -61,6 +61,10 @@ export function buildContext(d: Pick<SessionDeps, "memory" | "ledger" | "threadL
   const { memory, ledger } = d;
   const parts: string[] = [];
   const read = (f: string) => { try { return memory.read(f).trim(); } catch { return ""; } };
+  // The handoff changes as the work moves, so it belongs to the run's own message (uncached), not to the fixed system
+  // prompt: a changed system prompt would throw away the whole cached prefix on every run.
+  const handoff = (() => { try { return memory.read("handoff.md").trim(); } catch { return ""; } })();
+  if (handoff) parts.push(`# handoff.md\n\n${handoff}`);
   const open = memory.instructions().filter((i) => i.status === "open" || i.status === "planned");
   parts.push(`# Open instructions\n${open.map((i) => `- ${i.event_id} [${i.status}] ${i.body?.slice(0, 160) ?? ""}`).join("\n") || "(none)"}`);
   const steps = ledger.steps().filter((s) => s.state !== "done" && s.state !== "dropped");
@@ -93,9 +97,9 @@ export function buildContext(d: Pick<SessionDeps, "memory" | "ledger" | "threadL
 export const RECENT_ROOM_MESSAGES = 40;
 
 /** The memory that goes into the system prompt (the fixed prefix), not into the run's own message. */
-export function memoryText(d: { memory: Pick<Memory, "read"> }): { memo: string; handoff: string } {
+export function memoryText(d: { memory: Pick<Memory, "read"> }): { memo: string } {
   const read = (f: string) => { try { return d.memory.read(f); } catch { return ""; } };
-  return { memo: read("MEMORY.md"), handoff: read("handoff.md") };
+  return { memo: read("MEMORY.md") };
 }
 
 /** What the dispatch lane reads besides the usual files: every open request, most urgent first, and the machines. */
