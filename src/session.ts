@@ -97,7 +97,7 @@ export function buildContext(d: Pick<SessionDeps, "memory" | "ledger" | "threadL
 }
 
 /** How many of the room's messages a run sees without asking: enough for a conversation, small enough to stay cheap. */
-export const RECENT_ROOM_MESSAGES = 40;
+export const RECENT_ROOM_MESSAGES = 30;
 
 /** The memory that goes into the system prompt (the fixed prefix), not into the run's own message. */
 export function memoryText(d: { memory: Pick<Memory, "read"> }): { memo: string } {

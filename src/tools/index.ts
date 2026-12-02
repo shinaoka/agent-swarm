@@ -83,7 +83,8 @@ const matrixRead = (ctx: Shared) =>
         const m = ctx.cfg.project.matrix;
         const room = a.room === "sir" ? m.ownerRoom : a.room === "work" ? workRoomFor(ctx.cfg, a.lead) : (ctx.dmRoom ?? m.ownerRoom);
         const msgs = ctx.threadLog.read(`room:${room}`, undefined, Math.min(a.limit ?? 50, 200));
-        return msgs.length ? msgs.map(line).join("\n") : "(no messages: this room's history is not kept for this agent, or nothing was said yet)";
+        const out = msgs.length ? msgs.map(line).join("\n") : "(no messages: this room's history is not kept for this agent, or nothing was said yet)";
+        return cap(out, 20_000);
       }
       const root = a.thread ?? ctx.thread;
       if (!root) throw new Error("no thread or room given and this run has none");

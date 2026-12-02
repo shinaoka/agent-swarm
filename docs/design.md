@@ -402,8 +402,8 @@ A run's **system prompt** (the fixed prefix) carries the framework prompt, the p
 they change rarely, and putting them before the per-run conversation lets the provider's prefix cache carry them from
 run to run. The **handoff** (`handoff.md`, the current picture) changes as the work moves and is in the run's own
 message instead: a changed system prompt would throw the cached prefix away on every run. Its first message carries the open instructions and steps, the
-thread's messages since its last run, and — for the superagent — the **owner room's recent messages** (the last forty,
-including its own),
+thread's messages since its last run, and — for the superagent — the **owner room's recent messages** (the last thirty,
+including its own, each body clipped to 800 characters),
 because `#sir` is a flat timeline where every top-level message starts its own thread: a follow-up that says "the rule
 you just gave" refers to something the run can see. Further back, `matrix_read` reads a thread or a room's history (up to
 200 messages per call) from the program's log — what the program has seen, not the server's whole archive. The
