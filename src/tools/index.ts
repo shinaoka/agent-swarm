@@ -70,16 +70,16 @@ function repoAllowed(ctx: ToolContext, repo: string): string {
 }
 
 /** What the tools every role shares need: nothing the ledger, the workers or GitHub writes would add. */
-type Shared = Pick<SharedContext, "cfg" | "memory" | "matrix" | "threadLog" | "clock" | "runId" | "thread"> & Partial<Pick<SharedContext, "dmRoom" | "schedules">>;
+type Shared = Pick<SharedContext, "cfg" | "memory" | "matrix" | "threadLog" | "clock" | "runId" | "thread"> & Partial<Pick<SharedContext, "dmRoom" | "schedules" | "workRoom">>;
 
 const matrixRead = (ctx: Shared) =>
   mk("matrix_read", "Read messages the program has seen: a thread's (default: this run's thread) or a room's recent history (room \"owner\", \"sir\" or \"work\"), oldest first. Use it for what happened before the conversation in this run's context. At most 200 messages per call.",
-    Type.Object({ room: opt(Type.String({ description: '"owner" (the owner\'s conversation), "sir" (the shared room) or "work" (the lead\'s work room)' })), thread: opt(Type.String({ description: "thread root event id" })), limit: opt(Type.Integer()) }),
+    Type.Object({ room: opt(Type.String({ description: '"owner" (the owner\'s conversation), "sir" (the shared room) or "work" (a lead\'s work room; name the lead)' })), lead: opt(Type.String({ description: "the lead whose work room to read (with room \"work\")" })), thread: opt(Type.String({ description: "thread root event id" })), limit: opt(Type.Integer()) }),
     (a) => {
       const line = (e: { from: string; senderId: string; eventId: string; body: string }) => `[${e.from} ${e.senderId} ${e.eventId}] ${e.body}`;
       if (a.room) {
         const m = ctx.cfg.project.matrix;
-        const room = a.room === "sir" ? m.ownerRoom : a.room === "work" ? workRoomFor(ctx.cfg) : (ctx.dmRoom ?? m.ownerRoom);
+        const room = a.room === "sir" ? m.ownerRoom : a.room === "work" ? workRoomFor(ctx.cfg, a.lead) : (ctx.dmRoom ?? m.ownerRoom);
         const msgs = ctx.threadLog.read(`room:${room}`, undefined, Math.min(a.limit ?? 50, 200));
         return msgs.length ? msgs.map(line).join("\n") : "(no messages: this room's history is not kept for this agent, or nothing was said yet)";
       }
@@ -99,7 +99,9 @@ function scheduleTools(ctx: Shared): AgentTool<any>[] {
   };
   const tell = async (body: string) => {
     const m = ctx.cfg.project.matrix;
-    await ctx.matrix.send({ roomId: ctx.dmRoom ?? m.ownerRoom, body, mentions: [m.ownerId] });
+    // A lead is not in the owner's shared room any more: it tells the owner in the DM they opened, else in its work room
+    // (the owner is a member there too).
+    await ctx.matrix.send({ roomId: ctx.dmRoom ?? ctx.workRoom ?? m.ownerRoom, body, mentions: [m.ownerId] });
   };
   const describe = (j: { id: string; name: string; schedule: string; gate: string; prepare?: string; subagent?: string; prompt: string; report: string }) =>
     [`${j.id} "${j.name}": ${j.schedule}`, `gate: ${j.gate}`, ...(j.prepare ? [`prepare: ${j.prepare}`] : []), ...(j.subagent ? [`subagent: ${j.subagent} (the changed output goes to it; you read only its result)`] : []), `report: ${j.report}`, `prompt: ${j.prompt}`].join("\n");
