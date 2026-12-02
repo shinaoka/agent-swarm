@@ -1523,6 +1523,9 @@ Koushi. They talk to the server directly.
   the "I cannot answer today" one) mentions the owner only, never a colleague.
   Messages that make no run are kept in the thread's log and their events are
   marked handled.
+- **Where an answer goes.** A message the owner wrote in a **thread** gets its answer in that thread; a top-level
+  message gets a top-level answer (the owner reads #sir as a timeline). An answer never opens a thread for a question
+  asked at the top level.
 - **What reaches the owner.** `#sir` carries the answer to an owner instruction, a decision or a question the owner
   must answer, and a blocker. A routine result of a lead's own initiative (a PR merged, a red CI fixed, a review
   passed) is not posted there: it stays in the lead's work room and the daily digest, and the owner asks for it when

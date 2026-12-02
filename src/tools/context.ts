@@ -48,6 +48,8 @@ export interface SharedContext {
   colleagueThread?: boolean;
   /** The room the wake came from: a thread root means nothing in another room. */
   wokenRoom?: string;
+  /** True when the message that woke this run was itself a thread reply: the answer belongs in that thread. */
+  inThread?: boolean;
   /** The lane of the run (`dispatch` for the dispatch lane): only there may a worker start or a request be answered. */
   lane?: string;
   /** This agent's own schedules and scripts. Absent: the schedule tools say they are not available. */

@@ -56,6 +56,26 @@ describe("an owner message, end to end", () => {
     f.reg.unregister();
   });
 
+  it("answers a thread reply in its thread", async () => {
+    const f = faux();
+    const { d, matrix } = boot(f);
+    router(f, { parent: [f.call("matrix_send", { room: "owner", body: "in the thread", mentions: [] }), ...Array.from({ length: 6 }, () => f.say("done"))] });
+    await d.handleMention(matrix.incoming("$t1", "a question in a thread", { thread: "$root" }));
+    await d.lanes.idle();
+    expect(matrix.sent.map((x) => [x.body, x.threadRoot])).toEqual([["in the thread", "$root"]]);
+    f.reg.unregister();
+  });
+
+  it("answers a top-level message at the top level", async () => {
+    const f = faux();
+    const { d, matrix } = boot(f);
+    router(f, { parent: [f.call("matrix_send", { room: "owner", body: "at the top level", mentions: [] }), ...Array.from({ length: 6 }, () => f.say("done"))] });
+    await d.handleMention(matrix.incoming("$t2", "a top-level question"));
+    await d.lanes.idle();
+    expect(matrix.sent.map((x) => [x.body, x.threadRoot])).toEqual([["at the top level", undefined]]);
+    f.reg.unregister();
+  });
+
   it("acknowledges, records the instruction as a plan, answers at the top level of #sir, and commits the feed cursor", async () => {
     const f = faux();
     const { d, matrix, memoryDir } = boot(f);
