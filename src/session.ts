@@ -57,6 +57,9 @@ let counter = 0;
 export const DISPATCH_LANE = "job:dispatch";
 
 /** What a run is given to read first: small files, open work, the thread. */
+/** History is read for the gist, not for the full report: a long message is clipped (the current items are not). */
+const clipHistory = (s: string, n = 800): string => (s.length > n ? `${s.slice(0, n)}… (${s.length} chars)` : s);
+
 export function buildContext(d: Pick<SessionDeps, "memory" | "ledger" | "threadLog" | "cursors">, thread: string | undefined, first: InboundItem[], room?: string, now: Date = new Date(), tz = "UTC", extra?: string): string {
   const { memory, ledger } = d;
   const parts: string[] = [];
@@ -75,17 +78,17 @@ export function buildContext(d: Pick<SessionDeps, "memory" | "ledger" | "threadL
     const all = d.threadLog.read(thread);
     const rootEntry = all.find((e) => e.eventId === thread);
     // The message the thread answers is the subject of the reply, even when it was seen in an earlier run.
-    if (rootEntry) parts.push(`# The message this thread answers\n[${rootEntry.from} ${rootEntry.senderId} ${rootEntry.eventId}] ${rootEntry.body}`);
+    if (rootEntry) parts.push(`# The message this thread answers\n[${rootEntry.from} ${rootEntry.senderId} ${rootEntry.eventId}] ${clipHistory(rootEntry.body, 2000)}`);
     const seen = new Set(first.map((i) => i.eventId));
     const msgs = all.filter((e) => e.eventId !== thread && !seen.has(e.eventId));
-    if (msgs.length) parts.push(`# Thread messages since the last run\n${msgs.map((e) => `[${e.from} ${e.eventId}${e.thread ? ` in thread ${e.thread}` : ""}] ${e.body}`).join("\n")}`);
+    if (msgs.length) parts.push(`# Thread messages since the last run\n${msgs.map((e) => `[${e.from} ${e.eventId}${e.thread ? ` in thread ${e.thread}` : ""}] ${clipHistory(e.body)}`).join("\n")}`);
   }
   // #sir is a flat timeline (each top-level message is its own thread), so a follow-up must still see what was just said:
   // the room's recent messages, including this agent's own.
   if (room) {
     const seen = new Set(first.map((i) => i.eventId));
     const recent = d.threadLog.read(`room:${room}`, undefined, RECENT_ROOM_MESSAGES).filter((e) => !seen.has(e.eventId));
-    if (recent.length) parts.push(`# Recent messages in this room (history; not a task list)\n${recent.map((e) => `[${e.from} ${e.eventId}${e.thread ? ` in thread ${e.thread}` : ""}] ${e.body}`).join("\n")}\n\nThe messages to answer in this run are the ones under # Now. A message here that another run already answered is not yours to answer again.`);
+    if (recent.length) parts.push(`# Recent messages in this room (history; not a task list)\n${recent.map((e) => `[${e.from} ${e.eventId}${e.thread ? ` in thread ${e.thread}` : ""}] ${clipHistory(e.body)}`).join("\n")}\n\nThe messages to answer in this run are the ones under # Now. A message here that another run already answered is not yours to answer again.`);
   }
   if (extra) parts.push(extra);
   const utc = now.toISOString().slice(0, 16).replace("T", " ");
