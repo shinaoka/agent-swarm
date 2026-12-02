@@ -73,12 +73,19 @@ function repoAllowed(ctx: ToolContext, repo: string): string {
 type Shared = Pick<SharedContext, "cfg" | "memory" | "matrix" | "threadLog" | "clock" | "runId" | "thread"> & Partial<Pick<SharedContext, "dmRoom" | "schedules">>;
 
 const matrixRead = (ctx: Shared) =>
-  mk("matrix_read", "Read the messages of a thread (default: this run's thread) as the program has seen them.",
-    Type.Object({ room: opt(Type.String({ description: '"owner" or "work"' })), thread: opt(Type.String({ description: "thread root event id" })), limit: opt(Type.Integer()) }),
+  mk("matrix_read", "Read messages the program has seen: a thread's (default: this run's thread) or a room's recent history (room \"owner\", \"sir\" or \"work\"), oldest first. Use it for what happened before the conversation in this run's context. At most 200 messages per call.",
+    Type.Object({ room: opt(Type.String({ description: '"owner" (the owner\'s conversation), "sir" (the shared room) or "work" (the lead\'s work room)' })), thread: opt(Type.String({ description: "thread root event id" })), limit: opt(Type.Integer()) }),
     (a) => {
+      const line = (e: { from: string; senderId: string; eventId: string; body: string }) => `[${e.from} ${e.senderId} ${e.eventId}] ${e.body}`;
+      if (a.room) {
+        const m = ctx.cfg.project.matrix;
+        const room = a.room === "sir" ? m.ownerRoom : a.room === "work" ? workRoomFor(ctx.cfg) : (ctx.dmRoom ?? m.ownerRoom);
+        const msgs = ctx.threadLog.read(`room:${room}`, undefined, Math.min(a.limit ?? 50, 200));
+        return msgs.length ? msgs.map(line).join("\n") : "(no messages: this room's history is not kept for this agent, or nothing was said yet)";
+      }
       const root = a.thread ?? ctx.thread;
-      if (!root) throw new Error("no thread given and this run has none");
-      return ctx.threadLog.read(root, undefined, a.limit ?? 50).map((e) => `[${e.from} ${e.senderId} ${e.eventId}] ${e.body}`).join("\n") || "(no messages)";
+      if (!root) throw new Error("no thread or room given and this run has none");
+      return ctx.threadLog.read(root, undefined, a.limit ?? 50).map(line).join("\n") || "(no messages)";
     });
 
 /**

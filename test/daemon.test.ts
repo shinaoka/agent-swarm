@@ -37,6 +37,25 @@ describe("an owner message, end to end", () => {
     f.reg.unregister();
   });
 
+  it("matrix_read reads a room's history (the owner's conversation), not only a thread", async () => {
+    const f = faux();
+    const { d, matrix } = boot(f);
+    let tool = "";
+    router(f, { parent: [
+      f.call("matrix_send", { room: "owner", body: "the answer to remember", mentions: [] }),
+      f.say("done"),
+      f.call("matrix_read", { room: "owner", limit: 10 }),
+      (ctx: any) => { tool = JSON.stringify(ctx.messages.at(-1)); return f.say("done"); },
+    ] });
+    await d.handleMention(matrix.incoming("$m1", "the question to remember"));
+    await d.lanes.idle();
+    await d.handleMention(matrix.incoming("$m2", "follow-up"));
+    await d.lanes.idle();
+    expect(tool).toContain("the question to remember");
+    expect(tool).toContain("the answer to remember");
+    f.reg.unregister();
+  });
+
   it("acknowledges, records the instruction as a plan, answers at the top level of #sir, and commits the feed cursor", async () => {
     const f = faux();
     const { d, matrix, memoryDir } = boot(f);
