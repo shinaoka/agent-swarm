@@ -590,7 +590,7 @@ export class LeadDaemon {
     ensureDir(scratchDir);
     const ctx: LeadContext = {
       cfg, memory: this.memory, ledger: this.ledger, matrix: this.o.matrix, threadLog: this.threadLog, clock: this.clock, runId: id, thread, replyRoom: roomOf, dmRoom: first.find((i) => i.dm)?.roomId, schedules: this.book, guard: this.guard,
-      actor: `lead:${this.lead.id}`, workRoom: this.lead.workRoom ?? cfg.project.matrix.workRoom,
+      actor: `lead:${this.lead.id}`, workRoom: this.lead.workRoom ?? cfg.project.matrix.workRoom, workerAlive: this.world.workerAlive ? async (n: string) => !!(await this.world.workerAlive!(n)) : undefined,
       // Narrowed on purpose: reads, comments, labels, issues, PRs, tags and releases; not the whole client (no review, no merge).
       gh: {
         pr: (r, n) => this.gh.pr(r, n), issue: (r, n) => this.gh.issue(r, n), listOpen: (r) => this.gh.listOpen(r), comment: (r, n, b) => this.gh.comment(r, n, b),

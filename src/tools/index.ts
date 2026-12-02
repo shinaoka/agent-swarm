@@ -304,7 +304,9 @@ const workerRequest = (ctx: LeadContext) =>
       const open = a.step ? ctx.ledger.workerRequests().find((r) => !r.outcome && r.step === a.step) : undefined;
       if (open) return text({ requested: open.id, duplicate: true, note: "a request for this step is still open (unanswered or queued); do not resend it. The superagent answers it in your work room." });
       const live = a.step ? ctx.ledger.step(a.step)?.handle?.worker : undefined;
-      if (live) return text({ requested: undefined, duplicate: true, note: `worker ${live} already serves this step: follow it; do not start another.` });
+      if (live && (!ctx.workerAlive || (await ctx.workerAlive(String(live))))) {
+        return text({ requested: undefined, duplicate: true, note: `worker ${live} already serves this step: follow it; do not start another.` });
+      }
       const same = ctx.ledger.workerRequests().find((r) => !r.outcome && r.kind === a.kind && r.repo === a.repo && r.step === a.step && r.priority === priority && r.brief === a.brief);
       if (same) return text({ requested: same.id, duplicate: true, note: "an identical request is still open; the superagent answers it in your work room" });
       const superagent = ctx.superagentId ?? ctx.cfg.project.matrix.accountId;
@@ -446,9 +448,15 @@ export const workerReportTool = (ctx: Pick<ToolContext, "cfg" | "matrix" | "work
       return `sent ${eventId} (${lines.length} worker${lines.length === 1 ? "" : "s"})`;
     });
 
+/** Any superagent run can wake the dispatch lane; starting and answering stays there (this run keeps its answer). */
+export const dispatchWakeTool = (ctx: Pick<ToolContext, "wakeDispatch">) =>
+  mk("dispatch_wake", "Wake the dispatch lane now: it takes every pending worker request and answers it. Use it when a request is waiting and the lane looks idle (after a restart, say). Nothing is started from this run: the lane does that.",
+    Type.Object({}), () => Promise.resolve(ctx.wakeDispatch ? ctx.wakeDispatch("the superagent asked") : "not available: no dispatcher"));
+
 export function buildTools(ctx: ToolContext): AgentTool<any>[] {
   let tools = Object.values(TOOL_TABLE).flatMap((e) => (e.superagent ? [e.superagent(ctx)] : []));
   if (ctx.workers) tools.push(workerReportTool(ctx), ...workerTools(ctx.workers));
+  tools.push(dispatchWakeTool(ctx));
   if (ctx.requests) tools.push(...dispatchTools(ctx, ctx.requests));
   // Starting a worker, killing one and answering a request belong to the dispatch lane: in a run woken by the owner (or a
   // report) those tools are absent, so the run answers instead of disappearing into dispatch work.

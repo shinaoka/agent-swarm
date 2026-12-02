@@ -77,7 +77,7 @@ describe("the lead's tool list", () => {
       gh: {} as any, subagents: {} as any, onOwnerReply: () => {},
     };
     expect(buildTools(ctx).map((t) => t.name).sort()).toEqual(
-      ["config_read", "gh", "matrix_read", "matrix_send", "memory_read", "memory_search", "memory_write", "owner_confirm", "schedule_add", "schedule_list", "schedule_remove", "scratch_read", "scratch_write", "script_write", "subagent_start", "task_add", "task_plan", "task_query", "task_update"],
+      ["config_read", "dispatch_wake", "gh", "matrix_read", "matrix_send", "memory_read", "memory_search", "memory_write", "owner_confirm", "schedule_add", "schedule_list", "schedule_remove", "scratch_read", "scratch_write", "script_write", "subagent_start", "task_add", "task_plan", "task_query", "task_update"],
     );
   });
 });
@@ -132,6 +132,13 @@ describe("what the lead's tools can do", () => {
     const third: any = await call(ctx, "worker_request", { kind: "pi", repo: "org/repo-a", step: "p1.1", brief: "b3" });
     expect(third.content[0].text).toMatch(/worker evo-w1 already serves this step/);
     expect((ctx.matrix as any).sent).toHaveLength(1);
+    // the worker died (the program says it does not run): the dead handle does not block a new request
+    const ctx2 = leadCtx({ workerAlive: async () => false });
+    ctx2.ledger.createPlan({ title: "p", steps: [{ title: "fix it", kind: "job", done_when: { type: "owner_confirms" } }] }, "lead:demo");
+    await call(ctx2, "task_update", { step: "p1.1", to: "active", handle: { worker: "evo-w1" } });
+    const again: any = await call(ctx2, "worker_request", { kind: "claude", repo: "org/repo-a", step: "p1.1", brief: "the old worker is gone" });
+    expect(again.content[0].text).not.toMatch(/already serves/);
+    expect((ctx2.matrix as any).sent).toHaveLength(1);
   });
 
   it("upstream is read-only: comment, label and merge are refused", async () => {

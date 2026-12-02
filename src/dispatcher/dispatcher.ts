@@ -257,7 +257,7 @@ export class Dispatcher {
   }
 
   private async list(caller: string): Promise<Verdict> {
-    await this.reconcile();
+    await this.reconcile(); // a worker that died on its own must not be shown "running"
     return granted(this.mine(caller).map((w) => ({ name: w.name, kind: w.kind, machine: w.machine, state: w.endedAt ? "ended" : "running", cwd: w.cwd, started_at: w.startedAt, ...(w.endedAt ? { ended_at: w.endedAt } : {}) })));
   }
 

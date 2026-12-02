@@ -89,6 +89,8 @@ export interface LeadContext extends SharedContext {
   superagentId?: string;
   /** The lead's own work room (`#sir-lead-<name>`): where it asks for workers and reports to the superagent. The owner is not there. */
   workRoom?: string;
+  /** Whether a worker still runs (the lead's program reads the dispatcher's table, cached ten seconds). */
+  workerAlive?: (name: string) => Promise<boolean>;
   /** Absent until the merge part lands: the tool then answers with a typed "not available yet". */
   merges?: MergePort;
 }
@@ -101,5 +103,7 @@ export interface ToolContext extends SharedContext {
   workers?: WorkerPort;
   /** The queue of worker requests; present on the superagent, which answers them in its dispatch lane. */
   requests?: RequestBook;
+  /** Wakes the dispatch lane now (the lane, not this run, starts and answers workers). */
+  wakeDispatch?: (reason: string) => string;
   scratchDir: string;
 }

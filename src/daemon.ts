@@ -158,7 +158,7 @@ export class Daemon {
     });
     const deps: SessionDeps = {
       getConfig: () => this.cfg, memory: this.memory, ledger: this.ledger, gh: this.gh, matrix: o.matrix, threadLog: this.threadLog,
-      cursors: this.cursors, subagents: this.subagents, schedules: this.book, guard: new SendGuard({ clock: this.clock }), workers: o.workers && this.recordGrants(o.workers), requests: this.requests, stateDir: o.stateDir, clock: this.clock, spend: this.spend,
+      cursors: this.cursors, subagents: this.subagents, schedules: this.book, guard: new SendGuard({ clock: this.clock }), workers: o.workers && this.recordGrants(o.workers), requests: this.requests, wakeDispatch: (reason) => this.wakeDispatch(reason), stateDir: o.stateDir, clock: this.clock, spend: this.spend,
       resolveModel: resolve, streamFn: o.streamFn, log: this.log, onHandled: (items) => { this.settleWake(items); this.markHandled(items); }, onFailed: (items, error) => { this.settleWake(items); this.markFailed(items, error); }, signal: this.abort.signal,
     };
     this.lanes = makeLanes(deps);

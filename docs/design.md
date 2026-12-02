@@ -1156,7 +1156,10 @@ program's. Leads must not wait on it, so it is built to be quick.
   lane**, apart from the owner's threads, so a long conversation never
   delays a worker. Starting a worker, killing one and answering a request are
   tools of that lane only: a run woken by the owner (or by a lead's report)
-  has no such tool, so it answers instead of disappearing into dispatch work. A run there takes every pending request at once and
+  has no such tool, so it answers instead of disappearing into dispatch work.
+  Any run can **wake** the lane (`dispatch_wake`): a request that is waiting
+  while the lane is idle (after a restart, say) is recovered from the
+  conversation, without giving the answering run the power to start a worker. A run there takes every pending request at once and
   decides them together: which go first (by step priority, then age),
   which machine and `lane` are free (`machines.toml`, `agentd list` on each
   machine, the workers already running), whether one must wait. It answers

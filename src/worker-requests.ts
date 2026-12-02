@@ -117,12 +117,11 @@ export class RequestBook {
     if (!step) return undefined;
     return this.s.value.requests.find((x) => {
       if (x.id === id || x.lead !== lead || x.step !== step) return false;
-      if (x.until) return true;                                   // told to wait: still queued (any kind)
-      if (!x.closed) return true;                                 // still open (any kind)
-      if (x.closed.outcome !== "started") return false;           // refused: the lead may ask again
-      // A started worker of another kind is a replacement (a stronger reviewer for the same step), not a duplicate.
-      if (kind !== undefined && x.kind !== kind) return false;
-      return !!x.closed.worker && running.has(x.closed.worker);   // the same kind, and that worker still runs
+      if (x.until) return true;                                   // told to wait: still queued
+      if (!x.closed) return true;                                 // still open
+      // A started request does not block a new one: the dispatcher checks the live worker (same kind) at spawn time, from
+      // a freshly reconciled book, so a worker that died does not leave a step unaskable.
+      return false;
     });
   }
 

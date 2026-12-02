@@ -165,25 +165,22 @@ describe("the dispatch lane", () => {
     f.reg.unregister();
   });
 
-  it("answers a second request for a step that already has one as a duplicate itself, without a model run", async () => {
+  it("answers a second request for a step whose request is still open as a duplicate itself, without a model run; a started request does not block", async () => {
     const f = faux();
-    const port = { list: async () => "w1\tclaude\trunning\tevo\t/x\tstarted 2026-03-01T10:01:00.000Z", spawn: async () => "", tail: async () => "", send: async () => "", kill: async () => "" };
-    const { d, matrix } = boot(f, () => minutes(0), port);
+    const { d, matrix } = boot(f);
     d.requests.add({ id: "$R1", lead: "lead-a", kind: "claude", repo: "org/repo", step: "p1.1", priority: 3, brief: "b", sender: "@lead-a:x", room: "!owner:x", at: minutes(0).toISOString() });
-    d.requests.close("$R1", "started", "worker w1", minutes(1), "w1");
     await d.handleMention(arrive(matrix, "$R2", T0 + 60_000, 3, "b again"));
     await d.lanes.idle();
     expect(matrix.sent).toHaveLength(1);
     expect(matrix.sent[0]).toMatchObject({ roomId: "!owner:x", threadRoot: "$R2", mentions: ["@lead-a:x"] });
     expect(matrix.sent[0].body).toMatch(/^lead-input: worker-answer \$R2 refused\nduplicate of request \$R1/);
     expect(d.requests.get("$R2")?.closed?.outcome).toBe("refused");
-    expect(d.requests.pending()).toEqual([]); // nothing reached the dispatch lane
-    // a different kind for the same step is a replacement, not a duplicate: it stays queued for the dispatch lane
-    const port2 = { list: async () => "w1\tclaude\trunning\tevo\t/x\tstarted 2026-03-01T10:01:00.000Z", spawn: async () => "", tail: async () => "", send: async () => "", kill: async () => "" };
-    const { d: d2, matrix: m2 } = boot(f, () => minutes(0), port2);
+    expect(d.requests.pending().map((r) => r.id)).toEqual(["$R1"]); // nothing new reached the dispatch lane
+    // a started worker does not block: the worker may have died, and the dispatcher checks the live one at spawn time
+    const { d: d2, matrix: m2 } = boot(f);
     d2.requests.add({ id: "$S1", lead: "lead-a", kind: "claude", repo: "org/repo", step: "p2.2", priority: 3, brief: "b", sender: "@lead-a:x", room: "!owner:x", at: minutes(0).toISOString() });
     d2.requests.close("$S1", "started", "worker w1", minutes(1), "w1");
-    await d2.handleMention(arrive(m2, "$S2", T0 + 60_000, 3, "same step, stronger model", "p2.2", "@lead-a:x", "claude-opus"));
+    await d2.handleMention(arrive(m2, "$S2", T0 + 60_000, 3, "after the worker died", "p2.2"));
     expect(d2.requests.get("$S2")?.closed).toBeUndefined();
     expect(d2.requests.pending().map((r) => r.id)).toEqual(["$S2"]);
     f.reg.unregister();
