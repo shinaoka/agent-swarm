@@ -148,7 +148,7 @@ export function makeRunFn(d: SessionDeps): (lane: string, first: InboundItem[], 
       id, model: d.resolveModel(cfg.project.model), streamFn: d.streamFn, tools,
       systemPrompt: systemPrompt(cfg.project, cfg.rules, cfg.rulesHash, memoryText(d)),
       context: buildContext(d, thread, first, first.find((i) => i.roomId)?.roomId, d.clock(), cfg.project.timezone, lane === DISPATCH_LANE && d.requests ? dispatchContext(cfg.machines, d.requests, cfg.project.timezone) : undefined), first, inbox,
-      idleMs: thread ? cfg.project.idleMinutes * 60_000 : 0,
+      idleMs: 0, // answer and end; with serial runs an idle conversation would hold the queue
       budget: { toolCalls: cfg.project.budget.toolCallsPerMessage, toolMs: cfg.project.budget.toolSecondsPerMessage * 1000 },
       requireAck: first.some((i) => i.kind === "owner"),
       acked: () => acked,
@@ -189,6 +189,6 @@ export function makeRunFn(d: SessionDeps): (lane: string, first: InboundItem[], 
   };
 }
 
-export function makeLanes(d: SessionDeps): Lanes {
-  return new Lanes(makeRunFn(d), d.log);
+export function makeLanes(d: SessionDeps, serial = false): Lanes {
+  return new Lanes(makeRunFn(d), d.log, serial);
 }

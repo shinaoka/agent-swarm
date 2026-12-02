@@ -487,7 +487,7 @@ function matrixAndGh(ctx: ToolContext): AgentTool<any>[] {
   const tools: AgentTool<any>[] = [];
   tools.push(
     mk("matrix_send", "Send a message. `mentions` is required: the Matrix ids to wake, [] for nobody. In the owner room an answer to the owner is posted at the top level (the owner reads the timeline; no `thread`), and a reply to a colleague stays in its thread; in the work room it starts a new thread.",
-      Type.Object({ room: Type.String({ description: '"owner" (the owner\'s conversation: #sir, or the DM this run began in), "sir" (the shared room, whatever this run began in) or "work" (a lead\'s work room, where its job threads are; name `lead` when there are several)' }), lead: opt(Type.String({ description: "with room work: the lead's name (a, or lead:a)" })), thread: opt(Type.String()), body: Type.String(), mentions: Type.Array(Type.String(), { description: "Matrix user ids this message wakes; [] for nobody" }), needs: NEEDS }),
+      Type.Object({ room: Type.String({ description: '"owner" (the owner\'s conversation: #sir, or the DM this run began in), "sir" (the shared room, whatever this run began in) or "work" (a lead\'s work room, where its job threads are; name `lead` when there are several)' }), lead: opt(Type.String({ description: "with room work: the lead's name (a, or lead:a)" })), thread: opt(Type.String()), reply_to: opt(Type.String({ description: "the event id of the item this answers: the reply goes where that item was (its thread, or the top level)" })), body: Type.String(), mentions: Type.Array(Type.String(), { description: "Matrix user ids this message wakes; [] for nobody" }), needs: NEEDS }),
       async (a) => {
         const room = roomId(ctx, a.room, a.lead);
         // #sir (and the DM) holds the owner and the superagent only: a colleague is not there to be woken. Handing work over
@@ -506,7 +506,9 @@ function matrixAndGh(ctx: ToolContext): AgentTool<any>[] {
         // root that exists in #sir (the client would show "the original message cannot be shown").
         const sameRoom = ctx.wokenRoom === room;
         const inThread = sameRoom && (ctx.inThread || (ctx.colleagueThread && room === ctx.cfg.project.matrix.ownerRoom));
-        const thread = a.thread ?? (a.room === "owner" && inThread ? ctx.thread : undefined);
+        // An answer bound to an item goes where that item was: into its thread, or at the top level if it had none.
+        const replyToThread = a.reply_to ? ctx.threadLog.read(`room:${room}`).find((x) => x.eventId === a.reply_to)?.thread : undefined;
+        const thread = a.thread ?? (a.reply_to ? replyToThread : (a.room === "owner" && inThread ? ctx.thread : undefined));
         const text = await postChecked(ctx, { roomId: room, threadRoot: thread, body: a.body, mentions, needs: a.needs }, a.room === "owner");
         if (a.room === "owner" && text.startsWith("sent ")) ctx.onOwnerReply();
         return text;

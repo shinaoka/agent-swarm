@@ -12,7 +12,19 @@ export class Lanes {
   private active = new Map<string, Inbox<InboundItem>>();
   /** Running lanes' promises; tests and shutdown await them. */
   readonly running = new Set<Promise<void>>();
-  constructor(private runFn: RunFn, private log: (m: string) => void = () => {}) {}
+  /** Serial runs: one across all lanes at a time (the superagent is one mind; a conversation is not run twice at once). */
+  private tail: Promise<void> = Promise.resolve();
+  private gate: () => void = () => {};
+  constructor(private runFn: RunFn, private log: (m: string) => void = () => {}, private serial = false) {}
+
+  private async acquire(): Promise<() => void> {
+    if (!this.serial) return () => {};
+    const prev = this.tail;
+    let release!: () => void;
+    this.tail = new Promise<void>((r) => { release = r; });
+    await prev;
+    return release;
+  }
 
   isBusy(lane: string): boolean {
     return this.active.has(lane);
@@ -29,6 +41,7 @@ export class Lanes {
     this.active.set(lane, box);
     const p = (async () => {
       let first = [item];
+      const release = await this.acquire();
       try {
         for (;;) {
           try {
@@ -42,6 +55,7 @@ export class Lanes {
         }
       } finally {
         this.active.delete(lane);
+        release();
       }
     })().finally(() => this.running.delete(p));
     this.running.add(p);

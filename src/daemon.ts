@@ -161,7 +161,7 @@ export class Daemon {
       cursors: this.cursors, subagents: this.subagents, schedules: this.book, guard: new SendGuard({ clock: this.clock }), workers: o.workers && this.recordGrants(o.workers), requests: this.requests, wakeDispatch: (reason) => this.wakeDispatch(reason), stateDir: o.stateDir, clock: this.clock, spend: this.spend,
       resolveModel: resolve, streamFn: o.streamFn, log: this.log, onHandled: (items) => { this.settleWake(items); this.markHandled(items); }, onFailed: (items, error) => { this.settleWake(items); this.markFailed(items, error); }, signal: this.abort.signal,
     };
-    this.lanes = makeLanes(deps);
+    this.lanes = makeLanes(deps, true); // one superagent run at a time: one mind, no parallel conversations
     this.scheduler = new Scheduler({
       memory: this.memory, state: jobState(o.stateDir), clock: this.clock, timezone: () => this.cfg.project.timezone, runGate: gateRunner, log: this.log,
       busy: (id) => this.lanes.isBusy(`job:${id}`) || this.subagents.runningFor(`job:${id}`),
