@@ -447,14 +447,15 @@ export function buildLeadTools(ctx: LeadContext): AgentTool<any>[] {
  * model does not retype it (that is where a table or a run of prose came from).
  */
 export const workerReportTool = (ctx: Pick<ToolContext, "cfg" | "matrix" | "workers" | "replyRoom" | "onOwnerReply">) =>
-  mk("worker_report", "Send the worker list to the owner: one bullet per worker (name, kind, state, machine, started/ended), posted at the top level of the owner's room. Use it when the owner asks for the workers; the program writes the list, so it is exact and short.",
-    Type.Object({}), async () => {
+  mk("worker_report", "Send the worker list to the owner: one bullet per worker (name, kind, state, machine, started/ended), posted at the top level of the owner's room. Use it when the owner asks for the workers; the program writes the list, so it is exact and short. By default only workers that are running (a worker that ended has no process and frees its slot); `all` includes the ended ones.",
+    Type.Object({ all: opt(Type.Boolean({ description: "include the workers that ended (default: only running)" })) }), async (a) => {
       if (!ctx.workers) throw new NotAvailableYet("worker_report", "there is no dispatcher: no workers to report");
       const text = await ctx.workers.list();
-      const lines = text.split("\n").map((l) => l.trim()).filter((l) => l && l !== "no workers");
+      const state = a.all ? "all" : "running";
+      const lines = text.split("\n").map((l) => l.trim()).filter((l) => l && l !== "no workers" && (state === "all" || l.split("\t")[2] === "running"));
       const body = lines.length
-        ? `Workers (${lines.length}):\n${lines.map((l) => { const p = l.split("\t"); const rest = [p[1], p[2], p[3], p[5]].filter(Boolean).join(", "); return `- ${p[0]}: ${rest}`; }).join("\n")}`
-        : "Workers: none.";
+        ? `Workers (${lines.length}${a.all ? "" : " running"}):\n${lines.map((l) => { const p = l.split("\t"); const rest = [p[1], p[2], p[3], p[5]].filter(Boolean).join(", "); return `- ${p[0]}: ${rest}`; }).join("\n")}`
+        : a.all ? "Workers: none." : "Workers: none running.";
       const room = ctx.replyRoom ?? ctx.cfg.project.matrix.ownerRoom;
       const { eventId } = await ctx.matrix.send({ roomId: room, body, mentions: [] });
       // This is the answer to the owner: the run's answer guarantee must see it as one.
@@ -681,7 +682,13 @@ export function workerTools(w: WorkerPort): AgentTool<any>[] {
   return [
     mk("worker_spawn", "Start a worker in the slot you chose. You pick the machine and the slot; the dispatcher checks the request and carries it out, and refuses, with the reason, a slot that is busy, unknown or on a machine that does not match the kind, and a repository that is not the lead's (its upstream is for reading only). It never falls back to another slot. A kind that needs the owner's yes takes the token the owner gave you as `approval`.",
       Type.Object({ kind: Type.String(), slot: Type.String({ description: "the slot's name, `<host>-wN` (also the worker's name and Matrix account)" }), lead: opt(Type.String({ description: "for a lead's request: the lead's name; the worker is invited to its work room" })), repos: opt(Type.Array(Type.String(), { description: "owner/name of each repository to clone: the lead's own, or its upstream (read only)" })), approval: opt(Type.String({ description: "the owner's approval token, for a kind that needs it" })), step: opt(Type.String({ description: "the lead's step this worker serves, from the request" })), brief: opt(Type.String({ description: "the request's brief, verbatim: it opens the job's thread in the lead's work room, where the worker reads it" })) }), (a) => w.spawn(a)),
-    mk("worker_list", "List workers: name, kind, state.", Type.Object({}), () => w.list()),
+    mk("worker_list", "List workers: name, kind, state. By default only the running ones; `all` includes the workers that ended.", Type.Object({ all: opt(Type.Boolean({ description: "include the workers that ended (default: only running)" })) }),
+      async (a) => {
+        const text = await w.list();
+        if (a.all || text === "no workers") return text;
+        const shown = text.split("\n").filter((l) => l && l.split("\t")[2] === "running");
+        return shown.length ? shown.join("\n") : "no workers";
+      }),
     mk("worker_tail", "The current screen and recent scrollback of a worker.", Type.Object({ name: Type.String(), lines: opt(Type.Integer()) }), (a) => w.tail(a)),
     mk("worker_send", "Type into a worker, for a stuck prompt. Conversation goes through Matrix.", Type.Object({ name: Type.String(), text: Type.String() }), (a) => w.send(a)),
     mk("worker_kill", "Stop a worker.", Type.Object({ name: Type.String() }), (a) => w.kill(a)),

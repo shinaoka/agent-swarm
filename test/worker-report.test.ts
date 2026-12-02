@@ -16,17 +16,23 @@ describe("worker_report", () => {
     const list = "evo-w1\tpi\trunning\tevo\t/home/u/x\tstarted 2026-12-02T00:00:00.000Z\nw2\tclaude\tended\tevo2\t/home/u/y\tstarted 2026-12-01T23:00:00.000Z, ended 2026-12-01T23:30:00.000Z";
     const { t, matrix, answered } = tool(list);
     const r: any = await t.execute("id", {} as any);
+    // by default only the running workers (an ended one has no process and frees its slot)
     expect(matrix.sent).toEqual([{
       roomId: "!owner:x", threadRoot: undefined, mentions: [],
-      body: "Workers (2):\n- evo-w1: pi, running, evo, started 2026-12-02T00:00:00.000Z\n- w2: claude, ended, evo2, started 2026-12-01T23:00:00.000Z, ended 2026-12-01T23:30:00.000Z",
+      body: "Workers (1 running):\n- evo-w1: pi, running, evo, started 2026-12-02T00:00:00.000Z",
     }]);
-    expect(r.content[0].text).toMatch(/^sent \S+ \(2 workers\)$/);
+    expect(r.content[0].text).toMatch(/^sent \S+ \(1 worker\)$/);
     expect(answered()).toBe(1); // the answer guarantee sees the owner answered
+    // `all` includes the ended ones
+    await t.execute("id", { all: true } as any);
+    expect(matrix.sent[1].body).toBe("Workers (2):\n- evo-w1: pi, running, evo, started 2026-12-02T00:00:00.000Z\n- w2: claude, ended, evo2, started 2026-12-01T23:00:00.000Z, ended 2026-12-01T23:30:00.000Z");
   });
 
   it("says none when no worker runs", async () => {
     const { t, matrix } = tool("no workers");
     await t.execute("id", {} as any);
-    expect(matrix.sent.map((s) => [s.body, s.mentions])).toEqual([["Workers: none.", []]]);
+    expect(matrix.sent.map((s) => [s.body, s.mentions])).toEqual([["Workers: none running.", []]]);
+    await t.execute("id", { all: true } as any);
+    expect(matrix.sent[1].body).toBe("Workers: none.");
   });
 });
