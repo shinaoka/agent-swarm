@@ -295,7 +295,7 @@ export class Daemon {
       const list = (await this.o.workers?.list()) ?? "";
       for (const line of list.split("\n")) { const [name, , state] = line.split("\t"); if (name && state === "running") running.add(name); }
     } catch { /* the dispatcher is not reachable: assume nothing runs, so a retry is not refused */ }
-    const prior = this.requests.duplicateOf(r.lead, r.step, m.eventId!, running, r.kind);
+    const prior = this.requests.duplicateOf(r.lead, r.step, m.eventId!, r.kind, this.clock().getTime());
     if (prior) {
       const why = prior.closed?.outcome === "started" ? "a worker is already started for it" : prior.until ? `it is queued until ${prior.until}` : "it is still open";
       const text = `duplicate of request ${prior.id} (lead ${r.lead}, step ${r.step}): ${why}. Do not resend: follow the existing worker or wait for the answer.`;

@@ -113,15 +113,16 @@ export class RequestBook {
    * An earlier request for the same (lead, step) that still stands: unanswered, told to wait, or answered `started`. A
    * refused one does not: the lead may ask again with a corrected brief.
    */
-  duplicateOf(lead: string, step: string | undefined, id: string, running: Set<string> = new Set(), kind?: string): QueuedRequest | undefined {
+  duplicateOf(lead: string, step: string | undefined, id: string, kind?: string, now?: number): QueuedRequest | undefined {
     if (!step) return undefined;
+    const t = now ?? Date.now();
     return this.s.value.requests.find((x) => {
       if (x.id === id || x.lead !== lead || x.step !== step) return false;
+      // The identity is (lead, step, kind): a request of another kind is a replacement, not a duplicate.
+      if (kind !== undefined && x.kind !== kind) return false;
       if (x.until) return true;                                   // told to wait: still queued
-      if (!x.closed) return true;                                 // still open
-      // A started request does not block a new one: the dispatcher checks the live worker (same kind) at spawn time, from
-      // a freshly reconciled book, so a worker that died does not leave a step unaskable.
-      return false;
+      if (!x.closed) return t - Date.parse(x.at) < 10 * 60_000;   // still open, unless its answer was lost long ago
+      return false;                                               // started does not block (the dispatcher checks the live worker)
     });
   }
 

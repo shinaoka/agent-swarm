@@ -183,6 +183,12 @@ describe("the dispatch lane", () => {
     await d2.handleMention(arrive(m2, "$S2", T0 + 60_000, 3, "after the worker died", "p2.2"));
     expect(d2.requests.get("$S2")?.closed).toBeUndefined();
     expect(d2.requests.pending().map((r) => r.id)).toEqual(["$S2"]);
+    // an open request whose answer was lost long ago does not block the step forever
+    const { d: d3, matrix: m3 } = boot(f, () => minutes(11)); // the clock has moved on since $L1
+    d3.requests.add({ id: "$L1", lead: "lead-a", kind: "claude", repo: "org/repo", step: "p3.3", priority: 3, brief: "b", sender: "@lead-a:x", room: "!owner:x", at: minutes(0).toISOString() });
+    await d3.handleMention(arrive(m3, "$L2", T0 + 11 * 60_000, 3, "the answer never came", "p3.3"));
+    expect(d3.requests.get("$L2")?.closed).toBeUndefined();
+    expect(d3.requests.pending().map((r) => r.id)).toEqual(["$L1", "$L2"]);
     f.reg.unregister();
   });
 

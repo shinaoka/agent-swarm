@@ -308,10 +308,15 @@ const workerRequest = (ctx: LeadContext) =>
       leadRepo(ctx, a.repo, "write");
       if (a.step && !ctx.ledger.step(a.step)) throw new LedgerError(`no such step: ${a.step}`);
       const priority = a.priority ?? DEFAULT_PRIORITY;
-      // One step, one request: while a request for the step is open (unanswered or told to wait) or a worker serves it, a
-      // second one is not posted. The program decides this; the model's memory is not trusted with it.
-      const open = a.step ? ctx.ledger.workerRequests().find((r) => !r.outcome && r.step === a.step) : undefined;
-      if (open) return text({ requested: open.id, duplicate: true, note: "a request for this step is still open (unanswered or queued); do not resend it. The superagent answers it in your work room." });
+      // One step, one request of a kind: while a request for the step and this kind is open (unanswered or told to wait) or
+      // a worker serves it, a second one is not posted. A request of another kind is a replacement. An open request that got
+      // no answer for ten minutes is released (its answer may have been lost): the program records it refused and lets the
+      // new one through, rather than leaving the step unaskable.
+      const open = a.step ? ctx.ledger.workerRequests().find((r) => !r.outcome && r.step === a.step && r.kind === a.kind) : undefined;
+      if (open && ctx.clock().getTime() - Date.parse(open.requested) < 10 * 60_000) {
+        return text({ requested: open.id, duplicate: true, note: "a request for this step and kind is still open (unanswered or queued); do not resend it. The superagent answers it in your work room." });
+      }
+      if (open) ctx.ledger.answerWorkerRequest(open.id, "refused", "no answer for ten minutes; the lead asked again", ctx.actor);
       const live = a.step ? ctx.ledger.step(a.step)?.handle?.worker : undefined;
       if (live && (!ctx.workerAlive || (await ctx.workerAlive(String(live))))) {
         return text({ requested: undefined, duplicate: true, note: `worker ${live} already serves this step: follow it; do not start another.` });

@@ -124,14 +124,18 @@ describe("what the lead's tools can do", () => {
     const ctx = leadCtx();
     ctx.ledger.createPlan({ title: "p", steps: [{ title: "fix it", kind: "job", done_when: { type: "owner_confirms" } }] }, "lead:demo");
     const first: any = await call(ctx, "worker_request", { kind: "claude", repo: "org/repo-a", step: "p1.1", brief: "b" });
-    const second: any = await call(ctx, "worker_request", { kind: "pi", repo: "org/repo-a", step: "p1.1", priority: 1, brief: "another brief" });
-    expect(JSON.parse(second.content[0].text)).toMatchObject({ duplicate: true, requested: JSON.parse(first.content[0].text).requested });
+    const same: any = await call(ctx, "worker_request", { kind: "claude", repo: "org/repo-a", step: "p1.1", priority: 1, brief: "another brief" });
+    expect(JSON.parse(same.content[0].text)).toMatchObject({ duplicate: true, requested: JSON.parse(first.content[0].text).requested });
     expect((ctx.matrix as any).sent).toHaveLength(1); // only the first request was posted
+    // a different kind for the same step is a replacement, not a duplicate
+    const replacement: any = await call(ctx, "worker_request", { kind: "pi", repo: "org/repo-a", step: "p1.1", brief: "pi instead" });
+    expect(replacement.content[0].text).not.toMatch(/duplicate/);
+    expect((ctx.matrix as any).sent).toHaveLength(2);
     ctx.ledger.answerWorkerRequest(JSON.parse(first.content[0].text).requested, "started", "worker evo-w1", "superagent");
     await call(ctx, "task_update", { step: "p1.1", to: "active", handle: { worker: "evo-w1" } });
-    const third: any = await call(ctx, "worker_request", { kind: "pi", repo: "org/repo-a", step: "p1.1", brief: "b3" });
-    expect(third.content[0].text).toMatch(/worker evo-w1 already serves this step/);
-    expect((ctx.matrix as any).sent).toHaveLength(1);
+    const live: any = await call(ctx, "worker_request", { kind: "claude", repo: "org/repo-a", step: "p1.1", brief: "b3" });
+    expect(live.content[0].text).toMatch(/worker evo-w1 already serves this step/);
+    expect((ctx.matrix as any).sent).toHaveLength(2);
     // the worker died (the program says it does not run): the dead handle does not block a new request
     const ctx2 = leadCtx({ workerAlive: async () => false });
     ctx2.ledger.createPlan({ title: "p", steps: [{ title: "fix it", kind: "job", done_when: { type: "owner_confirms" } }] }, "lead:demo");
