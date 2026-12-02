@@ -1580,7 +1580,14 @@ Koushi. They talk to the server directly.
     that to the thread, and the ball goes back to the lead.
   - **No prompts:** a headless CLI has no one to answer a permission
     question, so each kind sets its permissions up front (permission mode,
-    allowed tools); the slot is the worker's sandbox.
+    allowed tools). The reference kinds for Claude Code run with
+    `--permission-mode bypassPermissions` ("yolo"): the worker needs `gh`,
+    `cargo`, `npm` and the rest without a denied-tool detour, so the slot is
+    its **working directory, not a sandbox** — it can run any command on its
+    machine. A stricter kind uses `acceptEdits` with an explicit
+    `--allowed-tools` list and pays for it with refusals (the runner reports
+    them, and a compound command is refused as a whole). The choice is the
+    owner's, per kind.
   - **Everything is logged:** the full stream (turns, tool calls, results)
     goes to the slot's log, which `agentd tail` shows.
 - **Koushi is the owner's client only.** Nothing in the framework depends on
