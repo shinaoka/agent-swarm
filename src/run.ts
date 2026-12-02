@@ -67,6 +67,8 @@ export interface RunOptions {
   maxTurns?: number;
   /** Called with the cost of every assistant message as it arrives. */
   onCost?: (cost: number) => void;
+  /** The cost of an assistant message, in USD (the project's own rates and peak windows; absent: the provider's). */
+  costOf?: (usage: any, at: number) => number;
   /** Checked after every turn: a reason ends the run with status "limit". */
   halt?: () => string | undefined;
   transcriptPath: string;
@@ -139,7 +141,7 @@ export async function executeRun(o: RunOptions): Promise<RunOutcome> {
     if (e.type === "message_end" || e.type === "tool_execution_end") appendFileSync(o.transcriptPath, JSON.stringify({ t: now(), ...(e.type === "message_end" ? { message: e.message } : { tool: e.toolName, isError: e.isError, result: e.result }) }) + "\n");
     if (e.type === "message_end" && (e.message as any).role === "assistant") {
       const m = e.message as any;
-      const c = m.usage?.cost?.total ?? 0;
+      const c = o.costOf && m.usage ? o.costOf(m.usage, now()) : (m.usage?.cost?.total ?? 0);
       out.cost += c;
       turns++;
       if (c) o.onCost?.(c);

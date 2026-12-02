@@ -6,6 +6,9 @@ import { parse } from "smol-toml";
 import { parseGateRef } from "./gates/ref.js";
 
 /** `[models.custom]`: a model pi-ai's registry does not know (or knows differently). */
+/** A time band (UTC, `HH:MM`; `to` may wrap past midnight) with its own rates, e.g. an off-peak discount. */
+export interface CostWindow { from: number; to: number; input: number; output: number; cacheRead: number; cacheWrite: number }
+
 export interface CustomModel {
   provider: string;
   model: string;
@@ -17,6 +20,8 @@ export interface CustomModel {
   reasoning: boolean;
   input: ("text" | "image")[];
   cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
+  /** Time bands (UTC) with their own rates, e.g. an off-peak discount; outside them `cost` applies. */
+  costWindows?: CostWindow[];
 }
 
 /** `[matrix.appservice]`: the project's own homeserver, which pushes events to this program. */
@@ -183,7 +188,27 @@ function parseCustom(c: any): CustomModel {
     reasoning: c.reasoning ?? false,
     input,
     cost: { input: num(cost.input, "cost.input", 0), output: num(cost.output, "cost.output", 0), cacheRead: num(cost.cache_read, "cost.cache_read", 0), cacheWrite: num(cost.cache_write, "cost.cache_write", 0) },
+    ...(cost.windows !== undefined ? { costWindows: parseCostWindows(cost.windows) } : {}),
   };
+}
+
+/** `[[models.custom.cost.windows]]`: `from`/`to` are UTC times ("HH:MM"); a window with `to` <= `from` wraps midnight. */
+function parseCostWindows(v: unknown): CostWindow[] {
+  if (!Array.isArray(v)) throw new Error("config: models.custom.cost.windows must be a list of tables");
+  const at = (x: unknown, what: string): number => {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(String(x));
+    if (!m || Number(m[1]) > 23 || Number(m[2]) > 59) throw new Error(`config: models.custom.cost.windows.${what} must be HH:MM (UTC), not ${String(x)}`);
+    return Number(m[1]) * 60 + Number(m[2]);
+  };
+  const num = (x: unknown, what: string): number => {
+    if (typeof x !== "number" || !Number.isFinite(x) || x < 0) throw new Error(`config: models.custom.cost.windows.${what} must be a non-negative number`);
+    return x;
+  };
+  return v.map((w: any, i: number) => ({
+    from: at(w.from, `[${i}].from`), to: at(w.to, `[${i}].to`),
+    input: num(w.input, `[${i}].input`), output: num(w.output, `[${i}].output`),
+    cacheRead: num(w.cache_read, `[${i}].cache_read`), cacheWrite: num(w.cache_write, `[${i}].cache_write`),
+  }));
 }
 
 function parseListen(v: unknown, what: string): { host: string; port: number } {

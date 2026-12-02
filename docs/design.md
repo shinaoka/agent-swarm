@@ -347,6 +347,10 @@ The rules for a thread:
      times; then everything is refused.
    - `turns_per_run` (40): a hard cap on assistant turns in one run. At the cap
      the run ends with status `limit` and the reason is in its log.
+   - Each assistant message is priced from its reported token kinds (input, output, cache read, cache
+     write) at the model's rates; a custom model may declare `[[models.custom.cost.windows]]` — UTC time
+     bands with their own rates — so a provider's peak/off-peak pricing is billed as it is. The cache read
+     is priced at its own (lower) rate, so the cache ratio shows up in the cost.
    - `daily_cost` (20, USD, UTC day): the cost of every assistant message of
      every run, subagents included, is added up in `state/spend.json`. The
      ceiling is a **warning, not a stop**: when it is reached the owner is told

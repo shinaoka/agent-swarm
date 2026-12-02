@@ -13,6 +13,7 @@ import { SendGuard } from "./chatter.js";
 import { Refusal, Spend } from "./spend.js";
 import { RequestBook, describeRequest } from "./worker-requests.js";
 import { systemPrompt } from "./prompt.js";
+import { costFnFor } from "./cost.js";
 import { InboundItem, RunOutcome, executeRun, mentionToRun } from "./run.js";
 import { CursorData, JsonState } from "./state.js";
 import { SubagentStarter, WorkerPort } from "./tools/context.js";
@@ -150,7 +151,7 @@ export function makeRunFn(d: SessionDeps): (lane: string, first: InboundItem[], 
       acked: () => acked,
       handoverFraction: cfg.project.handoverFraction,
       maxTurns: cfg.project.budget.turnsPerRun,
-      onCost: (c) => d.spend.add(c),
+      onCost: (c) => d.spend.add(c), costOf: costFnFor(cfg.project.custom),
       halt: () => undefined, // the cost ceiling does not halt a run
       transcriptPath: d.memory.path(d.memory.transcriptPath(id)),
       untasked: () => d.memory.instructions().filter((i) => i.status === "open" && (!thread || i.thread === thread)).map((i) => i.event_id),

@@ -22,6 +22,7 @@ import { Memory } from "./memory.js";
 import { defaultResolveModel } from "./daemon.js";
 import { leadPrompt } from "./prompt.js";
 import { InboundItem, executeRun, mentionToRun } from "./run.js";
+import { costFnFor } from "./cost.js";
 import { buildContext, memoryText } from "./session.js";
 import { Spend } from "./spend.js";
 import { cursorState, jobState, spendState } from "./state.js";
@@ -614,7 +615,7 @@ export class LeadDaemon {
       acked: () => true,
       handoverFraction: cfg.project.handoverFraction,
       maxTurns: cfg.project.budget.turnsPerRun,
-      onCost: (c) => this.spend.add(c),
+      onCost: (c) => this.spend.add(c), costOf: costFnFor(cfg.project.custom),
       halt: () => undefined, // the cost ceiling does not halt a run
       transcriptPath: this.memory.path(this.memory.transcriptPath(id)),
       answers: { sends: () => replies, fallback: (item, text) => this.reply(item, text) },
