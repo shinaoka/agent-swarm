@@ -79,7 +79,7 @@ export function buildContext(d: Pick<SessionDeps, "memory" | "ledger" | "threadL
   if (room) {
     const seen = new Set(first.map((i) => i.eventId));
     const recent = d.threadLog.read(`room:${room}`, undefined, RECENT_ROOM_MESSAGES).filter((e) => !seen.has(e.eventId));
-    if (recent.length) parts.push(`# Recent messages in this room (the conversation so far)\n${recent.map((e) => `[${e.from} ${e.eventId}${e.thread ? ` in thread ${e.thread}` : ""}] ${e.body}`).join("\n")}`);
+    if (recent.length) parts.push(`# Recent messages in this room (history; not a task list)\n${recent.map((e) => `[${e.from} ${e.eventId}${e.thread ? ` in thread ${e.thread}` : ""}] ${e.body}`).join("\n")}\n\nThe messages to answer in this run are the ones under # Now. A message here that another run already answered is not yours to answer again.`);
   }
   parts.push("# Now");
   return parts.join("\n\n");
