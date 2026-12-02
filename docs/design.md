@@ -1606,7 +1606,10 @@ Koushi. They talk to the server directly.
     remembering.
   - **Failures are reported, not lost:** if the CLI exits, crashes, hits a
     timeout or stops on a permission it was not given, the runner posts
-    that to the thread, and the ball goes back to the lead.
+    that to the thread, and the ball goes back to the lead. A turn has a
+    timeout of thirty minutes unless the kind sets
+    `--turn-timeout-seconds` (the reference kinds set sixty); a turn past
+    it is cut, the runner posts why, and the lead replaces the worker.
   - **No prompts:** a headless CLI has no one to answer a permission
     question, so each kind sets its permissions up front (permission mode,
     allowed tools). The reference kinds for Claude Code run with
