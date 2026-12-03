@@ -669,7 +669,7 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
     mk("owner_confirm", "A step that is done when the owner confirms: name the owner's message that confirms it. The program checks the message is the owner's, is in the step's thread (or names the step), is newer than the step and has not confirmed another step; then it writes `done`. The model cannot write `done` itself.",
       Type.Object({ step: Type.String(), event_id: Type.String({ description: "the owner's Matrix event id" }) }),
       (a) => { const s = ledger.confirmByOwner(a.step, a.event_id); return `${s.id} is done (the owner confirmed in ${a.event_id})`; }),
-    mk("task_query", "Read the ledger. view: plans | steps | ball | needs_owner | history | instructions | leads. State and ball are derived by the program from the handles; `ball` lists who must act next on every open step. `leads` (superagent) lists the open steps of each lead's ledger, read-only.",
+    mk("task_query", "Read the ledger. view: plans | steps | ball | needs_owner | history | instructions | leads. State and ball are derived by the program from the handles; `ball` lists who must act next on every open step. `leads` (superagent) lists the open steps of each lead's ledger, read-only. `graph` is the dependency graph as Mermaid (who waits for whom, and each step's state).",
       Type.Object({ view: Type.String(), plan: opt(Type.String()), state: opt(Type.String()), step: opt(Type.String()), lead: opt(Type.String()) }),
       (a) => {
         const shown = (l: LedgerView, s: Step) => { const d = l.derive(s); return { ...s, state: d.state, stored: s.state, ball: d.ball, why: d.why }; };
@@ -681,6 +681,25 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
           case "needs_owner": return text([...ledger.steps({ state: "needs_owner" }).map((s) => ({ step: s.id, title: s.title, question: s.question })), ...ledger.plans().filter((p) => p.needs_owner).map((p) => ({ plan: p.id, reason: p.needs_owner }))]);
           case "history": return text(ledger.events().filter((e: any) => !a.step || e.step === a.step || e.step_id === a.step || (e as any).step?.id === a.step).slice(-100));
           case "instructions": return text(memory.instructions().filter((i) => !a.state || i.status === a.state));
+          case "graph": {
+            // The dependency graph as Mermaid: who waits for whom, and where each step stands. Cross-plan edges are kept.
+            const steps = ledger.steps({ plan: a.plan });
+            const lines = ["graph TD"];
+            for (const s of steps) {
+              const d = ledger.derive(s);
+              lines.push(`  ${s.id}["${s.id} ${s.title.replace(/["\n]/g, "'").slice(0, 48)} (${d.state})"]`);
+              for (const dep of s.after) {
+                if (!ledger.step(dep)) continue;
+                const other = ledger.step(dep)!;
+                if (other.plan !== s.plan) lines.push(`  ${dep}["${dep} ${other.title.replace(/["\n]/g, "'").slice(0, 32)} (${ledger.derive(other).state})"]`);
+                lines.push(`  ${dep} --> ${s.id}`);
+              }
+            }
+            const open = steps.filter(isOpen);
+            lines.push(`  classDef open fill:#eef,stroke:#557;`);
+            if (open.length) lines.push(`  class ${open.map((s) => s.id).join(",")} open;`);
+            return lines.join("\n");
+          }
           // The leads' ledgers are opened as LedgerView: this tool has no way to write them.
           case "leads": return text(ledger.peerViews().filter((v) => !a.lead || v.scope === a.lead || v.scope === `lead:${a.lead}`).map((v) => ({ lead: v.scope, open: v.steps().filter(isOpen).map((s) => ({ step: s.id, title: s.title, owner: s.owner, ...v.derive(s) })) })));
           default: throw new Error(`unknown view: ${a.view}`);

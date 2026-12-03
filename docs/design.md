@@ -983,6 +983,11 @@ what would break it:
   `handle.request`). A ready step with neither is reported as unattended.
 - **A step's completion must be allowed by its kind**, and its handle must
   match the kind's fields.
+- **A plan is a directed acyclic graph.** A step's `after` names any number of predecessors (keys of the same plan,
+  or existing step ids, including another plan's) and the step is ready only when **all** of them are done: fan-out and
+  fan-in are written by naming them. A cycle — directly, through the plan, or through another plan — is refused when
+  the plan or step is created, before anything is written: every step in it would wait forever. `task_query view
+  "graph"` prints the shape as Mermaid, so the owner can see what waits for what.
 - **Two steps on one lane are not active at once.**
 
 ### When the program looks

@@ -91,6 +91,42 @@ describe("ledger rules", () => {
     expect(l.readySteps()).toEqual([]);
   });
 
+  it("a dependency cycle is refused before anything is written", () => {
+    const l = mk();
+    const gone = () => l.createPlan({ title: "x", steps: [
+      { key: "a", title: "A", after: ["b"], done_when: merged() },
+      { key: "b", title: "B", after: ["a"], done_when: merged() },
+    ] }, "superagent");
+    expect(gone).toThrow(/dependency cycle/);
+    expect(l.plans()).toEqual([]); // nothing was written: no plan, no steps
+    // a self-dependency is the same cycle
+    expect(() => l.createPlan({ title: "y", steps: [{ key: "s", title: "S", after: ["s"], done_when: merged() }] }, "superagent")).toThrow(/dependency cycle/);
+    // a diamond is not a cycle
+    const ok = l.createPlan({ title: "z", steps: [
+      { key: "a", title: "A", done_when: merged() },
+      { key: "b", title: "B", after: ["a"], done_when: merged() },
+      { key: "c", title: "C", after: ["a"], done_when: merged() },
+      { key: "d", title: "D", after: ["b", "c"], done_when: merged() },
+    ] }, "superagent");
+    expect(ok.steps.map((s) => [s.id, s.after])).toEqual([["p1.1", []], ["p1.2", ["p1.1"]], ["p1.3", ["p1.1"]], ["p1.4", ["p1.2", "p1.3"]]]);
+    expect(l.derive(ok.steps[3]).state).toBe("todo"); // waits for both branches
+  });
+
+  it("a dependency on another plan's step is allowed, and keeps the step waiting until it is done", () => {
+    const l = mk();
+    l.createPlan({ title: "x", steps: [{ key: "a", title: "A", done_when: merged() }] }, "superagent");
+    expect(() => l.createPlan({ title: "y", steps: [
+      { key: "b", title: "B", after: ["p1.1"], done_when: merged() },
+      { key: "c", title: "C", after: ["b", "p1.1"], done_when: merged() },
+    ] }, "superagent")).not.toThrow();
+    expect(l.derive(l.step("p2.1")!).state).toBe("todo"); // waits for p1.1, in the other plan
+    expect(l.derive(l.step("p2.2")!).state).toBe("todo");
+    l.markReady("p1.1");
+    l.setState("p1.1", "active", { actor: "superagent" });
+    l.setState("p1.1", "done", { actor: "program", evidence: "e" });
+    expect(l.derive(l.step("p2.1")!).state).toBe("ready");
+  });
+
   it("unknown dependency and malformed conditions are refused", () => {
     const l = mk();
     expect(() => l.createPlan({ title: "x", steps: [{ title: "a", after: ["9"], done_when: merged() }] }, "superagent")).toThrow(LedgerError);

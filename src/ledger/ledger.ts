@@ -304,6 +304,32 @@ export class Ledger extends LedgerView {
   }
 
   /** Create a plan with steps. Its steps may start at once: the owner is asked only what the rules reserve. */
+  /**
+   * Refuse a dependency graph with a cycle: every step in it would wait forever, and the stall check would report it as
+   * "waiting" for the rest of the project's life. `extra` are the edges of steps that are not written yet.
+   */
+  private assertAcyclic(extra: Map<string, string[]> = new Map()): void {
+    const edges = new Map<string, string[]>();
+    for (const s of this.steps()) edges.set(s.id, s.after ?? []);
+    for (const [id, after] of extra) edges.set(id, after);
+    const mark = new Map<string, 0 | 1 | 2>();
+    const stack: string[] = [];
+    const visit = (id: string): void => {
+      const m = mark.get(id) ?? 0;
+      if (m === 2) return;
+      if (m === 1) {
+        const at = stack.indexOf(id);
+        throw new LedgerError(`refused: a dependency cycle (${[...stack.slice(at), id].join(" -> ")}): every step in it would wait forever`);
+      }
+      mark.set(id, 1);
+      stack.push(id);
+      for (const dep of edges.get(id) ?? []) if (edges.has(dep)) visit(dep);
+      stack.pop();
+      mark.set(id, 2);
+    };
+    for (const id of edges.keys()) visit(id);
+  }
+
   createPlan(input: { title: string; thread?: string; instruction?: string; delegated_by?: { from: string; event: string }; steps: StepInput[] }, actor: Actor): { plan: Plan; steps: Step[] } {
     if (!input.steps.length) throw new LedgerError("a plan needs at least one step");
     const planId = `p${this.plans().length + 1}`;
@@ -316,6 +342,8 @@ export class Ledger extends LedgerView {
       if (!r) throw new LedgerError(`unknown dependency "${k}" in step "${s.title}"`);
       return r;
     }));
+    // Before anything is written: a cycle would leave the plan permanently stuck.
+    this.assertAcyclic(new Map(input.steps.map((_, i) => [`${planId}.${i + 1}`, afters[i]])));
     const plan: Plan = { id: planId, title: input.title, thread: input.thread, instruction: input.instruction, created: iso(this.clock()) };
     this.emit({ type: "plan_created", plan, actor });
     const steps = input.steps.map((s, i) => {
@@ -336,6 +364,7 @@ export class Ledger extends LedgerView {
       if (!this.step(k)) throw new LedgerError(`unknown dependency "${k}"`);
       return k;
     });
+    this.assertAcyclic(new Map([[id, after]]));
     this.emit({ ...this.newStep({ ...s, owner: s.owner ?? s.owner_of_step ?? "superagent" }, id, planId, after, done_when), actor } as NewEvent);
     return this.step(id)!;
   }

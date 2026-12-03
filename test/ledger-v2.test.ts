@@ -336,6 +336,24 @@ describe("storage: one ledger per agent, read-only for everyone else", () => {
     expect(new Ledger(root, () => T0, { scope: "lead:demo" }).plans()).toEqual([]);
   });
 
+  it("task_query graph is the dependency graph as Mermaid, with each step's state", async () => {
+    const l = new Ledger(tmp(), () => T0, { scope: "superagent" });
+    l.createPlan({ title: "p", steps: [
+      { key: "a", title: "first", done_when: { type: "owner_confirms" } },
+      { key: "b", title: "second", after: ["a"], done_when: { type: "owner_confirms" } },
+      { key: "c", title: "third", after: ["a"], done_when: { type: "owner_confirms" } },
+      { key: "d", title: "join", after: ["b", "c"], done_when: { type: "owner_confirms" } },
+    ] }, "superagent");
+    const out = (await tools(l, new FakeGh(), "superagent")("task_query", { view: "graph" })).content[0].text;
+    expect(out).toContain("graph TD");
+    expect(out).toContain("p1.1[\"p1.1 first (ready)\"]");
+    expect(out).toContain("p1.1 --> p1.2");
+    expect(out).toContain("p1.1 --> p1.3");
+    expect(out).toContain("p1.2 --> p1.4");
+    expect(out).toContain("p1.3 --> p1.4");
+    expect(out).toContain('p1.4["p1.4 join (todo)"]');
+  });
+
   it("task_query leads shows the leads' open steps with their ball, and the tools cannot change them", async () => {
     const cfgDir = makeConfigDir();
     mkdirSync(join(cfgDir, "leads"));
