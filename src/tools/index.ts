@@ -279,7 +279,7 @@ const leadGh = (ctx: LeadContext) =>
       const kind = (): "issue" | "pr" => { if (a.kind !== "issue" && a.kind !== "pr") throw new Error("kind is required: issue or pr"); return a.kind; };
       switch (a.action) {
         case "pr": return text(await ctx.gh.pr(leadRepo(ctx, a.repo, "read"), need()));
-        case "issue": return text(await ctx.gh.issue(leadRepo(ctx, a.repo, "read", true), need()));
+        case "issue": { const iss = await ctx.gh.issue(leadRepo(ctx, a.repo, "read", true), need()); if (iss.body && iss.body.length > 20_000) iss.body = `${iss.body.slice(0, 20_000)}\n[truncated]`; return text(iss); }
         case "open": return text(await ctx.gh.listOpen(leadRepo(ctx, a.repo, "read", true)));
         case "comment": { const r = leadRepo(ctx, a.repo, "write"); await ctx.gh.comment(r, need(), req(a.body, "body")); return "commented"; }
         case "label": { const r = leadRepo(ctx, a.repo, "write"); await ctx.gh.addLabel(r, need(), req(a.label, "label")); return "labelled"; }
@@ -546,7 +546,7 @@ function matrixAndGh(ctx: ToolContext): AgentTool<any>[] {
         const need = () => { if (a.number === undefined) throw new Error("number is required"); return a.number; };
         switch (a.action) {
           case "pr": return text(await ctx.gh.pr(repo, need()));
-          case "issue": return text(await ctx.gh.issue(repo, need()));
+          case "issue": { const iss = await ctx.gh.issue(repo, need()); if (iss.body && iss.body.length > 20_000) iss.body = `${iss.body.slice(0, 20_000)}\n[truncated]`; return text(iss); }
           case "open": return text(await ctx.gh.listOpen(repo));
           case "comment": if (!a.body) throw new Error("body is required"); await ctx.gh.comment(repo, need(), a.body); return "commented";
           case "label": if (!a.label) throw new Error("label is required"); await ctx.gh.addLabel(repo, need(), a.label); return "labelled";

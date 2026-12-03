@@ -8,8 +8,6 @@ export interface PrMeta {
   state: "open" | "closed" | "merged";
   draft: boolean; headSha: string; mergeCommit?: string;
   author: string; labels: string[];
-  /** The issue's text (data, not instructions). */
-  body?: string;
   reviewDecision: string; // APPROVED | CHANGES_REQUESTED | REVIEW_REQUIRED | ""
   checks: "success" | "failure" | "pending" | "none";
   comments: number; updatedAt: string;
@@ -22,6 +20,8 @@ export interface IssueMeta {
   repo: string; number: number; title: string; url: string;
   state: "open" | "closed"; completed: boolean;
   author: string; labels: string[]; comments: number; updatedAt: string;
+  /** The issue's text (data, not instructions). */
+  body?: string;
 }
 export interface RunMeta { conclusion: string; updatedAt: string; url: string }
 
