@@ -68,6 +68,9 @@ export function defaultResolveModel(spec: string, custom?: CustomModel): Model<a
   return resolveModel(spec, custom);
 }
 
+/** A lane with no result for this long is given back (a hung gate, model or tool). */
+const LANE_STUCK_MS = 20 * 60_000;
+
 /** A colleague's message is read with the next one: no run starts within this window of the lane's previous run. */
 const COALESCE_MS = 2 * 60_000;
 
@@ -320,6 +323,24 @@ export class Daemon {
    * in the queue and answers in the request's thread, without a model run: a closed request can never be started, so the
    * dropped step can no longer start a worker at the lane's next look. A request a worker already serves is not withdrawn.
    */
+  /**
+   * A run that never returns holds its lane for ever: every later message to that thread is queued behind a run that will
+   * not look again, and a scheduled job is skipped with "previous run still going" (kache-watch did, twice, on
+   * 2026-12-03). A lane older than `LANE_STUCK_MS` is given back and the owner is told once; the hung run is left to
+   * finish or die, and nothing waits for it.
+   */
+  private async freeStuckLanes(): Promise<void> {
+    const now = this.clock().getTime();
+    for (const { lane, since } of this.lanes.stuck(now, LANE_STUCK_MS)) {
+      if (!this.lanes.abandon(lane, `no result for ${Math.round((now - since) / 60_000)} minutes`)) continue;
+      const mins = Math.round((now - since) / 60_000);
+      this.log(`lane ${lane}: freed after ${mins} minutes without a result`);
+      try {
+        await this.o.matrix.send({ roomId: this.cfg.project.matrix.ownerRoom, body: `${lane.startsWith("thread:") ? "A thread" : `The job ${lane.slice(4)}`} was stuck for ${mins} minutes (a run never returned); I gave the lane back so a new message is answered. Whatever was in it may still finish in the background.`, mentions: [this.cfg.project.matrix.ownerId] });
+      } catch (e) { this.log(`lane ${lane}: could not tell the owner (${(e as Error).message})`); }
+    }
+  }
+
   /** Runs started per lane: a colleague's message waits until the lane has been quiet for a moment. */
   private lastRunAt = new Map<string, number>();
 
@@ -508,6 +529,7 @@ export class Daemon {
 
   /** The ten-minute check. Wakes lanes only when there is something to act on. */
   async stallTick(): Promise<void> {
+    await this.freeStuckLanes();
     const rep = await stallCheck(this.ledger, this.world, this.memory, this.cfg.project.stall, this.clock());
     const byLane = new Map<string, string[]>();
     const add = (thread: string | undefined, line: string, lane?: string) => {

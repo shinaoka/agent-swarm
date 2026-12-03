@@ -10,6 +10,8 @@ export type Dispatch = "started" | "queued" | "skipped";
  */
 export class Lanes {
   private active = new Map<string, Inbox<InboundItem>>();
+  /** When the lane's current run started: a run that never returns must not hold the lane for ever. */
+  private since = new Map<string, number>();
   /** Running lanes' promises; tests and shutdown await them. */
   readonly running = new Set<Promise<void>>();
   /**
@@ -43,6 +45,28 @@ export class Lanes {
     return this.active.has(lane);
   }
 
+  /** The lanes that have been running longer than `limitMs`: a hung call (a gate, a model, a tool) holds its lane. */
+  stuck(now: number, limitMs: number): Array<{ lane: string; since: number }> {
+    const out: Array<{ lane: string; since: number }> = [];
+    for (const [lane, since] of this.since) if (now - since >= limitMs) out.push({ lane, since });
+    return out;
+  }
+
+  /**
+   * Give a lane back without waiting for its hung run. The run's own `finally` will find the lane gone and release
+   * nothing twice (see `released` below); what it does afterwards is logged by the daemon. A message that arrives now
+   * starts a fresh run, which is the point: a stuck lane must not silence a conversation for ever.
+   */
+  abandon(lane: string, why: string): boolean {
+    if (!this.active.has(lane)) return false;
+    this.active.delete(lane);
+    this.since.delete(lane);
+    this.log(`lane ${lane}: abandoned (${why}); the hung run may still finish, its output is not waited for`);
+    // The serial gate may be held by the hung run: hand it on so other lanes are not blocked behind it.
+    this.release();
+    return true;
+  }
+
   dispatch(lane: string, item: InboundItem, opts: { skipIfBusy?: boolean; urgent?: boolean } = {}): Dispatch {
     const inbox = this.active.get(lane);
     if (inbox) {
@@ -52,9 +76,12 @@ export class Lanes {
     }
     const box = new Inbox<InboundItem>();
     this.active.set(lane, box);
+    this.since.set(lane, Date.now());
+    let released = false;
     const p = (async () => {
       let first = [item];
       const release = await this.acquire(opts.urgent === true);
+      const once = () => { if (!released) { released = true; release(); } };
       try {
         for (;;) {
           try {
@@ -67,8 +94,9 @@ export class Lanes {
           if (!first.length) break;
         }
       } finally {
-        this.active.delete(lane);
-        release();
+        // `abandon` may have taken the lane and released the gate already: releasing twice would let two runs in.
+        if (this.active.get(lane) === box) { this.active.delete(lane); this.since.delete(lane); }
+        once();
       }
     })().finally(() => this.running.delete(p));
     this.running.add(p);

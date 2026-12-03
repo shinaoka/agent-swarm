@@ -35,3 +35,23 @@ describe("the owner does not wait behind colleagues", () => {
     expect(taken).toEqual(["first", "owner", "colleague"]);
   });
 });
+
+describe("a lane whose run never returns", () => {
+  it("is reported as stuck, given back, and a later message runs", async () => {
+    const ran: string[] = [];
+    const lanes = new Lanes(async (_lane, first) => {
+      ran.push(first[0].text);
+      if (first[0].text === "hung") await new Promise<void>(() => {}); // never settles
+    }, () => {}, true);
+    lanes.dispatch("t:1", { kind: "other", text: "hung" });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(lanes.isBusy("t:1")).toBe(true);
+    expect(lanes.stuck(Date.now() + 21 * 60_000, 20 * 60_000).map((x) => x.lane)).toEqual(["t:1"]);
+    expect(lanes.abandon("t:1", "no result")).toBe(true);
+    expect(lanes.isBusy("t:1")).toBe(false);
+    // the lane answers again, and the serial gate was handed on rather than left held by the hung run
+    lanes.dispatch("t:2", { kind: "other", text: "after" });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(ran).toEqual(["hung", "after"]);
+  });
+});
