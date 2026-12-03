@@ -1,10 +1,9 @@
 # Agent swarm v2: a superagent, leads, workers
 
-Status: design (2026-12-01). Phase 1 of the superagent is built (PR #1), and
-the lead role (which replaced the advisor role), the dispatcher and `agentd`
-are implemented; the trial runs on the Koushi project, where its current
-superagent is implementing the rest. A lead's `worker_request`
-is declared but not built yet (`pr_merge` is built) (see [Phases](#phases)). It replaces
+Status: design (2026-12-01), built. The superagent, the lead role (which replaced the advisor role), the dispatcher and
+`agentd` run in production: the superagent and four leads on one Mac, workers headless on that Mac and over SSH on three
+other machines, with the dispatch lane, `worker_request`/`worker_request_cancel` and `pr_merge`. The phases below are the
+order it was built in (see [Phases](#phases)). It replaces
 the v1 design in [archive/v1/](archive/v1/design.md). Working names
 (`agentd`, `superagent`, the dispatcher) are placeholders.
 
@@ -1739,10 +1738,10 @@ current orchestrator until their own move.
    worker runner, slot accounts through the appservice, the lead's
    `worker_request`, jobs as threads in `#sir-koushi`.
    No SSH yet.
-   **Pending in the lead role** (declared in its tool list, not built; each answers a typed "not available yet" and
-   never succeeds silently): `worker_request` (the request event to the superagent, the answer back, the dispatcher's
-   per-lead limits) comes with this phase; `pr_merge` is built: own repositories only, then `gh pr merge` with the repository's own method;
-   GitHub's rules decide, and its refusal comes back as it is.
+   The lead role is complete: `worker_request` (the request event to the superagent, the answer back, the dispatcher's
+   per-lead limits) and `worker_request_cancel`, and `pr_merge` (own repositories only, then `gh pr merge` with the
+   repository's own method, behind the program's merge gate: no `xreview:requested` left, a review at the current head,
+   never an outside contributor's first PR). GitHub's rules decide; a refusal comes back as it is.
 3. **Workers on other machines.** `agentd` over SSH with the restricted key.
    Which machines is decided here.
 

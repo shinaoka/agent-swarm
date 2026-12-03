@@ -1,6 +1,8 @@
 # Agent swarm
 
-Status: phase 1 (the superagent alone, no workers) is implemented; phases 2 and 3 are not. Design:
+Status: all three phases are implemented and running — the superagent and the leads on this Mac, workers
+headless on this Mac and over SSH on three other machines (Claude Code, pi, opencode, Command Code), the dispatcher
+enforcing the per-kind limits, and the ledgers, stall checks, digests and schedules in place. Design:
 [docs/design.md](docs/design.md). To put it on machines — the homeserver, the configuration repository, the resident
 programs, the worker machines and the first run — follow [docs/setup.md](docs/setup.md). The earlier, larger design is
 kept in [docs/archive/v1/](docs/archive/v1/design.md).
