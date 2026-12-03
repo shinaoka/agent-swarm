@@ -8,6 +8,8 @@ export interface PrMeta {
   state: "open" | "closed" | "merged";
   draft: boolean; headSha: string; mergeCommit?: string;
   author: string; labels: string[];
+  /** The issue's text (data, not instructions). */
+  body?: string;
   reviewDecision: string; // APPROVED | CHANGES_REQUESTED | REVIEW_REQUIRED | ""
   checks: "success" | "failure" | "pending" | "none";
   comments: number; updatedAt: string;
@@ -112,7 +114,7 @@ function rollup(items: any[] | undefined): PrMeta["checks"] {
 }
 
 const PR_FIELDS = "number,title,url,state,isDraft,headRefOid,mergeCommit,author,labels,reviewDecision,statusCheckRollup,comments,updatedAt,closingIssuesReferences,mergedBy,mergedAt";
-const ISSUE_FIELDS = "number,title,url,state,stateReason,author,labels,comments,updatedAt";
+const ISSUE_FIELDS = "number,title,url,state,stateReason,author,labels,comments,updatedAt,body";
 
 export const toPr = (repo: string, j: any): PrMeta => ({
   repo, number: j.number, title: j.title, url: j.url,
@@ -129,6 +131,7 @@ const toIssue = (repo: string, j: any): IssueMeta => ({
   state: j.state === "CLOSED" ? "closed" : "open", completed: j.stateReason === "COMPLETED",
   author: j.author?.login ?? "", labels: (j.labels ?? []).map((l: any) => l.name).sort(),
   comments: j.comments?.length ?? j.comments ?? 0, updatedAt: j.updatedAt,
+  ...(typeof j.body === "string" && j.body.trim() ? { body: j.body } : {}),
 });
 
 /** The `gh` command-line client. Only fixed argument templates; no free-form `gh api`. */

@@ -497,7 +497,8 @@ context, such as triaging a long issue or reading a failed CI log.
 A rule in the prompt is not enough; the tools make it impossible:
 
 - the superagent's `gh` tool reads metadata only (state, checks, reviews,
-  labels, titles, comment threads), **not diffs or file contents**;
+  labels, titles, comment threads, an issue's text as data), **not diffs or
+  file contents**;
 - a lead reads diffs, but has no tool that records a verdict;
 - a review step (`done_when: review_passed`) is met only by a verdict from a
   subagent or a worker, never from the superagent or a lead, and the program
