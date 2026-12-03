@@ -68,6 +68,9 @@ export function defaultResolveModel(spec: string, custom?: CustomModel): Model<a
   return resolveModel(spec, custom);
 }
 
+/** A colleague's message is read with the next one: no run starts within this window of the lane's previous run. */
+const COALESCE_MS = 2 * 60_000;
+
 /** An identical owner question inside this window, already answered, is not asked again. */
 const DUPLICATE_QUESTION_MS = 30 * 60_000;
 
@@ -275,7 +278,21 @@ export class Daemon {
       this.dispatched.add(m.eventId);
       this.retries.delete(m.eventId);
       // The owner's message goes to the front: a stream of colleague reports must never queue it behind them.
-      this.lanes.dispatch(`thread:${root}`, { kind: fromOwner ? "owner" : "other", text: msg.body, eventId: m.eventId, senderId: m.senderId, roomId: m.roomId, ...(dm ? { dm: true } : {}), thread: root, receivedMs: m.receivedMs }, { urgent: fromOwner });
+      const lane = `thread:${root}`;
+      const item = { kind: fromOwner ? "owner" as const : "other" as const, text: msg.body, eventId: m.eventId, senderId: m.senderId, roomId: m.roomId, ...(dm ? { dm: true } : {}), thread: root, receivedMs: m.receivedMs };
+      // A colleague's report is read together with the next one: one run per report turned into a constant stream of
+      // checks (a lead reports a merge, a worker answers, a slot is recycled …). The wait is short, and the owner's
+      // messages are never held.
+      // A question is never held: the colleague is waiting for it.
+      const asking = /\?/.test(msg.body);
+      const wait = fromOwner || asking ? 0 : this.coalesceFor(lane);
+      if (wait > 0) {
+        this.log(`mention ${m.eventId}: held ${Math.round(wait / 1000)}s to read it with the next report`);
+        setTimeout(() => { if (this.lanes.dispatch(lane, item, { urgent: false }) === "started") this.lastRunAt.set(lane, this.clock().getTime()); }, wait);
+        this.cursors.value.handled.push(m.eventId);
+        return this.finish(entry);
+      }
+      if (this.lanes.dispatch(lane, item, { urgent: fromOwner }) === "started") this.lastRunAt.set(lane, this.clock().getTime());
     } catch (e) {
       // Still pending: the cursor does not move past it, and it is tried again with a growing delay.
       // (After a restart the persisted cursor is before it, so the feed returns it again.)
@@ -303,6 +320,16 @@ export class Daemon {
    * in the queue and answers in the request's thread, without a model run: a closed request can never be started, so the
    * dropped step can no longer start a worker at the lane's next look. A request a worker already serves is not withdrawn.
    */
+  /** Runs started per lane: a colleague's message waits until the lane has been quiet for a moment. */
+  private lastRunAt = new Map<string, number>();
+
+  /** How long to hold a colleague's message: until `COALESCE_MS` after this lane's last run started. */
+  private coalesceFor(lane: string): number {
+    const last = this.lastRunAt.get(lane) ?? 0;
+    const wait = last + COALESCE_MS - this.clock().getTime();
+    return wait > 0 ? wait : 0;
+  }
+
   private async cancelRequest(m: Mention, c: NonNullable<ReturnType<typeof parseCancel>>, entry: { done: boolean }): Promise<void> {
     const lead = this.cfg.leads[c.lead];
     const account = lead && (lead.accountId ?? leadUserId(this.cfg.project, lead));
