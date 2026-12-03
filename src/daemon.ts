@@ -251,7 +251,11 @@ export class Daemon {
       }
       if (fromOwner && (m.roomId === matrix.ownerRoom || dm)) {
         this.ownerEventIds.add(m.eventId);
-        this.memory.appendJsonl("instructions.jsonl", { event_id: m.eventId, time: new Date(m.timestampMs).toISOString(), thread: root, body: msg.body, status: "open" });
+        // The feed replays what a crash interrupted: the same event must not be recorded twice (two lines read as two
+        // instructions in the file, even though `instructions()` keeps the latest).
+        if (!this.memory.instructions().some((i) => i.event_id === m.eventId)) {
+          this.memory.appendJsonl("instructions.jsonl", { event_id: m.eventId, time: new Date(m.timestampMs).toISOString(), thread: root, body: msg.body, status: "open" });
+        }
       }
       this.dispatched.add(m.eventId);
       this.retries.delete(m.eventId);
