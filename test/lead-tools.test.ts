@@ -268,6 +268,18 @@ describe("what the lead's tools can do", () => {
     // a review at the head: it merges
     gh.prs.set(8, { number: 8, author: "shinaoka", labels: [], headSha: "h1", reviewHeads: ["h1"] } as any);
     expect((await call(ctx, "pr_merge", { repo: "org/repo-a", number: 8 })).content[0].text).toBe("merged");
+    // the label alone is not a verdict when the PR's own author applied it (rsmpi-rt #11)
+    gh.prs.set(10, { number: 10, author: "bschindler37", labels: ["xreview:done"], headSha: "h3", reviewHeads: [] } as any);
+    gh.events.set(10, [{ event: "labeled", actor: "bschindler37", at: "2026-12-03T17:14:15Z", label: "xreview:done" }]);
+    await expect(call(ctx, "pr_merge", { repo: "org/repo-a", number: 10 })).rejects.toThrow(/which is not a review/);
+    // a label an independent reviewer applied after the last push counts
+    gh.prs.set(11, { number: 11, author: "shinaoka", labels: ["xreview:done"], headSha: "h4", reviewHeads: [] } as any);
+    gh.events.set(11, [{ event: "committed", actor: "shinaoka", at: "2026-12-03T17:00:00Z" }, { event: "labeled", actor: "reviewer", at: "2026-12-03T17:10:00Z", label: "xreview:done" }]);
+    expect((await call(ctx, "pr_merge", { repo: "org/repo-a", number: 11 })).content[0].text).toBe("merged");
+    // a label older than the last push covers an older head
+    gh.prs.set(12, { number: 12, author: "shinaoka", labels: ["xreview:done"], headSha: "h5", reviewHeads: [] } as any);
+    gh.events.set(12, [{ event: "labeled", actor: "reviewer", at: "2026-12-03T17:00:00Z", label: "xreview:done" }, { event: "committed", actor: "shinaoka", at: "2026-12-03T17:10:00Z" }]);
+    await expect(call(ctx, "pr_merge", { repo: "org/repo-a", number: 12 })).rejects.toThrow(/before the last push/);
     // the owner said to merge anyway: "why" is the exception, recorded by the caller
     expect((await call(ctx, "pr_merge", { repo: "org/repo-a", number: 7, why: "the owner said so" })).content[0].text).toBe("merged");
   });

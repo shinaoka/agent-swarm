@@ -15,6 +15,8 @@ export interface PrMeta {
   mergedBy?: string; mergedAt?: string;
   /** The head each review was written against (`commit.oid`): a review at an older head does not cover this one. */
   reviewHeads?: string[];
+  /** Each review with its author, verdict and the head it was written against: a label can lie, a review carries who. */
+  reviews?: Array<{ author: string; state: string; commit: string; at: string }>;
   /** Issues GitHub will close when the PR merges, as `owner/name#n`. Absent when the source does not say. */
   closes?: string[];
 }
@@ -33,6 +35,11 @@ export interface GithubApi {
   issue(repo: string, n: number): Promise<IssueMeta>;
   listOpen(repo: string): Promise<{ prs: PrMeta[]; issues: IssueMeta[] }>;
   tagExists(repo: string, tag: string): Promise<boolean>;
+  /**
+   * A PR's timeline events (label applied or removed, commits pushed), with who did it: whether an `xreview:done` label
+   * is an independent reviewer's verdict or the author's own, and whether it is older than the head.
+   */
+  prEvents?(repo: string, n: number): Promise<Array<{ event: string; actor: string; at: string; label?: string }>>;
   /**
    * True when `login` has never contributed to the repository's organisation: not a member, and no merged PR in any of
    * its repositories before. An outside contributor's PR is the owner's to merge; someone who has contributed before
@@ -137,6 +144,7 @@ export const toPr = (repo: string, j: any): PrMeta => ({
   comments: j.comments?.length ?? j.comments ?? 0, updatedAt: j.updatedAt,
   ...(j.mergedBy?.login ? { mergedBy: j.mergedBy.login } : {}), ...(j.mergedAt ? { mergedAt: j.mergedAt } : {}),
   ...(Array.isArray(j.reviews) && j.reviews.length ? { reviewHeads: j.reviews.map((r: any) => r?.commit?.oid).filter((x: unknown): x is string => typeof x === "string") } : {}),
+  ...(Array.isArray(j.reviews) && j.reviews.length ? { reviews: j.reviews.map((r: any) => ({ author: r?.author?.login ?? "", state: String(r?.state ?? ""), commit: r?.commit?.oid ?? "", at: String(r?.submittedAt ?? "") })) } : {}),
   closes: Array.isArray(j.closingIssuesReferences) ? j.closingIssuesReferences.map((c: any) => `${c.repository?.nameWithOwner ?? repo}#${c.number}`) : undefined,
 });
 const toIssue = (repo: string, j: any): IssueMeta => ({
@@ -163,6 +171,10 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
     return { prs: prs.map((j: any) => toPr(repo, j)), issues: issues.map((j: any) => toIssue(repo, j)) };
   }
   async apiJson(path: string) { return this.ghJson(["api", path]); }
+  async prEvents(repo: string, n: number) {
+    const raw = await this.ghJson(["api", `repos/${checkRepo(repo)}/issues/${n}/events?per_page=100`]);
+    return (Array.isArray(raw) ? raw : []).map((e: any) => ({ event: String(e?.event ?? ""), actor: String(e?.actor?.login ?? ""), at: String(e?.created_at ?? ""), ...(e?.label?.name ? { label: String(e.label.name) } : {}) }));
+  }
   async approveRun(repo: string, runId: string) {
     if (!/^\d+$/.test(runId)) throw new Error(`not a run id: ${runId}`);
     await this.gh(["api", "-X", "POST", `repos/${checkRepo(repo)}/actions/runs/${runId}/approve`, "--silent"]);

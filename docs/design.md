@@ -1208,9 +1208,19 @@ program's. Leads must not wait on it, so it is built to be quick.
   machine, the workers already running), whether one must wait. It answers
   each lead in `#sir` with the worker's name or a reason and, for a wait,
   when it will look again.
+- **A label is not a verdict.** `pr_merge` reads the PR's timeline: an `xreview:done` label counts only when someone other
+  than the author applied it **after the last push** — a label moves with neither the head nor the reviewer's identity
+  (rsmpi-rt #11: the author labelled their own PR, then pushed another commit, and the gate let it through). A review at
+  the current head counts as itself. The identity of a reviewer cannot be checked while every agent shares one GitHub
+  account; the head and the timeline can.
 - **A replacement is declared and announced.** A request for the same step with a different kind (a stronger reviewer,
   another CLI) is a replacement; it is refused unless its brief names the worker it replaces (or says "replaces"), and
   once it starts the replaced worker is told in its own job thread that the step has a new writer.
+- **A label is not a verdict.** `pr_merge` reads the PR's timeline: an `xreview:done` label counts only when someone other
+  than the author applied it **after the last push** — a label moves with neither the head nor the reviewer's identity
+  (rsmpi-rt #11: the author labelled their own PR, then pushed another commit, and the gate let it through). A review at
+  the current head counts as itself. The identity of a reviewer cannot be checked while every agent shares one GitHub
+  account; the head and the timeline can.
 - **A replacement is declared and announced.** A request for the same step with a different kind (a stronger reviewer,
   another CLI) is a replacement; it is refused unless its brief names the worker it replaces (or says "replaces"), and
   once it starts the replaced worker is told in its own job thread that the step has a new writer.

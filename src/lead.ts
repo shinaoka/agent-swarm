@@ -600,6 +600,7 @@ export class LeadDaemon {
         // Read-only, and about the author rather than the PR: the merge gate asks whether the author is an insider.
         isOutsideContributor: (r, l) => this.gh.isOutsideContributor?.(r, l) ?? Promise.resolve(false),
         approveRun: (r, id) => this.gh.approveRun?.(r, id) ?? Promise.reject(new Error("this program cannot approve runs")),
+        prEvents: (r, n) => this.gh.prEvents?.(r, n) ?? Promise.resolve([]),
       },
       reader: { prDiff: (r, n) => this.gh.prDiff(r, n), prDiscussion: (r, n) => this.gh.prDiscussion(r, n), ciLogs: (r, n) => this.gh.ciLogs(r, n), repoFile: (r, p, ref) => this.gh.repoFile(r, p, ref) },
       repos: this.lead.repos, upstream: this.lead.upstream,

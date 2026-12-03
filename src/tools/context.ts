@@ -66,7 +66,7 @@ export interface SharedContext {
 }
 
 /** What a lead may read and write on GitHub: metadata, comments and labels, issues and PRs, tags and releases. No review, no merge, no diff here. */
-export type LeadGithub = Pick<GithubApi, "pr" | "issue" | "listOpen" | "comment" | "addLabel" | "isOutsideContributor" | "approveRun"> & GithubWriter;
+export type LeadGithub = Pick<GithubApi, "pr" | "issue" | "listOpen" | "comment" | "addLabel" | "isOutsideContributor" | "approveRun" | "prEvents"> & GithubWriter;
 /** The subagents' readers, as a lead gets them. No `postReview`: a lead has no way to record a verdict. */
 export type LeadReader = Pick<GithubReader, "prDiff" | "prDiscussion" | "ciLogs" | "repoFile">;
 
