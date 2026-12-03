@@ -259,7 +259,8 @@ export class Daemon {
       }
       this.dispatched.add(m.eventId);
       this.retries.delete(m.eventId);
-      this.lanes.dispatch(`thread:${root}`, { kind: fromOwner ? "owner" : "other", text: msg.body, eventId: m.eventId, senderId: m.senderId, roomId: m.roomId, ...(dm ? { dm: true } : {}), thread: root, receivedMs: m.receivedMs });
+      // The owner's message goes to the front: a stream of colleague reports must never queue it behind them.
+      this.lanes.dispatch(`thread:${root}`, { kind: fromOwner ? "owner" : "other", text: msg.body, eventId: m.eventId, senderId: m.senderId, roomId: m.roomId, ...(dm ? { dm: true } : {}), thread: root, receivedMs: m.receivedMs }, { urgent: fromOwner });
     } catch (e) {
       // Still pending: the cursor does not move past it, and it is tried again with a growing delay.
       // (After a restart the persisted cursor is before it, so the feed returns it again.)

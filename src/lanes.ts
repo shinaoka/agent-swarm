@@ -30,11 +30,11 @@ export class Lanes {
     return this.active.has(lane);
   }
 
-  dispatch(lane: string, item: InboundItem, opts: { skipIfBusy?: boolean } = {}): Dispatch {
+  dispatch(lane: string, item: InboundItem, opts: { skipIfBusy?: boolean; urgent?: boolean } = {}): Dispatch {
     const inbox = this.active.get(lane);
     if (inbox) {
       if (opts.skipIfBusy) return "skipped";
-      inbox.push(item);
+      if (opts.urgent) inbox.pushUrgent(item); else inbox.push(item);
       return "queued";
     }
     const box = new Inbox<InboundItem>();

@@ -141,20 +141,27 @@ export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 /** An async queue: push from anywhere, wait with a timeout. */
 export class Inbox<T> {
   private items: T[] = [];
+  /** Items that must be taken before the rest (the owner wrote them: a stream of colleague reports must not starve them). */
+  private urgent: T[] = [];
   private waiter?: () => void;
   push(item: T): void {
     this.items.push(item);
     this.waiter?.();
   }
+  /** Front of the queue: taken first, ahead of everything already waiting. */
+  pushUrgent(item: T): void {
+    this.urgent.push(item);
+    this.waiter?.();
+  }
   drain(): T[] {
-    return this.items.splice(0);
+    return [...this.urgent.splice(0), ...this.items.splice(0)];
   }
   get size(): number {
-    return this.items.length;
+    return this.urgent.length + this.items.length;
   }
   /** Resolves when an item is available, or after `ms`. */
   async wait(ms: number, signal?: AbortSignal): Promise<void> {
-    if (this.items.length) return;
+    if (this.size) return;
     await new Promise<void>((resolve) => {
       const done = () => {
         clearTimeout(t);
