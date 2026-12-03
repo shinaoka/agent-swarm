@@ -64,3 +64,27 @@ describe("a PR's merge", () => {
     expect(toPr("org/repo", { number: 2, state: "OPEN", author: { login: "a" } })).not.toHaveProperty("mergedBy");
   });
 });
+
+describe("ci_logs follows a delegated workflow's run", () => {
+  it("reads the run a failed log points at, where the reason is", async () => {
+    const calls: string[][] = [];
+    const answer = (a: string[]) => {
+      if (a[0] === "pr") return JSON.stringify({ headRefName: "topic" });
+      if (a[0] === "run" && a[1] === "list") return JSON.stringify([
+        { databaseId: 100, workflowName: "CI_gpu", conclusion: "failure", createdAt: "2026-12-03T07:59:04Z" },
+        { databaseId: 99, workflowName: "CI", conclusion: "success", createdAt: "2026-12-03T07:58:00Z" },
+      ]);
+      if (a[0] === "run" && a[1] === "view" && a[2] === "100") return "CI GPU gate\tx\tWaiting for RunPod CI GPU gate.\nCI GPU gate\tx\tRunPod CI GPU gate concluded failure: https://github.com/o/r/runs/4711\n";
+      if (a[0] === "run" && a[1] === "view" && a[2] === "4711") return "CUDA/PJRT test archive\tx\tValueError: GPU test inventory changed; Unclassified: [('tenferro-ad', 'eager::x')]\n";
+      return "";
+    };
+    const gh = new GhCli(1000, async (a) => { calls.push(a); return answer(a); });
+    const out = await gh.ciLogs("org/repo", 2885);
+    expect(out).toContain("concluded failure");
+    expect(out).toContain("the run the failed one points at");
+    expect(out).toContain("GPU test inventory changed"); // the actual reason, one hop away
+    const read = calls.filter((c) => c[0] === "run" && c[1] === "view").map((c) => c[2]);
+    expect(read).toContain("100"); // the failing run on the branch
+    expect(read).toContain("4711"); // the delegated run it points at, where the reason is
+  });
+});

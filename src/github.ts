@@ -229,11 +229,40 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
       "## Inline review comments", ...inline.map((c: any) => line(c.user, c.body, ` ${c.path}:${c.line ?? c.original_line ?? "?"}${c.in_reply_to_id ? ` (reply to ${c.in_reply_to_id})` : ` (thread ${c.id})`}`)),
     ].join("\n");
   }
+  /**
+   * The failed logs of a PR's CI. A repository that delegates to another workflow (`workflow_run`) puts the real failure
+   * in that run, not in the run on the PR's branch: the newest run's log only says "concluded failure: <run url>". So the
+   * last few runs for the branch are read, and the run a failure points at is followed once (the `Retry with: gh run
+   * rerun <id>` hint or a `runs/<id>` URL in the text), which is where the reason is.
+   */
   async ciLogs(repo: string, n: number) {
-    const pr = await this.ghJson(["pr", "view", String(n), "-R", checkRepo(repo), "--json", "headRefName"]);
-    const runs = await this.ghJson(["run", "list", "-R", checkRepo(repo), "--branch", pr.headRefName, "--limit", "1", "--json", "databaseId"]);
-    if (!runs[0]) return "no CI runs";
-    return this.gh(["run", "view", String(runs[0].databaseId), "-R", checkRepo(repo), "--log-failed"]);
+    const r = checkRepo(repo);
+    const pr = await this.ghJson(["pr", "view", String(n), "-R", r, "--json", "headRefName"]);
+    const runs = await this.ghJson(["run", "list", "-R", r, "--branch", pr.headRefName, "--limit", "5", "--json", "databaseId,workflowName,conclusion,createdAt"]);
+    if (!runs.length) return "no CI runs";
+    const seen = new Set<string>();
+    const parts: string[] = [];
+    const read = async (id: string) => {
+      if (seen.has(id)) return "";
+      seen.add(id);
+      try { return await this.gh(["run", "view", id, "-R", r, "--log-failed"]); } catch (e) { return `run ${id}: ${(e as Error).message}`; }
+    };
+    // The newest first, then any run a log points at (one hop: that is where a delegated workflow writes the failure).
+    // A run whose log cannot be read (a startup failure has none) is skipped, not fatal.
+    for (const run of runs.slice(0, 4)) {
+      const text = await read(String(run.databaseId));
+      if (text.trim() && !/^run \d+: /.test(text)) parts.push(`== run ${run.databaseId} (${run.workflowName ?? "workflow"}, ${run.conclusion ?? "?"})\n${text}`);
+    }
+    const pointed = new Set<string>();
+    for (const p of parts) {
+      for (const m of p.matchAll(/gh run rerun (\d+)|\/runs\/(\d+)/g)) pointed.add(m[1] ?? m[2]);
+    }
+    for (const id of pointed) {
+      if (seen.has(id)) continue;
+      const text = await read(id);
+      if (text.trim()) parts.push(`== run ${id} (the run the failed one points at)\n${text}`);
+    }
+    return parts.join("\n\n") || "no failed job in the last runs";
   }
   async repoFile(repo: string, path: string, ref: string) {
     return this.gh(["api", "-H", "Accept: application/vnd.github.raw+json", `repos/${checkRepo(repo)}/contents/${path.split("/").map(encodeURIComponent).join("/")}?ref=${encodeURIComponent(ref)}`]);
