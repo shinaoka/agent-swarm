@@ -40,6 +40,8 @@ export interface GithubApi {
    * is an independent reviewer's verdict or the author's own, and whether it is older than the head.
    */
   prEvents?(repo: string, n: number): Promise<Array<{ event: string; actor: string; at: string; label?: string }>>;
+  /** When the commit was written: what an `xreview:done` label must be newer than to describe the current head. */
+  commitDate?(repo: string, sha: string): Promise<string>;
   /**
    * True when `login` has never contributed to the repository's organisation: not a member, and no merged PR in any of
    * its repositories before. An outside contributor's PR is the owner's to merge; someone who has contributed before
@@ -174,6 +176,11 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
   async prEvents(repo: string, n: number) {
     const raw = await this.ghJson(["api", `repos/${checkRepo(repo)}/issues/${n}/events?per_page=100`]);
     return (Array.isArray(raw) ? raw : []).map((e: any) => ({ event: String(e?.event ?? ""), actor: String(e?.actor?.login ?? ""), at: String(e?.created_at ?? ""), ...(e?.label?.name ? { label: String(e.label.name) } : {}) }));
+  }
+  async commitDate(repo: string, sha: string) {
+    if (!/^[0-9a-f]{7,40}$/i.test(sha)) throw new Error(`not a commit: ${sha}`);
+    const j = await this.ghJson(["api", `repos/${checkRepo(repo)}/commits/${sha}`]);
+    return String(j?.commit?.committer?.date ?? j?.commit?.author?.date ?? "");
   }
   async approveRun(repo: string, runId: string) {
     if (!/^\d+$/.test(runId)) throw new Error(`not a run id: ${runId}`);

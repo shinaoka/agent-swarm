@@ -59,6 +59,9 @@ export class FakeGh implements GithubApi, GithubReader, GithubWriter, GithubMerg
   /** A PR's timeline: events set by a test (`events.set(n, [...])`). */
   events = new Map<number, Array<{ event: string; actor: string; at: string; label?: string }>>();
   async prEvents(_r: string, n: number) { return this.events.get(n) ?? []; }
+  /** Head commit dates, by sha. */
+  dates = new Map<string, string>();
+  async commitDate(_r: string, sha: string) { return this.dates.get(sha) ?? ""; }
   async pr(_r: string, n: number) { const p = this.prs.get(n); if (!p) throw new Error("no pr"); return p; }
   async issue(_r: string, n: number) { const i = this.issues.get(n); if (!i) throw new Error("no issue"); return i; }
   async listOpen() { return { prs: [...this.prs.values()].filter((p) => p.state === "open"), issues: [...this.issues.values()].filter((i) => i.state === "open") }; }

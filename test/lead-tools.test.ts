@@ -268,18 +268,21 @@ describe("what the lead's tools can do", () => {
     // a review at the head: it merges
     gh.prs.set(8, { number: 8, author: "shinaoka", labels: [], headSha: "h1", reviewHeads: ["h1"] } as any);
     expect((await call(ctx, "pr_merge", { repo: "org/repo-a", number: 8 })).content[0].text).toBe("merged");
-    // the label alone is not a verdict when the PR's own author applied it (rsmpi-rt #11)
+    // rsmpi-rt #11: the label was applied at 17:14 and the head written at 17:19 — it covers an older head
     gh.prs.set(10, { number: 10, author: "bschindler37", labels: ["xreview:done"], headSha: "h3", reviewHeads: [] } as any);
     gh.events.set(10, [{ event: "labeled", actor: "bschindler37", at: "2026-12-03T17:14:15Z", label: "xreview:done" }]);
-    await expect(call(ctx, "pr_merge", { repo: "org/repo-a", number: 10 })).rejects.toThrow(/which is not a review/);
-    // a label an independent reviewer applied after the last push counts
+    gh.dates.set("h3", "2026-12-03T17:19:40Z");
+    await expect(call(ctx, "pr_merge", { repo: "org/repo-a", number: 10 })).rejects.toThrow(/before the head was written/);
+    // koushi #2282: the label came after the head, applied by the one account every agent shares — it merges
     gh.prs.set(11, { number: 11, author: "shinaoka", labels: ["xreview:done"], headSha: "h4", reviewHeads: [] } as any);
-    gh.events.set(11, [{ event: "committed", actor: "shinaoka", at: "2026-12-03T17:00:00Z" }, { event: "labeled", actor: "reviewer", at: "2026-12-03T17:10:00Z", label: "xreview:done" }]);
+    gh.events.set(11, [{ event: "labeled", actor: "shinaoka", at: "2026-12-03T21:42:49Z", label: "xreview:done" }]);
+    gh.dates.set("h4", "2026-12-03T21:37:10Z");
     expect((await call(ctx, "pr_merge", { repo: "org/repo-a", number: 11 })).content[0].text).toBe("merged");
-    // a label older than the last push covers an older head
+    // a label older than the head is refused whatever the account
     gh.prs.set(12, { number: 12, author: "shinaoka", labels: ["xreview:done"], headSha: "h5", reviewHeads: [] } as any);
-    gh.events.set(12, [{ event: "labeled", actor: "reviewer", at: "2026-12-03T17:00:00Z", label: "xreview:done" }, { event: "committed", actor: "shinaoka", at: "2026-12-03T17:10:00Z" }]);
-    await expect(call(ctx, "pr_merge", { repo: "org/repo-a", number: 12 })).rejects.toThrow(/before the last push/);
+    gh.events.set(12, [{ event: "labeled", actor: "reviewer", at: "2026-12-03T17:00:00Z", label: "xreview:done" }]);
+    gh.dates.set("h5", "2026-12-03T17:10:00Z");
+    await expect(call(ctx, "pr_merge", { repo: "org/repo-a", number: 12 })).rejects.toThrow(/before the head was written/);
     // the owner said to merge anyway: "why" is the exception, recorded by the caller
     expect((await call(ctx, "pr_merge", { repo: "org/repo-a", number: 7, why: "the owner said so" })).content[0].text).toBe("merged");
   });

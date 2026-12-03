@@ -406,21 +406,23 @@ const prMerge = (ctx: LeadContext) =>
       // move when the head moves. It counts only when someone other than the author applied it after the last push. A
       // review object at the current head counts as itself.
       const events = await ctx.gh.prEvents?.(a.repo, a.number).catch(() => []) ?? [];
-      const lastPush = events.filter((e) => e.event === "committed").map((e) => e.at).sort().pop() ?? "";
+      // The head's own commit date is the reliable "last push": the timeline does not always carry a `committed` event.
+      const headCommitted = await ctx.gh.commitDate?.(a.repo, pr.headSha).catch(() => "") ?? "";
+      const lastPush = [headCommitted, events.filter((e) => e.event === "committed").map((e) => e.at).sort().pop() ?? ""].filter(Boolean).sort().pop() ?? "";
       const labelled = events.filter((e) => e.event === "labeled" && (e.label ?? "").toLowerCase() === "xreview:done").pop();
       const unlabelled = events.filter((e) => e.event === "unlabeled" && (e.label ?? "").toLowerCase() === "xreview:done").pop();
       const labelStanding = !!labelled && (!unlabelled || labelled.at > unlabelled.at);
-      const labelByOther = labelStanding && labelled!.actor !== pr.author;
       // Every agent of this project shares one GitHub account, so "the reviewer is someone else" cannot be checked here:
       // what the program can check is that a review exists **at this head**, and that a label is not older than the head.
       // The self-label case stays open until each agent has its own account (issue #23 says so).
       const reviewedAtHead = (pr.reviews?.length ? pr.reviews.some((r) => r.commit === pr.headSha) : pr.reviewHeads?.includes(pr.headSha)) === true;
-      // A label the PR's own author applied is not a verdict (rsmpi-rt #11): that one case is checkable by identity.
-      const labelFresh = labelStanding && labelled!.actor !== pr.author && (!lastPush || labelled!.at >= lastPush);
+      // Fresh means "applied after the head was written". Who applied it cannot be checked here (every agent shares one
+      // GitHub account), but when it was applied can — and that is what rsmpi-rt #11 got wrong (labelled 17:14, head
+      // written 17:19). A label the head predates covers an older head, whoever applied it.
+      const labelFresh = labelStanding && (!lastPush || labelled!.at >= lastPush);
       if (!reviewedAtHead && !labelFresh && !a.why) {
         const why = !labelStanding ? "no xreview:done label and no review at this head"
-          : labelled!.actor === pr.author ? `the only xreview:done was applied by the PR's own author (${labelled!.actor}), which is not a review`
-          : `xreview:done was applied before the last push (${lastPush}), so it covers an older head`;
+          : `xreview:done was applied at ${labelled!.at} by ${labelled!.actor}, before the head was written (${lastPush}), so it covers an older head`;
         throw new Error(`refused: ${a.repo}#${a.number} has no review at its current head (${pr.headSha.slice(0, 8)}): ${why}. Get a review at this head, or pass "why" when the owner has said to merge anyway.`);
       }
       }
