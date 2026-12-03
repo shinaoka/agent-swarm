@@ -294,7 +294,7 @@ describe("mirror and clone", () => {
     expect(md).toContain("checked out in this directory");
     expect(md).toContain("`repo-a/` is org/repo-a");
     expect(md).toContain(r.clones[0].sha.slice(0, 12));
-    expect(md).toContain("no need to reach GitHub");
+    expect(md).toContain("gh` is logged in on this machine");
   });
 });
 
