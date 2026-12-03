@@ -381,9 +381,11 @@ const prMerge = (ctx: LeadContext) =>
       if (labels.has("xreview:requested") && !labels.has("xreview:done")) {
         throw new Error(`refused: ${a.repo}#${a.number} still carries xreview:requested: the cross-provider review is not done. Ask for it, then merge after the verdict.`);
       }
-      const owner = ctx.cfg.project.github.owner;
-      if (owner && pr.author && pr.author !== owner) {
-        throw new Error(`refused: ${a.repo}#${a.number} was opened by ${pr.author}, not the owner (${owner}): an outside contributor's PR is the owner's to merge. Report it and ask.`);
+      // An outside contributor is someone who has never contributed to the organisation (not a member, no merged PR
+      // before). A student or colleague who has contributed is an insider: the review gate above is enough for them.
+      const outside = pr.author ? await ctx.gh.isOutsideContributor?.(a.repo, pr.author).catch(() => false) : false;
+      if (outside) {
+        throw new Error(`refused: ${a.repo}#${a.number} was opened by ${pr.author}, who has never contributed to ${a.repo.split("/")[0]} before: an outside contributor's first PR is the owner's to merge. Report it and ask.`);
       }
       const atHead = !pr.reviewHeads?.length ? false : pr.reviewHeads.includes(pr.headSha);
       if (!atHead && !labels.has("xreview:done") && !a.why) {

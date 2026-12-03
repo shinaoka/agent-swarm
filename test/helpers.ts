@@ -53,6 +53,9 @@ export class FakeGh implements GithubApi, GithubReader, GithubWriter, GithubMerg
   owner = "org";
   ownerCalls = 0;
   posted: string[] = [];
+  /** Nobody is an outsider unless a test says so. */
+  outside = new Set<string>();
+  async isOutsideContributor(_r: string, login: string) { return this.outside.has(login); }
   async pr(_r: string, n: number) { const p = this.prs.get(n); if (!p) throw new Error("no pr"); return p; }
   async issue(_r: string, n: number) { const i = this.issues.get(n); if (!i) throw new Error("no issue"); return i; }
   async listOpen() { return { prs: [...this.prs.values()].filter((p) => p.state === "open"), issues: [...this.issues.values()].filter((i) => i.state === "open") }; }

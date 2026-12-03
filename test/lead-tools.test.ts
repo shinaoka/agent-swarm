@@ -252,9 +252,13 @@ describe("what the lead's tools can do", () => {
   it("pr_merge uses its port once wired, and refuses the three ways a merge went wrong", async () => {
     const ctx = leadCtx({ merges: { merge: async () => "merged" } });
     const gh = ctx.gh as FakeGh;
-    // an outside contributor's PR is the owner's to merge
+    // an outside contributor's first PR (never a member, never merged before) is the owner's to merge
+    gh.outside.add("someone");
     gh.prs.set(5, { number: 5, author: "someone", labels: [], headSha: "h1", reviewHeads: ["h1"] } as any);
     await expect(call(ctx, "pr_merge", { repo: "org/repo-a", number: 5 })).rejects.toThrow(/outside contributor/);
+    // an insider (a student who has contributed before) may merge after the review
+    gh.prs.set(9, { number: 9, author: "lingrui96", labels: [], headSha: "h1", reviewHeads: ["h1"] } as any);
+    expect((await call(ctx, "pr_merge", { repo: "org/repo-a", number: 9 })).content[0].text).toBe("merged");
     // a review still requested
     gh.prs.set(6, { number: 6, author: "shinaoka", labels: ["xreview:requested"], headSha: "h1", reviewHeads: ["h1"] } as any);
     await expect(call(ctx, "pr_merge", { repo: "org/repo-a", number: 6 })).rejects.toThrow(/xreview:requested/);

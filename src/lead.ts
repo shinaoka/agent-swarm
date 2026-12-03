@@ -597,6 +597,8 @@ export class LeadDaemon {
         pr: (r, n) => this.gh.pr(r, n), issue: (r, n) => this.gh.issue(r, n), listOpen: (r) => this.gh.listOpen(r), comment: (r, n, b) => this.gh.comment(r, n, b),
         addLabel: (r, n, l) => this.gh.addLabel(r, n, l), removeLabel: (r, n, l) => this.gh.removeLabel(r, n, l), createIssue: (r, a) => this.gh.createIssue(r, a), createPr: (r, a) => this.gh.createPr(r, a),
         edit: (r, k, n, a) => this.gh.edit(r, k, n, a), close: (r, k, n, a) => this.gh.close(r, k, n, a), createTag: (r, t, s) => this.gh.createTag(r, t, s), createRelease: (r, t, a) => this.gh.createRelease(r, t, a),
+        // Read-only, and about the author rather than the PR: the merge gate asks whether the author is an insider.
+        isOutsideContributor: (r, l) => this.gh.isOutsideContributor?.(r, l) ?? Promise.resolve(false),
       },
       reader: { prDiff: (r, n) => this.gh.prDiff(r, n), prDiscussion: (r, n) => this.gh.prDiscussion(r, n), ciLogs: (r, n) => this.gh.ciLogs(r, n), repoFile: (r, p, ref) => this.gh.repoFile(r, p, ref) },
       repos: this.lead.repos, upstream: this.lead.upstream,

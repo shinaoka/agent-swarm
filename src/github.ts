@@ -33,6 +33,12 @@ export interface GithubApi {
   issue(repo: string, n: number): Promise<IssueMeta>;
   listOpen(repo: string): Promise<{ prs: PrMeta[]; issues: IssueMeta[] }>;
   tagExists(repo: string, tag: string): Promise<boolean>;
+  /**
+   * True when `login` has never contributed to the repository's organisation: not a member, and no merged PR in any of
+   * its repositories before. An outside contributor's PR is the owner's to merge; someone who has contributed before
+   * (a student, a colleague) is an insider and a lead may merge after the review.
+   */
+  isOutsideContributor?(repo: string, login: string): Promise<boolean>;
   /** `gh api <path>`: any REST path, for the gates that read branch protection or rulesets. Absent: no gh CLI. */
   apiJson?(path: string): Promise<unknown>;
   releasePublished(repo: string, tag: string): Promise<boolean>;
@@ -155,6 +161,15 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
     return { prs: prs.map((j: any) => toPr(repo, j)), issues: issues.map((j: any) => toIssue(repo, j)) };
   }
   async apiJson(path: string) { return this.ghJson(["api", path]); }
+  async isOutsideContributor(repo: string, login: string) {
+    const org = checkRepo(repo).split("/")[0];
+    try { await this.gh(["api", `orgs/${org}/members/${encodeURIComponent(login)}`, "--silent"]); return false; } catch { /* not a public member: ask about the history */ }
+    try {
+      const q = encodeURIComponent(`org:${org} author:${login} type:pr is:merged`);
+      const r = await this.ghJson(["api", `search/issues?q=${q}&per_page=1`]);
+      return !((r?.total_count ?? 0) > 0);
+    } catch { return true; } // the history cannot be read: treat as outside, which asks the owner
+  }
   async tagExists(repo: string, tag: string) {
     try { await this.gh(["api", `repos/${checkRepo(repo)}/git/ref/tags/${encodeURIComponent(tag)}`, "--silent"]); return true; } catch { return false; }
   }
