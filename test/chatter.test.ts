@@ -64,3 +64,13 @@ describe("the send guard", () => {
     expect(g.check({ roomId: "!r", body: "Noted.", mentions: [] }).ok).toBe(true);
   });
 });
+
+describe("a message that only says there is nothing to do", () => {
+  it("is refused, while a result, a question or a correction is not", async () => {
+    const g = new SendGuard({ clock: () => new Date("2026-03-01T10:00:00Z") });
+    expect(g.check({ roomId: "!w:x", body: "@lead-a:x Info only, no action needed.", mentions: ["@lead-a:x"] })).toMatchObject({ ok: false, kind: "nothing_to_do" });
+    expect(g.check({ roomId: "!w:x", body: "Nothing left to end — the errand is already moving.", mentions: ["@lead-a:x"] })).toMatchObject({ ok: false, kind: "nothing_to_do" });
+    expect(g.check({ roomId: "!w:x", body: "@lead-a:x p35.1 is started: minisforum-w13.", mentions: ["@lead-a:x"] })).toEqual({ ok: true });
+    expect(g.check({ roomId: "!w:x", body: "Is the slot free? No action needed if it is.", mentions: ["@lead-a:x"] })).toEqual({ ok: true }); // a question is not a status
+  });
+});

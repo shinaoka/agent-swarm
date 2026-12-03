@@ -38,7 +38,22 @@ export function isAcknowledgement(body: string): boolean {
 /** Lower case, mentions off, whitespace folded: two messages that say the same thing compare equal. */
 export const normalize = (body: string): string => withoutMentions(body).toLowerCase().replace(/\s+/g, " ").replace(/[^\p{L}\p{N} ]/gu, "").trim();
 
-export type SendVerdict = { ok: true } | { ok: false; kind: "duplicate" | "acknowledgement"; reason: string };
+/**
+ * A message whose whole content is "there is nothing for you to do": a state narration that costs the reader attention
+ * and the sender a run. The agents wrote dozens of these ("info only, no action", "already done in the lane", "nothing
+ * to do") in one afternoon. A result, a question or a correction is not caught here.
+ */
+const NOTHING_TO_DO = /(?:^|\n)\s*(?:[-*]\s*)?(?:info(?:rmation)? only[,: ]|no action (?:needed|required)|nothing (?:to do|left|for you)|already (?:done|merged|running|served)|lane (?:is )?not empty|this is a no-op|nothing else (?:to|for))/i;
+
+export function isNothingToDo(body: string): boolean {
+  const t = withoutMentions(body).replace(/\s+/g, " ").trim();
+  if (!t) return true;
+  if (!NOTHING_TO_DO.test(t)) return false;
+  // A message that carries a question, a number or a link is not a bare status: it may be the only trace of a decision.
+  return !/[?]|https?:\/\/|[0-9a-f]{7,}/.test(t);
+}
+
+export type SendVerdict = { ok: true } | { ok: false; kind: "duplicate" | "acknowledgement" | "nothing_to_do"; reason: string };
 
 /**
  * What an agent may send. Two refusals, both returned to the model as the tool's answer (nothing is posted):
@@ -57,6 +72,9 @@ export class SendGuard {
     const list = (this.recent.get(key) ?? []).filter((x) => now - x.at < windowMs);
     this.recent.set(key, list);
     if (text && list.some((x) => x.text === text)) return { ok: false, kind: "duplicate", reason: "not sent: you already sent this very message here. Do not repeat a status; say something new or nothing." };
+    if (isNothingToDo(m.body)) {
+      return { ok: false, kind: "nothing_to_do", reason: "not sent: the message says there is nothing to do. Say nothing instead — the owner and the colleagues do not need a report that reports nothing." };
+    }
     if (m.mentions.some((id) => ["superagent", "lead", "worker"].includes(agentKind(id))) && isAcknowledgement(m.body)) {
       return { ok: false, kind: "acknowledgement", reason: "not sent: an acknowledgement, thanks or \"noted\" to a colleague wakes it for nothing. Mention a colleague only with an action or a question; otherwise send nothing." };
     }
