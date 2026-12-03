@@ -68,6 +68,9 @@ export function defaultResolveModel(spec: string, custom?: CustomModel): Model<a
   return resolveModel(spec, custom);
 }
 
+/** An identical owner question inside this window, already answered, is not asked again. */
+const DUPLICATE_QUESTION_MS = 30 * 60_000;
+
 const RETRY_BASE_MS = 5_000;
 const RETRY_MAX_MS = 300_000;
 /** After this many failed reads the owner is told once. */
@@ -250,6 +253,18 @@ export class Daemon {
         }
       }
       if (fromOwner && (m.roomId === matrix.ownerRoom || dm)) {
+        // The owner asks the same thing again when an answer has not arrived yet (or was missed): if the identical
+        // question was already answered in this room, no run is started and the program says so in the log, instead of
+        // producing a second, third and fourth reply.
+        const norm = (t: string | null) => (t ?? "").replace(/\s+/g, " ").trim();
+        const recent = this.threadLog.read(`room:${m.roomId}`, undefined, 200);
+        const earlier = recent.find((e) => e.from === "owner" && e.eventId !== m.eventId && norm(e.body) === norm(msg.body)
+          && e.timestampMs >= m.timestampMs - DUPLICATE_QUESTION_MS && e.timestampMs <= m.timestampMs);
+        if (earlier && recent.some((e) => e.from === "agent" && e.timestampMs > earlier.timestampMs)) {
+          this.log(`no run for ${m.eventId}: the same question as ${earlier.eventId} was already answered`);
+          this.cursors.value.handled.push(m.eventId);
+          return this.finish(entry);
+        }
         this.ownerEventIds.add(m.eventId);
         // The feed replays what a crash interrupted: the same event must not be recorded twice (two lines read as two
         // instructions in the file, even though `instructions()` keeps the latest).

@@ -525,3 +525,21 @@ describe("the dead-worker row is live: the daemon asks the worker table", () => 
     f.reg.unregister();
   });
 });
+
+describe("a question asked twice", () => {
+  it("is answered once: the identical question already answered starts no second run", async () => {
+    const f = faux();
+    const { d, matrix } = boot(f);
+    router(f, { parent: [
+      f.call("matrix_send", { room: "owner", body: "v0.41.1 is out.", mentions: [] }), f.say("done"),
+    ] });
+    await d.handleMention(matrix.incoming("$q1", "publish はどうなってますか"));
+    await d.lanes.idle();
+    expect(matrix.sent.map((s) => s.body)).toEqual(["v0.41.1 is out."]);
+    // the same words again: the answer stands, and no run is started for it
+    await d.handleMention(matrix.incoming("$q2", "publish  はどうなってますか"));
+    await d.lanes.idle();
+    expect(matrix.sent.map((s) => s.body)).toEqual(["v0.41.1 is out."]);
+    expect(d.memory.instructions().map((i) => i.event_id)).toEqual(["$q1"]);
+  });
+});
