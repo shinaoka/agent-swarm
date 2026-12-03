@@ -13,6 +13,8 @@ export interface PrMeta {
   comments: number; updatedAt: string;
   /** The login that merged the PR (empty when not merged or unknown). */
   mergedBy?: string; mergedAt?: string;
+  /** The head each review was written against (`commit.oid`): a review at an older head does not cover this one. */
+  reviewHeads?: string[];
   /** Issues GitHub will close when the PR merges, as `owner/name#n`. Absent when the source does not say. */
   closes?: string[];
 }
@@ -115,7 +117,7 @@ function rollup(items: any[] | undefined): PrMeta["checks"] {
   return pending ? "pending" : "success";
 }
 
-const PR_FIELDS = "number,title,url,state,isDraft,headRefOid,mergeCommit,author,labels,reviewDecision,statusCheckRollup,comments,updatedAt,closingIssuesReferences,mergedBy,mergedAt";
+const PR_FIELDS = "number,title,url,state,isDraft,headRefOid,mergeCommit,author,labels,reviewDecision,statusCheckRollup,comments,updatedAt,closingIssuesReferences,mergedBy,mergedAt,reviews";
 const ISSUE_FIELDS = "number,title,url,state,stateReason,author,labels,comments,updatedAt,body";
 
 export const toPr = (repo: string, j: any): PrMeta => ({
@@ -126,6 +128,7 @@ export const toPr = (repo: string, j: any): PrMeta => ({
   reviewDecision: j.reviewDecision ?? "", checks: rollup(j.statusCheckRollup),
   comments: j.comments?.length ?? j.comments ?? 0, updatedAt: j.updatedAt,
   ...(j.mergedBy?.login ? { mergedBy: j.mergedBy.login } : {}), ...(j.mergedAt ? { mergedAt: j.mergedAt } : {}),
+  ...(Array.isArray(j.reviews) && j.reviews.length ? { reviewHeads: j.reviews.map((r: any) => r?.commit?.oid).filter((x: unknown): x is string => typeof x === "string") } : {}),
   closes: Array.isArray(j.closingIssuesReferences) ? j.closingIssuesReferences.map((c: any) => `${c.repository?.nameWithOwner ?? repo}#${c.number}`) : undefined,
 });
 const toIssue = (repo: string, j: any): IssueMeta => ({

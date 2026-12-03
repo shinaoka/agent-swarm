@@ -17,6 +17,8 @@ issue_repos = ["org/framework"]
 idle_minutes = 0.0005
 [models]
 superagent = "faux/m"
+[github]
+owner = "shinaoka"
 [matrix]
 account_id = "ACC"
 owner = "@owner:x"

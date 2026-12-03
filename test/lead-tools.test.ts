@@ -249,9 +249,23 @@ describe("what the lead's tools can do", () => {
     expect(e).toMatchObject({ code: "not_available_yet", tool: "pr_merge" });
   });
 
-  it("pr_merge uses its port once wired", async () => {
+  it("pr_merge uses its port once wired, and refuses the three ways a merge went wrong", async () => {
     const ctx = leadCtx({ merges: { merge: async () => "merged" } });
-    expect((await call(ctx, "pr_merge", { repo: "org/repo-a", number: 5 })).content[0].text).toBe("merged");
+    const gh = ctx.gh as FakeGh;
+    // an outside contributor's PR is the owner's to merge
+    gh.prs.set(5, { number: 5, author: "someone", labels: [], headSha: "h1", reviewHeads: ["h1"] } as any);
+    await expect(call(ctx, "pr_merge", { repo: "org/repo-a", number: 5 })).rejects.toThrow(/outside contributor/);
+    // a review still requested
+    gh.prs.set(6, { number: 6, author: "shinaoka", labels: ["xreview:requested"], headSha: "h1", reviewHeads: ["h1"] } as any);
+    await expect(call(ctx, "pr_merge", { repo: "org/repo-a", number: 6 })).rejects.toThrow(/xreview:requested/);
+    // a review at an older head
+    gh.prs.set(7, { number: 7, author: "shinaoka", labels: [], headSha: "h2", reviewHeads: ["h1"] } as any);
+    await expect(call(ctx, "pr_merge", { repo: "org/repo-a", number: 7 })).rejects.toThrow(/no review at its current head/);
+    // a review at the head: it merges
+    gh.prs.set(8, { number: 8, author: "shinaoka", labels: [], headSha: "h1", reviewHeads: ["h1"] } as any);
+    expect((await call(ctx, "pr_merge", { repo: "org/repo-a", number: 8 })).content[0].text).toBe("merged");
+    // the owner said to merge anyway: "why" is the exception, recorded by the caller
+    expect((await call(ctx, "pr_merge", { repo: "org/repo-a", number: 7, why: "the owner said so" })).content[0].text).toBe("merged");
   });
 
   it("matrix_send replies in the asking thread, or reports top-level in #sir; nowhere else", async () => {

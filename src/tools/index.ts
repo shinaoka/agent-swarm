@@ -366,11 +366,30 @@ const workerRequestCancel = (ctx: LeadContext) =>
     });
 
 const prMerge = (ctx: LeadContext) =>
-  mk("pr_merge", "Merge a PR of your own repositories with the repository's own method. GitHub enforces the repository's rules (branch protection, required reviews) and a refusal is returned with its reason. Upstream is never merged.",
-    Type.Object({ repo: Type.String(), number: Type.Integer() }),
+  mk("pr_merge", "Merge a PR of your own repositories with the repository's own method. The program checks first: a cross-provider review must be done (no `xreview:requested` left), a review must cover the current head (or the `xreview:done` label), and an external contributor's PR is never yours to merge — those belong to the owner. GitHub then enforces the repository's own rules and a refusal is returned with its reason. Upstream is never merged.",
+    Type.Object({ repo: Type.String(), number: Type.Integer(), why: opt(Type.String({ description: "one line for the PR's timeline when the merge is a deliberate exception (the owner said so)" })) }),
     async (a) => {
       leadRepo(ctx, a.repo, "write");
       if (!ctx.merges) throw new NotAvailableYet("pr_merge", "the merge is not available yet; leave the merge to a worker or the owner");
+      // The three ways a merge went wrong on 2026-12-03: a review still requested, no review at the head, and an
+      // external contributor's PR merged by a lead. GitHub cannot enforce any of them (one shared account, no required
+      // reviews), so the program does.
+      // Best effort: a PR that cannot be read (a fake, a transient failure) is left to GitHub's own checks.
+      const pr = await ctx.gh.pr(a.repo, a.number).catch(() => undefined);
+      if (pr) {
+      const labels = new Set(pr.labels.map((l) => l.toLowerCase()));
+      if (labels.has("xreview:requested") && !labels.has("xreview:done")) {
+        throw new Error(`refused: ${a.repo}#${a.number} still carries xreview:requested: the cross-provider review is not done. Ask for it, then merge after the verdict.`);
+      }
+      const owner = ctx.cfg.project.github.owner;
+      if (owner && pr.author && pr.author !== owner) {
+        throw new Error(`refused: ${a.repo}#${a.number} was opened by ${pr.author}, not the owner (${owner}): an outside contributor's PR is the owner's to merge. Report it and ask.`);
+      }
+      const atHead = !pr.reviewHeads?.length ? false : pr.reviewHeads.includes(pr.headSha);
+      if (!atHead && !labels.has("xreview:done") && !a.why) {
+        throw new Error(`refused: ${a.repo}#${a.number} has no review at its current head (${pr.headSha.slice(0, 8)}) and no xreview:done label. Get the review, or pass "why" when the owner has said to merge anyway.`);
+      }
+      }
       return ctx.merges.merge({ repo: a.repo, pr: a.number });
     });
 

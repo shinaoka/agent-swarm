@@ -89,7 +89,7 @@ export interface ProjectConfig {
   idleMinutes: number;
   stall: { activeSilentHours: number; prReadyHours: number; ciRedHours: number; instructionMinutes: number };
   /** Logins counted as `member` by github-patrol. Empty: the repository owner. */
-  github: { members: string[] };
+  github: { members: string[]; /** The owner's GitHub login: a PR by anyone else is the owner's to merge. */ owner?: string };
   digestCron: string;
   /** `[schedules]`: limits on what agents make and run themselves. */
   schedules: { maxPerAgent: number; scriptTimeoutSeconds: number; scriptOutputBytes: number };
@@ -334,7 +334,7 @@ export function parseProject(text: string): ProjectConfig {
       ciRedHours: t.stall?.ci_red_hours ?? 1,
       instructionMinutes: t.stall?.instruction_minutes ?? 10,
     },
-    github: { members: parseMembers(t.github?.members) },
+    github: { members: parseMembers(t.github?.members), ...(typeof t.github?.owner === "string" && t.github.owner ? { owner: t.github.owner } : {}) },
     digestCron: t.digest?.schedule ?? "0 8 * * *",
     schedules: {
       maxPerAgent: schedLimit(t.schedules?.max_per_agent, "max_per_agent", 10),
