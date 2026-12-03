@@ -12,18 +12,31 @@ export class Lanes {
   private active = new Map<string, Inbox<InboundItem>>();
   /** Running lanes' promises; tests and shutdown await them. */
   readonly running = new Set<Promise<void>>();
-  /** Serial runs: one across all lanes at a time (the superagent is one mind; a conversation is not run twice at once). */
-  private tail: Promise<void> = Promise.resolve();
-  private gate: () => void = () => {};
+  /**
+   * Serial runs: one across all lanes at a time (the superagent is one mind; a conversation is not run twice at once).
+   * The waiters are ordered, and a lane holding the owner's message goes to the front: otherwise a stream of lead
+   * reports takes every turn and the owner's question waits behind them (it did, three times, on 2026-12-03).
+   */
+  private held = false;
+  private waiters: Array<{ urgent: boolean; grant: () => void }> = [];
   constructor(private runFn: RunFn, private log: (m: string) => void = () => {}, private serial = false) {}
 
-  private async acquire(): Promise<() => void> {
+  private async acquire(urgent = false): Promise<() => void> {
     if (!this.serial) return () => {};
-    const prev = this.tail;
-    let release!: () => void;
-    this.tail = new Promise<void>((r) => { release = r; });
-    await prev;
-    return release;
+    if (!this.held) { this.held = true; return () => this.release(); }
+    return new Promise<() => void>((resolve) => {
+      const entry = { urgent, grant: () => resolve(() => this.release()) };
+      if (urgent) {
+        const at = this.waiters.findIndex((w) => !w.urgent);
+        if (at < 0) this.waiters.push(entry); else this.waiters.splice(at, 0, entry);
+      } else this.waiters.push(entry);
+    });
+  }
+
+  private release(): void {
+    const next = this.waiters.shift();
+    if (next) { next.grant(); return; }
+    this.held = false;
   }
 
   isBusy(lane: string): boolean {
@@ -41,7 +54,7 @@ export class Lanes {
     this.active.set(lane, box);
     const p = (async () => {
       let first = [item];
-      const release = await this.acquire();
+      const release = await this.acquire(opts.urgent === true);
       try {
         for (;;) {
           try {
