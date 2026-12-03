@@ -11,11 +11,11 @@ import { systemClock } from "../src/util.js";
 /** The lead's tools, exactly. Adding one here is a design decision, not a refactor. */
 const LEAD_TOOLS = [
   "ci_logs", "config_read", "gh", "matrix_read", "matrix_send", "memory_read", "memory_search", "memory_write", "owner_confirm", "pr_merge", "pr_read",
-  "repo_read", "schedule_add", "schedule_list", "schedule_remove", "scratch_read", "scratch_write", "script_write", "subagent_start", "task_add", "task_plan", "task_query", "task_update", "upstream_request", "worker_request",
+  "repo_read", "schedule_add", "schedule_list", "schedule_remove", "scratch_read", "scratch_write", "script_write", "subagent_start", "task_add", "task_plan", "task_query", "task_update", "upstream_request", "worker_request", "worker_request_cancel",
 ];
 
 /** What a lead has and the superagent does not: reading code and logs, asking for workers, merging. */
-const LEAD_ONLY = ["ci_logs", "pr_merge", "pr_read", "repo_read", "upstream_request", "worker_request"];
+const LEAD_ONLY = ["ci_logs", "pr_merge", "pr_read", "repo_read", "upstream_request", "worker_request", "worker_request_cancel"];
 
 /** What the superagent has and a lead does not: the dispatcher's tools, the only way to start a worker. */
 const SUPERAGENT_ONLY = ["worker_kill", "worker_list", "worker_send", "worker_spawn", "worker_tail"];
@@ -49,10 +49,10 @@ describe("the lead's tool list", () => {
     for (const n of SUPERAGENT_ONLY) expect(names.has(n), `${n} leaked into the lead`).toBe(false);
   });
 
-  it("cannot start a worker: worker_spawn is absent, and worker_request is the only worker tool", () => {
+  it("cannot start a worker: worker_spawn is absent, and worker_request (ask) and worker_request_cancel (withdraw) are the only worker tools", () => {
     const names = buildLeadTools(leadCtx()).map((t) => t.name);
     expect(names).not.toContain("worker_spawn");
-    expect(names.filter((n) => n.startsWith("worker_"))).toEqual(["worker_request"]);
+    expect(names.filter((n) => n.startsWith("worker_")).sort()).toEqual(["worker_request", "worker_request_cancel"]);
   });
 
   it("has upstream_request, and still no worker_spawn, no shell and no verdict tool", () => {

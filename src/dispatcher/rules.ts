@@ -24,6 +24,10 @@ export interface WorkerRecord {
   profileId: string;
   slot: string;
   startedAt: string;
+  /** The job thread in the lead's work room (absent: no runner). A later run can post into it. */
+  thread?: string;
+  /** The request this worker started for (the lead's worker_request event id), when it came from one. */
+  request?: string;
   /** What `agentd prepare` cloned for this job, and where the shared facts were copied (absent: no prepare, or none). */
   clones?: Array<{ repo: string; sha: string }>;
   factsDir?: string | null;

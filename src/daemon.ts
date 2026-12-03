@@ -26,7 +26,7 @@ import { Spend } from "./spend.js";
 import { cursorState, jobState, spendState } from "./state.js";
 import { SubagentRunner } from "./subagents.js";
 import { WorkerPort } from "./tools/context.js";
-import { RequestBook, parseRequest, describeRequest, formatAnswer } from "./worker-requests.js";
+import { RequestBook, parseRequest, parseCancel, describeRequest, formatAnswer } from "./worker-requests.js";
 import { Clock, dateOf, sleep, systemClock } from "./util.js";
 
 export interface DaemonOptions {
@@ -228,6 +228,8 @@ export class Daemon {
       // A lead's worker request is not an instruction and starts no conversation: it joins the dispatch queue.
       const request = fromOwner ? undefined : parseRequest(msg.body);
       if (request) return await this.acceptRequest(m, request, entry);
+      const cancel = fromOwner ? undefined : parseCancel(msg.body);
+      if (cancel) return await this.cancelRequest(m, cancel, entry);
       // Only the owner instructs. In the owner's room the leads are heard too (a result, a question, an upstream matter that
       // mentions the superagent): their messages are data on a thread lane, never an instruction. Nobody else is.
       if (m.roomId === matrix.ownerRoom && !fromOwner && !this.isLead(m.senderId)) { this.log(`dropped ${m.eventId} from ${m.senderId}: not the owner or a lead`); return this.finish(entry); }
@@ -274,6 +276,37 @@ export class Daemon {
   /** Whether a Matrix id is a lead of this project: by the namespace, or by a configured account. */
   private isLead(senderId: string): boolean {
     return agentKind(senderId) === "lead" || Object.values(this.cfg.leads).some((l) => (l.accountId ?? leadUserId(this.cfg.project, l)) === senderId);
+  }
+
+  /**
+   * A lead withdraws a request it posted (its step was dropped, or another carrier took the work). The program closes it
+   * in the queue and answers in the request's thread, without a model run: a closed request can never be started, so the
+   * dropped step can no longer start a worker at the lane's next look. A request a worker already serves is not withdrawn.
+   */
+  private async cancelRequest(m: Mention, c: NonNullable<ReturnType<typeof parseCancel>>, entry: { done: boolean }): Promise<void> {
+    const lead = this.cfg.leads[c.lead];
+    const account = lead && (lead.accountId ?? leadUserId(this.cfg.project, lead));
+    if (!lead || (account && account !== m.senderId)) {
+      this.log(`worker cancel ${m.eventId}: ignored, not from lead ${c.lead}`);
+      return this.finish(entry);
+    }
+    const r = this.requests.get(c.request);
+    let running = new Set<string>();
+    try {
+      const list = (await this.o.workers?.list()) ?? "";
+      for (const line of list.split("\n")) { const [name, , state] = line.split("\t"); if (name && state === "running") running.add(name); }
+    } catch { /* the dispatcher is not reachable: assume nothing runs */ }
+    const served = r?.closed?.worker && running.has(r.closed.worker);
+    const text = !r ? `nothing to withdraw: request ${c.request} is not in the queue (never recorded, or already gone)`
+      : served ? `request ${c.request} is already served by worker ${r.closed!.worker}: end that worker instead (ask the superagent with needs "action"), then the work can be re-planned`
+      : r.closed ? `request ${c.request} was already answered (${r.closed.outcome}): nothing to withdraw`
+      : `request ${c.request} withdrawn${c.reason ? ` (${c.reason})` : ""}: no worker will start for it.`;
+    if (r && !r.closed && !served) this.requests.close(r.id, "cancelled", `withdrawn by the lead${c.reason ? `: ${c.reason}` : ""}`, this.clock());
+    try {
+      await this.o.matrix.send({ roomId: r?.room ?? m.roomId, threadRoot: r?.id ?? m.eventId!, body: formatAnswer(c.request, "refused", text), mentions: [m.senderId] });
+    } catch (e) { this.log(`worker cancel ${m.eventId}: the answer could not be sent (${(e as Error).message})`); }
+    this.cursors.value.handled.push(m.eventId!);
+    return this.finish(entry);
   }
 
   /**

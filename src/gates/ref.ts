@@ -1,7 +1,7 @@
 import { shellSplit } from "../util.js";
 
 /** The gates the framework provides, by name. Their code is the program's own; nothing to pin. */
-export const FRAMEWORK_GATES = ["github-patrol", "github-prs"];
+export const FRAMEWORK_GATES = ["github-patrol", "github-prs", "required-contexts"];
 
 /** A script's name in an agent's memory or in the configuration's `gates/`: one path component. */
 export const SCRIPT_NAME = /^[A-Za-z0-9][\w.-]*$/;

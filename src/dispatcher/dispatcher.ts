@@ -41,6 +41,8 @@ export interface DispatcherDeps {
   approvals: Approvals;
   clock?: Clock;
   home?: string;
+  /** One line per decision worth reading afterwards (a reap, a replacement that could not be told). */
+  log?: (m: string) => void;
 }
 
 /**
@@ -128,15 +130,29 @@ export class Dispatcher {
     // the book being current is worth a second look after reconciling: a stale book can only overcount.
     let decision = check();
     if (!decision.ok && !BOOK_DEPENDENT.has(decision.reason)) return asVerdict(decision);
+    // A finished turn's session can still hold a slot (a worker started before the runner released its slot by itself).
+    // Before refusing for capacity, reap what the record and the session's own log prove finished.
+    if (!decision.ok && decision.reason === "concurrency_limit") {
+      const reap = await this.reapFinished(kind);
+      if (reap.length) this.d.log?.(`reaped ${reap.join(", ")} for kind ${kind}: their turns had ended and no message was queued`);
+    }
     await this.prepare();
     decision = check();
     if (!decision.ok) return asVerdict(decision);
     const k = this.d.cfg.kinds[kind];
+    let replacee: WorkerRecord | undefined;
     // One step, one live worker: a second worker for the same lead's step would work on the same branch twice.
     if (lead && step) {
       // The same step with a different kind is a replacement, not a duplicate: only the same kind is refused.
       const other = this.d.book.list().find((w) => w.lead === lead && w.step === step && w.kind === kind && !w.endedAt && w.slot !== decision.account);
       if (other) return asVerdict(refuse("duplicate_step", `lead ${lead} already runs ${other.name} for step ${step}: one step has one live worker. Follow that one, or kill it first.`));
+      // A replacement must say what it replaces, and both threads must know about each other: two workers on one step
+      // that do not know of each other overwrite each other's writes.
+      const beside = this.d.book.list().find((w) => w.lead === lead && w.step === step && w.kind !== kind && !w.endedAt);
+      if (beside && !new RegExp(`\\b(${beside.name}|replace[sd]?)\\b`, "i").test(brief)) {
+        return asVerdict(refuse("duplicate_step", `lead ${lead} already runs ${beside.name} (kind ${beside.kind}) for step ${step}; a replacement must name it in the brief (or say "replaces") so both sides know.`));
+      }
+      replacee = beside;
     }
     // The book can undercount (it never saw a worker started by hand): ask the machine about this slot before any
     // profile is made, so that case is a refusal and not a rollback. A machine that cannot be asked is left to `create`.
@@ -202,7 +218,7 @@ export class Dispatcher {
     }
 
     // Half two: the agent. The record is written first, so a crash after the start leaves a book that knows it.
-    const rec: WorkerRecord = { name, kind, caller, ...(lead ? { lead } : {}), machine: k.machine, cwd, ...(repos.length ? { repos, readOnly: decision.readOnly } : {}), profileId, slot: decision.account, startedAt: this.clock().toISOString(), ...(step ? { step } : {}), ...(prepared ? { clones: prepared.clones, factsDir: prepared.factsDir, job } : {}) };
+    const rec: WorkerRecord = { name, kind, caller, ...(lead ? { lead } : {}), ...(threadRoot ? { thread: threadRoot } : {}), machine: k.machine, cwd, ...(repos.length ? { repos, readOnly: decision.readOnly } : {}), profileId, slot: decision.account, startedAt: this.clock().toISOString(), ...(step ? { step } : {}), ...(prepared ? { clones: prepared.clones, factsDir: prepared.factsDir, job } : {}) };
     try {
       this.d.book.remove(name); // a slot is reused: the record of its previous (ended) worker gives way
       this.d.book.add(rec);
@@ -216,6 +232,14 @@ export class Dispatcher {
       return asVerdict(refuse("agentd_failed", `agentd on ${k.machine} did not start the worker (${errText(e)}); ${await this.undoProfile(profileId)}${await this.abandonThread(runner, leadRules?.room, threadRoot, leadRules?.user, job, `agentd on ${k.machine} did not start the worker`)}`), "failed");
     }
     if (decision.needsOwner && approval) this.d.approvals.consume(approval);
+    // The replaced worker is told, in its own thread: silence is how two writers on one artifact happen.
+    if (replacee && runner && leadRules?.room) {
+      const target = replacee.thread ? { thread: replacee.thread } : undefined;
+      try {
+        if (target) await runner.noteInThread(leadRules.room, target.thread, `Worker ${name} (kind ${kind}) also runs step ${step}: it is the replacement. Stop writing to this step's branch or PR and end your turn.`, [replacee.slot]);
+        else this.d.log?.(`replacement ${name} for step ${step}: the worker it replaces (${replacee.name}) has no recorded thread, so it could not be told`);
+      } catch (e) { this.d.log?.(`replacement ${name}: the replaced worker ${replacee.name} could not be told (${errText(e)})`); }
+    }
     return granted({ name, kind, machine: k.machine, slot, account: decision.account, cwd, repos, read_only: decision.readOnly, profile_id: profileId, ...(threadRoot ? { room: leadRules!.room, thread_root: threadRoot } : {}), ...(prepared ? { clones: prepared.clones, facts_dir: prepared.factsDir, env: prepared.env } : {}), ...(leftover ? { leftover } : {}) });
   }
 
@@ -231,6 +255,30 @@ export class Dispatcher {
     } catch (e) {
       return `; the job thread could NOT be told that the job did not start (${errText(e)})`;
     }
+  }
+
+  /**
+   * Free the slots of workers whose turn ended and whose session is still alive (a worker started before the runner
+   * released its own slot, or one whose release failed). The evidence is the session's own log: "turn end" with no
+   * "turn start" after it. At most two, and only for the kind that is short of capacity. A worker whose log cannot be
+   * read is left alone.
+   */
+  private async reapFinished(kind: string): Promise<string[]> {
+    const out: string[] = [];
+    for (const w of this.d.book.list()) {
+      if (out.length >= 2) break;
+      if (w.endedAt || w.kind !== kind) continue;
+      let tail: string;
+      try { tail = await this.d.agentd.tail(w.machine, w.name, 80); } catch { continue; }
+      const marks = tail.split("\n").filter((l) => /turn start|turn end|the worker is released/.test(l));
+      const last = marks[marks.length - 1] ?? "";
+      if (!/turn end|released/.test(last)) continue;
+      try { await this.d.agentd.kill(w.machine, w.name); } catch { continue; }
+      this.d.book.update(w.name, { endedAt: this.clock().toISOString() });
+      try { await this.d.owner.revoke(w.profileId); } catch { /* recover() takes it later */ }
+      out.push(w.name);
+    }
+    return out;
   }
 
   /** Revoke a profile made by a spawn that did not complete. Says what happened, so the reason the caller reads is true. */

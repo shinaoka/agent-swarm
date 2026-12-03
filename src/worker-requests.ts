@@ -15,6 +15,7 @@ export interface RequestFields {
 
 export const DEFAULT_PRIORITY = 5;
 const REQUEST_HEADER = "dispatch-input: worker-request";
+const CANCEL_HEADER = "dispatch-input: worker-cancel";
 const ANSWER_HEADER = /^\s*lead-input:\s*worker-answer\s+(\S+)\s+(started|waiting|refused)\b[ \t]*\n?/i;
 
 /**
@@ -49,6 +50,21 @@ export function parseRequest(body: string): RequestFields | undefined {
   return { lead, kind, repo, ...(head.get("step") ? { step: head.get("step") } : {}), priority, brief: blank < 0 ? "" : lines.slice(blank + 1).join("\n").trim() };
 }
 
+/** A lead withdraws a request it posted: the step was dropped, or another carrier took the work. */
+export function formatCancel(c: { lead: string; request: string; reason?: string }): string {
+  return [CANCEL_HEADER, `lead: ${c.lead}`, `request: ${c.request}`, ...(c.reason ? [`reason: ${c.reason}`] : [])].join("\n");
+}
+
+export function parseCancel(body: string): { lead: string; request: string; reason?: string } | undefined {
+  const lines = withoutMentionPrefix(body).split("\n");
+  if (lines[0]?.trim() !== CANCEL_HEADER) return undefined;
+  const head = new Map<string, string>();
+  for (const l of lines.slice(1)) { const i = l.indexOf(":"); if (i > 0) head.set(l.slice(0, i).trim(), l.slice(i + 1).trim()); }
+  const lead = head.get("lead"), request = head.get("request");
+  if (!lead || !request || !request.startsWith("$")) return undefined;
+  return { lead, request, ...(head.get("reason") ? { reason: head.get("reason")! } : {}) };
+}
+
 /** The superagent's answer, headed so the lead's program can record it before the lead's model reads it. */
 export function formatAnswer(id: string, outcome: "started" | "waiting" | "refused", text: string): string {
   return `lead-input: worker-answer ${id} ${outcome}\n${text}`;
@@ -71,7 +87,7 @@ export interface QueuedRequest extends RequestFields {
   at: string;
   /** Set when a lead was told to wait: the time the superagent said it would look again. */
   until?: string;
-  closed?: { at: string; outcome: "started" | "refused"; text: string; /** the worker that started, for a `started` answer */ worker?: string };
+  closed?: { at: string; outcome: "started" | "refused" | "cancelled"; text: string; /** the worker that started, for a `started` answer */ worker?: string };
   /** The superagent has answered at least once (started, refused, or told to wait). */
   answeredAt?: string;
 }
@@ -143,7 +159,7 @@ export class RequestBook {
     return true;
   }
 
-  close(id: string, outcome: "started" | "refused", text: string, now: Date, worker?: string): boolean {
+  close(id: string, outcome: "started" | "refused" | "cancelled", text: string, now: Date, worker?: string): boolean {
     const r = this.get(id);
     if (!r || r.closed) return false;
     r.closed = { at: now.toISOString(), outcome, text, ...(worker ? { worker } : {}) };

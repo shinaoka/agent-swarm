@@ -31,6 +31,8 @@ export interface GithubApi {
   issue(repo: string, n: number): Promise<IssueMeta>;
   listOpen(repo: string): Promise<{ prs: PrMeta[]; issues: IssueMeta[] }>;
   tagExists(repo: string, tag: string): Promise<boolean>;
+  /** `gh api <path>`: any REST path, for the gates that read branch protection or rulesets. Absent: no gh CLI. */
+  apiJson?(path: string): Promise<unknown>;
   releasePublished(repo: string, tag: string): Promise<boolean>;
   latestRun(repo: string, ref: string, workflow: string): Promise<RunMeta | undefined>;
   /** Workflows whose latest run on the default branch failed (one entry per workflow). Empty when green or unknown. */
@@ -149,6 +151,7 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
     ]);
     return { prs: prs.map((j: any) => toPr(repo, j)), issues: issues.map((j: any) => toIssue(repo, j)) };
   }
+  async apiJson(path: string) { return this.ghJson(["api", path]); }
   async tagExists(repo: string, tag: string) {
     try { await this.gh(["api", `repos/${checkRepo(repo)}/git/ref/tags/${encodeURIComponent(tag)}`, "--silent"]); return true; } catch { return false; }
   }

@@ -1,6 +1,8 @@
 import { WakeBudget } from "../channel/budget.js";
 import { MatrixClient, isMessageInThread, mentionsUser, type MatrixEvent } from "../channel/matrix.js";
 import { pollRoom } from "../channel/poll.js";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type { CliAdapter, CliEvent, CliExit, CliProcess } from "./adapter.js";
 import type { RunnerConfig } from "./config.js";
 import { DEFAULT_MAX_POST_BYTES, splitText } from "./post.js";
@@ -67,16 +69,39 @@ export class Runner {
     const send = async () => {
       const max = this.o.maxPostBytes ?? DEFAULT_MAX_POST_BYTES;
       const parts = splitText(text, max - 16);
+      let failed: string | undefined;
+      const sendPart = async (body: string, mentionIt: boolean): Promise<boolean> => {
+        try {
+          const id = await this.matrix.sendToThread(body, mentionIt ? [this.cfg.lead] : [], this.lastThreadEvent);
+          this.lastThreadEvent = id;
+          this.log(`out ${id}${mentionIt ? ` (mentions ${this.cfg.lead})` : ""}: ${body}`);
+          return true;
+        } catch (e) {
+          const msg = (e as Error).message;
+          // Matrix refuses an event over 64 KiB. Halve it and try again rather than losing the whole report: a long
+          // answer (an audit) is exactly what must not be dropped.
+          if (/M_TOO_LARGE|413/.test(msg) && body.length > 2000) {
+            for (const half of splitText(body, Math.max(1000, Math.floor(body.length / 2)))) if (!(await sendPart(half, false))) return false;
+            return true;
+          }
+          failed = msg;
+          this.log(`post failed: ${msg}`);
+          return false;
+        }
+      };
       for (let i = 0; i < parts.length; i++) {
         const body = parts.length > 1 ? `(${i + 1}/${parts.length}) ${parts[i]}` : parts[i];
-        const last = i === parts.length - 1;
+        if (!(await sendPart(body, mention && i === parts.length - 1))) break;
+      }
+      if (failed) {
+        // Never silently: the lead hears one line, and the text is kept where it can be read (the slot's .agent/).
         try {
-          const id = await this.matrix.sendToThread(body, mention && last ? [this.cfg.lead] : [], this.lastThreadEvent);
-          this.lastThreadEvent = id;
-          this.log(`out ${id}${mention && last ? ` (mentions ${this.cfg.lead})` : ""}: ${body}`);
-        } catch (e) {
-          this.log(`post failed: ${(e as Error).message}`);
-        }
+          const f = join(process.cwd(), ".agent", `report-${new Date().toISOString().replace(/[:.]/g, "-")}.md`);
+          mkdirSync(dirname(f), { recursive: true });
+          writeFileSync(f, text);
+          await this.matrix.sendToThread(`report dropped: ${failed.slice(0, 160)}; the full text is in ${f}`, [this.cfg.lead], this.lastThreadEvent);
+          this.log(`report dropped, kept at ${f}`);
+        } catch (e) { this.log(`post failed and the report could not be kept: ${(e as Error).message}`); }
       }
     };
     this.outbox = this.outbox.then(send);

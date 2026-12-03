@@ -1202,6 +1202,12 @@ program's. Leads must not wait on it, so it is built to be quick.
   machine, the workers already running), whether one must wait. It answers
   each lead in `#sir` with the worker's name or a reason and, for a wait,
   when it will look again.
+- **A replacement is declared and announced.** A request for the same step with a different kind (a stronger reviewer,
+  another CLI) is a replacement; it is refused unless its brief names the worker it replaces (or says "replaces"), and
+  once it starts the replaced worker is told in its own job thread that the step has a new writer.
+- **A replacement is declared and announced.** A request for the same step with a different kind (a stronger reviewer,
+  another CLI) is a replacement; it is refused unless its brief names the worker it replaces (or says "replaces"), and
+  once it starts the replaced worker is told in its own job thread that the step has a new writer.
 - **One step, one request, one worker, enforced by the program.** A request's
   identity is (lead, step, kind). `worker_request` posts nothing while a request
   for that step is open (any kind) or a worker serves it; the superagent's
@@ -1211,7 +1217,10 @@ program's. Leads must not wait on it, so it is built to be quick.
   kind** is a replacement (a stronger reviewer, a different CLI), not a
   duplicate: it is queued, and the dispatcher lets it start beside the old
   worker. A `waiting` answer keeps the request open, so it cannot be mistaken
-  for a lost one and resent.
+  for a lost one and resent. A lead withdraws a request it no longer wants
+  (`worker_request_cancel`): the program closes it in the queue (outcome
+  `cancelled`) and answers in its thread, without a model run; a request a
+  worker already serves is not withdrawn — that worker is ended instead.
 - **No request waits silently.** A request not answered within ten minutes,
   or told to wait past its time, is reported by the stall check. When a
   worker ends, the dispatch lane wakes for the waiting requests.

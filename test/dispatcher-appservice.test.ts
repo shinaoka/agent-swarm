@@ -98,7 +98,12 @@ describe("a worker under the runner", () => {
     const v: any = await d.handle("superagent", "worker_spawn", { kind: "claude", slot: "here-w2", lead: "a", repos: ["org/repo"], step: "p1.1", brief: "two" });
     expect([v.outcome, v.reason]).toEqual(["refused", "duplicate_step"]);
     expect(agentd.starts).toHaveLength(1);
-    const replacement: any = await d.handle("superagent", "worker_spawn", { kind: "remote", slot: "evo-w1", lead: "a", repos: ["org/repo"], step: "p1.1", brief: "a stronger model for the same step" });
+    // A replacement must name the worker it replaces (or say "replaces"): two writers on one step that do not know of
+    // each other is the failure this rule exists for.
+    const unannounced: any = await d.handle("superagent", "worker_spawn", { kind: "remote", slot: "evo-w1", lead: "a", repos: ["org/repo"], step: "p1.1", brief: "a stronger model for the same step" });
+    expect([unannounced.outcome, unannounced.reason]).toEqual(["refused", "duplicate_step"]);
+    expect(unannounced.message).toContain("here-w1");
+    const replacement: any = await d.handle("superagent", "worker_spawn", { kind: "remote", slot: "evo-w1", lead: "a", repos: ["org/repo"], step: "p1.1", brief: "replaces here-w1: a stronger model for the same step" });
     expect(replacement.outcome).toBe("granted");
     const other: any = await d.handle("superagent", "worker_spawn", { kind: "claude", slot: "here-w2", lead: "a", repos: ["org/repo"], step: "p2.1" });
     expect(other.outcome).toBe("granted"); // another step is another worker

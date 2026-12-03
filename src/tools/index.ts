@@ -11,7 +11,7 @@ import { GithubApi, checkTag } from "../github.js";
 import { LedgerError, LedgerView } from "../ledger/ledger.js";
 import { closingReferenceMissing } from "../ledger/stall.js";
 import { upstreamRequestMessage } from "../ledger/request.js";
-import { DEFAULT_PRIORITY, describeRequest, formatAnswer, formatRequest } from "../worker-requests.js";
+import { DEFAULT_PRIORITY, describeRequest, formatAnswer, formatCancel, formatRequest } from "../worker-requests.js";
 import { formatIn } from "../time.js";
 import { RequestBook } from "../worker-requests.js";
 import { LeadContext, SubagentStarter, NotAvailableYet, SharedContext, ToolContext, WorkerPort } from "./context.js";
@@ -350,6 +350,21 @@ const workerRequest = (ctx: LeadContext) =>
       return text({ requested: eventId, priority, note: "posted in your work room; the answer comes there, in this request's thread" });
     });
 
+/** Withdraw a request: posted in the work room, closed by the superagent's program, answered there without a model run. */
+const workerRequestCancel = (ctx: LeadContext) =>
+  mk("worker_request_cancel", "Withdraw a worker request you posted, before a worker serves it: the step was dropped, or another step carries the work now. The program closes it in the queue and answers in the request's thread, so no worker starts for it at the next look. A request a worker already serves cannot be withdrawn: end that worker instead.",
+    Type.Object({ request: Type.String({ description: "the event id of the request (the 'requested' value worker_request returned)" }), reason: opt(Type.String()) }),
+    async (a) => {
+      const r = ctx.ledger.workerRequests().find((x) => x.id === a.request);
+      if (!r) throw new Error(`no request ${a.request} in this ledger: use the id worker_request returned`);
+      const superagent = ctx.superagentId ?? ctx.cfg.project.matrix.accountId;
+      const { eventId } = await ctx.matrix.send({
+        roomId: ctx.workRoom ?? ctx.cfg.project.matrix.ownerRoom, mentions: [superagent],
+        body: formatCancel({ lead: ctx.actor.replace(/^lead:/, ""), request: a.request, reason: a.reason }),
+      });
+      return text({ cancelled: a.request, message: eventId, note: "posted in your work room; the superagent's program closes the request and answers there, without a model run" });
+    });
+
 const prMerge = (ctx: LeadContext) =>
   mk("pr_merge", "Merge a PR of your own repositories with the repository's own method. GitHub enforces the repository's rules (branch protection, required reviews) and a refusal is returned with its reason. Upstream is never merged.",
     Type.Object({ repo: Type.String(), number: Type.Integer() }),
@@ -446,6 +461,7 @@ export const TOOL_TABLE: Record<string, ToolEntry> = {
   scratch_read: { superagent: of(superagentOnly, "scratch_read"), lead: (c) => scratchAndConfig(c).find((t) => t.name === "scratch_read")! },
   config_read: { superagent: of(superagentOnly, "config_read"), lead: (c) => scratchAndConfig(c).find((t) => t.name === "config_read")! },
   worker_request: { lead: workerRequest },
+  worker_request_cancel: { lead: workerRequestCancel },
   pr_merge: { lead: prMerge },
   upstream_request: { lead: upstreamRequest },
 };

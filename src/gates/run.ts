@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { GithubApi, GithubReader } from "../github.js";
 import { Memory } from "../memory.js";
 import { Clock, systemClock, withTimeout } from "../util.js";
+import { requiredContexts } from "./contexts.js";
 import { githubPatrol } from "./patrol.js";
 import { githubPrs } from "./prs.js";
 import { runProcess } from "./process.js";
@@ -66,7 +67,9 @@ export function makeGateRunner(configDir: string, gh: GithubApi & Partial<Pick<G
     try {
       const ref = parseGateRef(gate);
       if (ref.kind === "framework") {
-        const run = ref.name === "github-patrol" ? githubPatrol(ref.args, gh, o.members ?? []) : githubPrs(ref.args, gh, clock);
+        const run = ref.name === "github-patrol" ? githubPatrol(ref.args, gh, o.members ?? [])
+          : ref.name === "github-prs" ? githubPrs(ref.args, gh, clock)
+          : requiredContexts(ref.args, gh);
         const out = await withTimeout(run, timeoutMs, `gate ${ref.name}`);
         if (Buffer.byteLength(out) > maxBytes) return { code: 125, out: `output over ${maxBytes} bytes` };
         return { code: 0, out };
