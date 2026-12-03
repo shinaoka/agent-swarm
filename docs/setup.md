@@ -129,7 +129,10 @@ AS_TOKEN=... HS_TOKEN=... superagent --role lead --lead <name> --config /PATH/TO
   --memory /PATH/TO/memory/lead-<name> --state /PATH/TO/state/lead-<name> --dispatcher-dir /PATH/TO/state/dispatcher
 ```
 
-- Keep them alive with launchd/systemd (`deploy/superagent.plist`, `deploy/launchd/` in an operations repository).
+- Keep them alive with launchd/systemd (`deploy/superagent.plist`, `deploy/launchd/` in an operations repository), and
+  give the operations repository a small restart helper that **waits for an idle run** before restarting: a restart kills
+  the run answering at that moment, and the owner sees a silence even though the message is replayed afterwards (see
+  `deploy/bin/restart-swarm.sh` in the reference operations repository, and "Restart, stop" in its runbook).
 - Write a small launcher that sources the env files **with `set -a`**: a variable sourced without it is a shell
   variable, not an exported one, and the program starts with "the environment variable AS_TOKEN is not set".
 - The dispatcher creates `callers/<caller>.secret` when it starts; start it first.
