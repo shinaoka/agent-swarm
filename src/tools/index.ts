@@ -138,14 +138,15 @@ function scheduleTools(ctx: Shared): AgentTool<any>[] {
         b.remove(a.id);
         return `removed ${a.id}. The owner was told.`;
       }),
-    mk("script_write", "Store a script (a file that starts with #!) in your memory's scripts/<name>; returns its sha256. A job names it as `script:<name>#<sha256>`; changing the text gives a new hash, and jobs that name the old one are refused until updated. Its full text is posted to the owner. It runs with a timeout and an output cap, in an empty scratch directory, with no input.",
+    mk("script_write", "Store a script (a file that starts with #!) in your memory's scripts/<name>; returns its sha256. A job names it as `script:<name>#<sha256>`; changing the text gives a new hash, and jobs that name the old one are refused until updated. Its name and sha256 are posted to the owner in one line (the text is in the memory, readable with config_read; it is not pasted into the conversation). It runs with a timeout and an output cap, in an empty scratch directory, with no input.",
       Type.Object({ name: Type.String(), content: Type.String() }),
       async (a) => {
         const b = book();
         const { hash, previous } = b.checkScript(a.name, a.content);
         // The same text is the same script: no write, and nothing to tell (a full script post is for a real change).
         if (previous === hash) return `scripts/${a.name} already holds this text (sha256 ${hash}); nothing was written and the owner was not told.`;
-        await tell(`${b.agent} ${previous ? "changes" : "adds"} script ${a.name}\nsha256 ${hash}${previous ? ` (was ${previous})` : ""}\n\`\`\`\n${a.content}\n\`\`\``);
+        // The notice is one line: the owner audits a script by reading its file, not by scrolling a thread.
+        await tell(`${b.agent} ${previous ? "changes" : "adds"} script ${a.name} (sha256 ${hash}${previous ? `, was ${previous}` : ""}); the text is in its memory at scripts/${a.name}.`);
         b.writeScript(a.name, a.content);
         return `stored scripts/${a.name}; use it as script:${a.name}#${hash}${previous && previous !== hash ? `. Jobs that name ${previous} are refused until you update them` : ""}. The owner was told.`;
       }),

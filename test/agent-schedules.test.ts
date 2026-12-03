@@ -199,7 +199,7 @@ describe("script_write and pinned references", () => {
     const h = sha256(SCRIPT);
     expect(r).toBe(`stored scripts/s1.sh; use it as script:s1.sh#${h}. The owner was told.`);
     expect(readFileSync(t.memory.path("scripts/s1.sh"), "utf8")).toBe(SCRIPT);
-    expect(t.matrix.sent[0].body).toBe(`superagent adds script s1.sh\nsha256 ${h}\n\`\`\`\n${SCRIPT}\n\`\`\``);
+    expect(t.matrix.sent[0].body).toBe(`superagent adds script s1.sh (sha256 ${h}); the text is in its memory at scripts/s1.sh.`);
   });
 
   it("a job must name the script's current hash; changing the script gives a new hash and says what it was", async () => {
@@ -213,7 +213,7 @@ describe("script_write and pinned references", () => {
     const next = "#!/bin/sh\necho changed\n";
     const r = await t.call("script_write", { name: "s1.sh", content: next });
     expect(r).toContain(`Jobs that name ${h} are refused until you update them`);
-    expect(t.matrix.sent.at(-1)!.body).toContain(`changes script s1.sh\nsha256 ${sha256(next)} (was ${h})`);
+    expect(t.matrix.sent.at(-1)!.body).toContain(`changes script s1.sh (sha256 ${sha256(next)}, was ${h})`);
   });
 
   it("refuses a bad name, a text without an interpreter line, and one that is too large", async () => {

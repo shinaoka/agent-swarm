@@ -1066,8 +1066,9 @@ report   = "on-change"
   from the agent itself (in its memory's `scripts/`). Whatever its source:
   - it is pinned by the hash of its content; a changed script is a new
     script;
-  - when an agent adds or changes one, its full text is posted to the
-    owner, so nothing is swapped silently;
+  - when an agent adds or changes one, the owner is told in one line (its name
+    and sha256); the text stays in the agent's memory, where the owner reads
+    it — nothing is swapped silently, and no thread is filled with code;
   - it runs with a timeout, a cap on its output, in a scratch directory,
     and every run is logged;
   - the owner removes it by saying so, or by reverting the agent's memory.
