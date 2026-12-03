@@ -599,6 +599,7 @@ export class LeadDaemon {
         edit: (r, k, n, a) => this.gh.edit(r, k, n, a), close: (r, k, n, a) => this.gh.close(r, k, n, a), createTag: (r, t, s) => this.gh.createTag(r, t, s), createRelease: (r, t, a) => this.gh.createRelease(r, t, a),
         // Read-only, and about the author rather than the PR: the merge gate asks whether the author is an insider.
         isOutsideContributor: (r, l) => this.gh.isOutsideContributor?.(r, l) ?? Promise.resolve(false),
+        approveRun: (r, id) => this.gh.approveRun?.(r, id) ?? Promise.reject(new Error("this program cannot approve runs")),
       },
       reader: { prDiff: (r, n) => this.gh.prDiff(r, n), prDiscussion: (r, n) => this.gh.prDiscussion(r, n), ciLogs: (r, n) => this.gh.ciLogs(r, n), repoFile: (r, p, ref) => this.gh.repoFile(r, p, ref) },
       repos: this.lead.repos, upstream: this.lead.upstream,

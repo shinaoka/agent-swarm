@@ -10,12 +10,12 @@ import { systemClock } from "../src/util.js";
 
 /** The lead's tools, exactly. Adding one here is a design decision, not a refactor. */
 const LEAD_TOOLS = [
-  "ci_logs", "config_read", "gh", "matrix_read", "matrix_send", "memory_read", "memory_search", "memory_write", "owner_confirm", "pr_merge", "pr_read",
+  "ci_approve", "ci_logs", "config_read", "gh", "matrix_read", "matrix_send", "memory_read", "memory_search", "memory_write", "owner_confirm", "pr_merge", "pr_read",
   "repo_read", "schedule_add", "schedule_list", "schedule_remove", "scratch_read", "scratch_write", "script_write", "subagent_start", "task_add", "task_plan", "task_query", "task_update", "upstream_request", "worker_request", "worker_request_cancel",
 ];
 
 /** What a lead has and the superagent does not: reading code and logs, asking for workers, merging. */
-const LEAD_ONLY = ["ci_logs", "pr_merge", "pr_read", "repo_read", "upstream_request", "worker_request", "worker_request_cancel"];
+const LEAD_ONLY = ["ci_approve", "ci_logs", "pr_merge", "pr_read", "repo_read", "upstream_request", "worker_request", "worker_request_cancel"];
 
 /** What the superagent has and a lead does not: the dispatcher's tools, the only way to start a worker. */
 const SUPERAGENT_ONLY = ["worker_kill", "worker_list", "worker_send", "worker_spawn", "worker_tail"];

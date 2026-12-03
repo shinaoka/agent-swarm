@@ -39,6 +39,8 @@ export interface GithubApi {
    * (a student, a colleague) is an insider and a lead may merge after the review.
    */
   isOutsideContributor?(repo: string, login: string): Promise<boolean>;
+  /** Approve a workflow run a fork's first-time contributor started (`POST /actions/runs/{id}/approve`). */
+  approveRun?(repo: string, runId: string): Promise<void>;
   /** `gh api <path>`: any REST path, for the gates that read branch protection or rulesets. Absent: no gh CLI. */
   apiJson?(path: string): Promise<unknown>;
   releasePublished(repo: string, tag: string): Promise<boolean>;
@@ -161,6 +163,10 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
     return { prs: prs.map((j: any) => toPr(repo, j)), issues: issues.map((j: any) => toIssue(repo, j)) };
   }
   async apiJson(path: string) { return this.ghJson(["api", path]); }
+  async approveRun(repo: string, runId: string) {
+    if (!/^\d+$/.test(runId)) throw new Error(`not a run id: ${runId}`);
+    await this.gh(["api", "-X", "POST", `repos/${checkRepo(repo)}/actions/runs/${runId}/approve`, "--silent"]);
+  }
   async isOutsideContributor(repo: string, login: string) {
     const org = checkRepo(repo).split("/")[0];
     try { await this.gh(["api", `orgs/${org}/members/${encodeURIComponent(login)}`, "--silent"]); return false; } catch { /* not a public member: ask about the history */ }
