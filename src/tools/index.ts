@@ -539,7 +539,7 @@ function matrixAndGh(ctx: ToolContext): AgentTool<any>[] {
   const tools: AgentTool<any>[] = [];
   tools.push(
     mk("matrix_send", "Send a message. `mentions` is required: the Matrix ids to wake, [] for nobody. In the owner room an answer to the owner is posted at the top level (the owner reads the timeline; no `thread`), and a reply to a colleague stays in its thread; in the work room it starts a new thread.",
-      Type.Object({ room: Type.String({ description: '"owner" (the owner\'s conversation: #sir, or the DM this run began in), "sir" (the shared room, whatever this run began in) or "work" (a lead\'s work room, where its job threads are; name `lead` when there are several)' }), lead: opt(Type.String({ description: "with room work: the lead's name (a, or lead:a)" })), thread: opt(Type.String()), reply_to: opt(Type.String({ description: "the event id of the item this answers: the reply goes where that item was (its thread, or the top level)" })), body: Type.String(), mentions: Type.Array(Type.String(), { description: "Matrix user ids this message wakes; [] for nobody" }), needs: NEEDS }),
+      Type.Object({ room: Type.String({ description: '"owner" (the owner\'s conversation: #sir, or the DM this run began in), "sir" (the shared room, whatever this run began in) or "work" (a lead\'s work room, where its job threads are; name `lead` when there are several)' }), ack: opt(Type.Boolean({ description: "this message only says what you are about to do: it is not the answer, so the run still owes one" })), lead: opt(Type.String({ description: "with room work: the lead's name (a, or lead:a)" })), thread: opt(Type.String()), reply_to: opt(Type.String({ description: "the event id of the item this answers: the reply goes where that item was (its thread, or the top level)" })), body: Type.String(), mentions: Type.Array(Type.String(), { description: "Matrix user ids this message wakes; [] for nobody" }), needs: NEEDS }),
       async (a) => {
         const room = roomId(ctx, a.room, a.lead);
         // #sir (and the DM) holds the owner and the superagent only: a colleague is not there to be woken. Handing work over
@@ -570,7 +570,10 @@ function matrixAndGh(ctx: ToolContext): AgentTool<any>[] {
         // show the message in the timeline and again as the thread's root (what looks like a duplicate).
         if (thread && !ctx.inThread && !ctx.colleagueThread && ctx.thread === thread && ctx.wokenRoom === room) thread = undefined;
         const text = await postChecked(ctx, { roomId: room, threadRoot: thread, body: a.body, mentions, needs: a.needs }, a.room === "owner");
-        if (a.room === "owner" && text.startsWith("sent ")) ctx.onOwnerReply();
+        if (a.room === "owner" && text.startsWith("sent ")) {
+          // An acknowledgement opens the run ("on it: …") but does not answer it: the result is still owed.
+          if (a.ack && ctx.onOwnerAck) ctx.onOwnerAck(); else ctx.onOwnerReply();
+        }
         return text + threadNote;
       }),
   );

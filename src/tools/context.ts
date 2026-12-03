@@ -59,7 +59,10 @@ export interface SharedContext {
   /** The program's rules against chatter (a repeated message, an acknowledgement to a colleague). Absent: no such rule applies. */
   guard?: SendGuard;
   /** Called by matrix_send when the owner's room (superagent) or the asker's thread (lead) was written to. */
+  /** The owner was answered: the run's answer guarantee is met. */
   onOwnerReply: () => void;
+  /** The owner was told what is coming, not given the answer: the run may work now, but the answer is still owed. */
+  onOwnerAck?: () => void;
 }
 
 /** What a lead may read and write on GitHub: metadata, comments and labels, issues and PRs, tags and releases. No review, no merge, no diff here. */

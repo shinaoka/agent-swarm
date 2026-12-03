@@ -543,3 +543,18 @@ describe("a question asked twice", () => {
     expect(d.memory.instructions().map((i) => i.event_id)).toEqual(["$q1"]);
   });
 });
+
+describe("an acknowledgement is not the answer", () => {
+  it("a run that only acknowledges still owes an answer, and the program supplies one", async () => {
+    const f = faux();
+    const { d, matrix } = boot(f);
+    // the model sends "on it" as an ack and then stops without doing anything
+    router(f, { parent: [f.call("matrix_send", { room: "owner", body: "on it: checking the publish", mentions: [], ack: true }), f.say("done")] });
+    await d.handleMention(matrix.incoming("$q1", "publish はどうなってますか"));
+    await d.lanes.idle();
+    // the ack went out, and the guarantee still answered (the fallback line), so the owner is not left with silence
+    expect(matrix.sent[0].body).toBe("on it: checking the publish");
+    expect(matrix.sent.length).toBe(2);
+    expect(matrix.sent[1].body).toMatch(/could not answer \$q1|the run ended without a reply|the run failed/);
+  });
+});

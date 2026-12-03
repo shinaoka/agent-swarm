@@ -382,9 +382,16 @@ The rules for a thread:
    or at a limit (turn cap, cost ceiling); after an error the items are also
    recorded as failed.
 
+   **An acknowledgement is not an answer.** A `matrix_send` with `ack: true`
+   opens the run ("on it: …") and satisfies the gate that lets the model work,
+   but it does not settle the event: the answer is a send without `ack`. So a
+   run that only acknowledges gets the fallback sentence above, and work that
+   takes more than a minute or two is answered in two phases (what is coming,
+   then the result), while a question is answered in one message.
+
    What this is not: it guarantees that *something* reaches the owner's room
    for each owner event, not that the answer is good or complete. A
-   `matrix_send` of any text answers every event the model had seen. A shutdown
+   `matrix_send` of any text (without `ack`) answers every event the model had seen. A shutdown
    is not an end: events of an interrupted run are read again after the
    restart. If Matrix itself is down the fallback cannot be sent (it is
    logged; the event is then not marked handled after an error, and is not
