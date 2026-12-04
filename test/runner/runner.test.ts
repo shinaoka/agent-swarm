@@ -250,3 +250,11 @@ describe("a turn that produces nothing", () => {
     expect(await code).toBe(1); // the turn was cut, the slot freed
   });
 });
+
+describe("a worker that is never messaged", () => {
+  it("releases its slot instead of holding it", async () => {
+    start({}, { idleStartMs: 150 });
+    await until(() => logs.some((l) => l.startsWith("stopping") && l.includes("no message came within")));
+    expect(await code).toBe(0);
+  });
+});

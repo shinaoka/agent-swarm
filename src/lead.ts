@@ -596,7 +596,12 @@ export class LeadDaemon {
     const ctx: LeadContext = {
       cfg, memory: this.memory, ledger: this.ledger, matrix: this.o.matrix, threadLog: this.threadLog, clock: this.clock, runId: id, thread, replyRoom: roomOf, dmRoom: first.find((i) => i.dm)?.roomId, schedules: this.book, guard: this.guard,
       actor: `lead:${this.lead.id}`, workRoom: this.lead.workRoom ?? cfg.project.matrix.workRoom, workerAlive: this.world.workerAlive ? async (n: string) => !!(await this.world.workerAlive!(n)) : undefined,
-      workerPort: this.o.workers && { list: () => this.o.workers!.leadWorkers(), tail: this.o.workers.tail, kill: this.o.workers.kill },
+      // Bound: a method reference would lose the client's `this` (`this.call is not a function`, issue #33).
+      workerPort: this.o.workers && {
+        list: () => this.o.workers!.leadWorkers(),
+        ...(this.o.workers.tail ? { tail: (a: { name: string; lines?: number }) => this.o.workers!.tail!(a) } : {}),
+        ...(this.o.workers.kill ? { kill: (a: { name: string }) => this.o.workers!.kill!(a) } : {}),
+      },
       // Narrowed on purpose: reads, comments, labels, issues, PRs, tags and releases; not the whole client (no review, no merge).
       gh: {
         pr: (r, n) => this.gh.pr(r, n), issue: (r, n) => this.gh.issue(r, n), listOpen: (r) => this.gh.listOpen(r), comment: (r, n, b) => this.gh.comment(r, n, b),

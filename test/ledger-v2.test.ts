@@ -634,3 +634,17 @@ describe("a dropped child does not block its umbrella for ever, and a parent mus
     expect(() => l.setFields("p1.2", { parent: "p1.1" }, "lead:demo")).not.toThrow();
   });
 });
+
+describe("a step created after its condition happened (#34)", () => {
+  it("settles instead of sitting in todo for ever", async () => {
+    const gh = new FakeGh();
+    gh.prs.set(7, { number: 7, state: "merged", repo: "org/repo" } as any);
+    const l = new Ledger(tmp(), () => T0, { scope: "superagent" });
+    const world = { gh, packages: { published: async () => false }, gate: async () => 0 } as any;
+    l.createPlan({ title: "p", steps: [{ title: "the PR that already merged", done_when: { type: "pr_merged", repo: "org/repo", pr: 7 } }] }, "superagent");
+    expect(l.step("p1.1")!.state).toBe("todo");
+    await settleSteps(l, world);
+    expect(l.step("p1.1")!.state).toBe("done"); // settled although it never started
+    expect(l.step("p1.1")!.done_when).toMatchObject({ type: "pr_merged", pr: 7 });
+  });
+});

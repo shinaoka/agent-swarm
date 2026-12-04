@@ -108,6 +108,10 @@ export async function settleSteps(ledger: Ledger, world: World): Promise<Step[]>
     return true;
   };
   for (const s of [...ledger.steps({ state: "active" }), ...ledger.steps({ state: "waiting" }), ...ledger.steps({ state: "needs_owner" })]) await settle(s);
+  // A step whose condition already holds settles whether it ever started: created after the fact (an issue that was
+  // already closed, a PR that was already merged) is exactly the case that used to sit in `todo` for ever (#34). Last,
+  // so a parent that waits on children sees them settled first.
+  for (const s of ledger.steps({ state: "todo" })) await settle(s);
   // A dropped child never completes: the umbrella goes to the owner once for it, and stays there until someone resolves it.
   for (const s of ledger.steps()) {
     if (s.done_when.type !== "children_done" || s.state === "done" || s.state === "dropped" || s.state === "parked" || s.state === "needs_owner") continue;

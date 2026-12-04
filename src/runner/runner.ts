@@ -17,6 +17,8 @@ export interface RunnerOptions {
   turnTimeoutMs?: number;
   /** How long a worker waits for a follow-up after its turn's answer before it releases the slot (default five minutes). */
   releaseAfterMs?: number;
+  /** A worker that receives no message at all this long after starting releases its slot (default fifteen minutes). */
+  idleStartMs?: number;
   /** A turn that has produced no event for this long is reported as blocked (default ten minutes). */
   stallAfterMs?: number;
   /** A turn that has produced no event for this long is cut, and the slot freed (default twice `stallAfterMs`). */
@@ -215,6 +217,13 @@ export class Runner {
 
       const onAbort = () => void finish(0, "it was told to stop.");
       if (signal.aborted) onAbort(); else signal.addEventListener("abort", onAbort, { once: true });
+
+      // A worker that is started and never messaged must not hold its slot: a respawned or freshly prepared worker has no
+      // turn, so the after-turn release timer is never armed. This one is: no message at all for `idleStartMs`.
+      const idleStart = setTimeout(() => {
+        if (!finished && !turn && this.queue.length === 0) void finish(0, `no message came within ${Math.round((this.o.idleStartMs ?? 15 * 60_000) / 60_000)} minutes of starting; the worker is released`);
+      }, this.o.idleStartMs ?? 15 * 60_000);
+      idleStart.unref?.();
 
       void pollRoom(this.matrix, async (ev) => { if (this.accept(ev)) pump(); }, stop.signal, {
         pollTimeoutMs: this.o.pollTimeoutMs, retryMs: this.o.retryMs, maxRetryMs: this.o.maxRetryMs, log: (l) => this.log(`matrix: ${l}`),
