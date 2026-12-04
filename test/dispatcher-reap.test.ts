@@ -75,3 +75,19 @@ describe("a worker whose session vanished", () => {
     expect(book.list().find((w) => w.name === "here-w1")?.endedAt).toBeTruthy();
   });
 });
+
+describe("a machine that cannot be asked", () => {
+  it("is treated as a possible dead server: the worker is started again", async () => {
+    const cfg = parseDispatch(TOML.replace('max_concurrent = { claude = 1, slow = 1 }', 'max_concurrent = { claude = 1 }'));
+    const agentd = new FakeAgentd();
+    const book = new WorkerBook(tmp());
+    const d = new Dispatcher({ cfg, owner: new FakeOwner(), agentd, book, approvals: new Approvals(tmp()), home: tmp() });
+    await d.handle("superagent", "worker_spawn", { kind: "claude", slot: "here-w1", lead: "a", repos: [], step: "p1.1", brief: "b" });
+    expect(agentd.starts).toHaveLength(1);
+    agentd.listFails = true;      // the tmux server died: agentd list cannot answer
+    agentd.running.clear();
+    await d.reconcile();
+    expect(agentd.starts.map((s: any) => s.name)).toEqual(["here-w1", "here-w1"]);
+    expect(book.list().find((w) => w.name === "here-w1")?.respawns).toBe(1);
+  });
+});

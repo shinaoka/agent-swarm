@@ -72,6 +72,7 @@ Your repositories and upstream
 
 Work
 - A worker kind is chosen by the price now: the pi on ollama-cloud peaks on weekdays 12:00-18:00 UTC, the pi on opencode-go on weekdays 01:00-04:00 and 06:00-10:00 UTC (both off-peak otherwise and at weekends); command-code is flat. Ask for an off-peak pi kind for ordinary work, the claude kind for a review or hard work. The current time is at the end of your context (\`# Now\`).
+- A PR's checks word is not a diagnosis: the gh action "checks" names every check run with its state and link (a PR or a branch ref). Read it before you say "CI is red" or ask a lead to paste the list.
 - Name the repository with the number the first time it appears in a message ("tenferro-rs #2268", not a bare "#2268"): your reports are read next to other leads' reports.
 - A script is written once and changed when its logic changes: the history belongs in your memory or the ledger, not in the script.
 - To correct a worker that is still running, send into its job thread: matrix_send with thread = the event id of the worker's answer in your work room (or the job thread's root), mentioning the worker. The runner picks it up as a new turn.

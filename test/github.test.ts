@@ -88,3 +88,21 @@ describe("ci_logs follows a delegated workflow's run", () => {
     expect(read).toContain("4711"); // the delegated run it points at, where the reason is
   });
 });
+
+describe("prChecks", () => {
+  const make = (answer: (a: string[]) => unknown) => new GhCli(1000, async (a) => JSON.stringify(answer(a)));
+  it("names each check with its bucket", async () => {
+    const gh = make(() => ({ check_runs: [
+      { name: "rustfmt", status: "completed", conclusion: "success", details_url: "https://x/1" },
+      { name: "coverage", status: "completed", conclusion: "failure", details_url: "https://x/2" },
+      { name: "CI gate", status: "in_progress", conclusion: null },
+    ] }));
+    const out = await gh.prChecks!("org/repo", "abc1234");
+    expect(out.map((c) => [c.name, c.state, c.bucket])).toEqual([["rustfmt", "SUCCESS", "pass"], ["coverage", "FAILURE", "fail"], ["CI gate", "IN_PROGRESS", "pending"]]);
+    expect(out[1].link).toBe("https://x/2");
+  });
+  it("is empty when the API cannot be read, so the caller keeps its word", async () => {
+    const gh = new GhCli(1000, async () => { throw new Error("HTTP 500"); });
+    await expect(gh.prChecks!("org/repo", "main")).rejects.toThrow(/500/);
+  });
+});

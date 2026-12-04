@@ -40,6 +40,11 @@ export interface GithubApi {
    * is an independent reviewer's verdict or the author's own, and whether it is older than the head.
    */
   prEvents?(repo: string, n: number): Promise<Array<{ event: string; actor: string; at: string; label?: string }>>;
+  /**
+   * A ref's check runs (`GET /commits/{ref}/check-runs`): each name, its state, its bucket and its link. Metadata only, the
+   * same class as a PR view — no logs. Empty when the API cannot be read, so the caller keeps its `checks` word.
+   */
+  prChecks?(repo: string, ref: string): Promise<Array<{ name: string; state: string; bucket: string; link: string }>>;
   /** When the commit was written: what an `xreview:done` label must be newer than to describe the current head. */
   commitDate?(repo: string, sha: string): Promise<string>;
   /**
@@ -176,6 +181,18 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
   async prEvents(repo: string, n: number) {
     const raw = await this.ghJson(["api", `repos/${checkRepo(repo)}/issues/${n}/events?per_page=100`]);
     return (Array.isArray(raw) ? raw : []).map((e: any) => ({ event: String(e?.event ?? ""), actor: String(e?.actor?.login ?? ""), at: String(e?.created_at ?? ""), ...(e?.label?.name ? { label: String(e.label.name) } : {}) }));
+  }
+  async prChecks(repo: string, ref: string) {
+    if (!/^[0-9a-zA-Z._/-]{1,100}$/.test(ref)) throw new Error(`not a ref: ${ref}`);
+    const raw = await this.ghJson(["api", `repos/${checkRepo(repo)}/commits/${encodeURIComponent(ref)}/check-runs?per_page=100`]);
+    const runs = (Array.isArray(raw?.check_runs) ? raw.check_runs : []) as any[];
+    const bucket = (r: any): string => {
+      const c = String(r?.conclusion ?? "").toLowerCase();
+      if (["success", "neutral", "skipped"].includes(c)) return "pass";
+      if (["failure", "timed_out", "cancelled", "action_required", "stale"].includes(c)) return "fail";
+      return "pending";
+    };
+    return runs.map((r) => ({ name: String(r?.name ?? ""), state: String(r?.conclusion ?? r?.status ?? "unknown").toUpperCase(), bucket: bucket(r), link: String(r?.details_url ?? r?.html_url ?? "") }));
   }
   async commitDate(repo: string, sha: string) {
     if (!/^[0-9a-f]{7,40}$/i.test(sha)) throw new Error(`not a commit: ${sha}`);

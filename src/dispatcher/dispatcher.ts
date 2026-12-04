@@ -95,8 +95,18 @@ export class Dispatcher {
       let live: Set<string>;
       try {
         live = new Set((await this.d.agentd.list(machine)).filter((e) => e.state === "running").map((e) => e.name));
-      } catch {
-        continue; // the machine cannot be asked: keep what is known
+      } catch (e) {
+        // "Cannot be asked" is also what a dead tmux server looks like (its socket is gone): nothing is running there.
+        // Try the respawn path for each worker; one that cannot be reached either keeps its record untouched.
+        for (const w of ws) {
+          if (!w.cwd || (w.respawns ?? 0) >= 2) continue;
+          try {
+            await this.d.agentd.spawn(machine, { kind: w.kind, name: w.name, cwd: w.cwd });
+            this.d.book.update(w.name, { respawns: (w.respawns ?? 0) + 1 });
+            this.d.log?.(`respawned ${w.name} on ${machine} after the machine could not be asked (${errText(e)}); its session may be gone`);
+          } catch { /* still unreachable: leave the record alone and try at the next reconcile */ }
+        }
+        continue;
       }
       for (const w of ws) {
         if (live.has(w.name)) continue;
