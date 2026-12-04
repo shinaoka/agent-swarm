@@ -462,14 +462,16 @@ const prMerge = (ctx: LeadContext) =>
       // what the program can check is that a review exists **at this head**, and that a label is not older than the head.
       // The self-label case stays open until each agent has its own account (issue #23 says so).
       const reviewedAtHead = (pr.reviews?.length ? pr.reviews.some((r) => r.commit === pr.headSha) : pr.reviewHeads?.includes(pr.headSha)) === true;
-      // Fresh means "applied after the head was written". Who applied it cannot be checked here (every agent shares one
-      // GitHub account), but when it was applied can — and that is what rsmpi-rt #11 got wrong (labelled 17:14, head
-      // written 17:19). A label the head predates covers an older head, whoever applied it.
-      const labelFresh = labelStanding && (!lastPush || labelled!.at >= lastPush);
-      if (!reviewedAtHead && !labelFresh && !a.why) {
-        const why = !labelStanding ? "no xreview:done label and no review at this head"
-          : `xreview:done was applied at ${labelled!.at} by ${labelled!.actor}, before the head was written (${lastPush}), so it covers an older head`;
-        throw new Error(`refused: ${a.repo}#${a.number} has no review at its current head (${pr.headSha.slice(0, 8)}): ${why}. Get a review at this head, or pass "why" when the owner has said to merge anyway.`);
+      // The project's verdict is a comment ("Verdict: APPROVE / Blocking items: 0 / Head reviewed: <sha>"), and a review
+      // still running cannot post one: requiring it closes the hole that merged tenferro-rs#2912 four minutes before its
+      // review returned CHANGES REQUESTED (#36).
+      const verdicts = await ctx.gh.issueComments?.(a.repo, a.number).catch(() => []) ?? [];
+      const approvedAtHead = verdicts.some((c) => /\bapprove\b/i.test(c.body) && c.at >= (lastPush || "") && (!lastPush || c.at >= lastPush));
+      // A label is not a verdict — the merge gate is the verdict comment at the head, and only that (#36: the label was
+      // fresh and self-applied, the review landed four minutes after the merge and asked for changes). The label stays as
+      // a hint; `labelStanding` is still computed for the message below.
+      if (!approvedAtHead && !a.why) {
+        throw new Error(`refused: ${a.repo}#${a.number} has no APPROVE verdict comment at its current head (${pr.headSha.slice(0, 8)}; ${verdicts.length} comment(s) read as verdicts, ${verdicts.length} comments in all). A review that is still running has not judged this head — wait for its verdict, or pass "why" when the owner has said to merge anyway.`);
       }
       }
       return ctx.merges.merge({ repo: a.repo, pr: a.number });

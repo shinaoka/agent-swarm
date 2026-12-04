@@ -260,23 +260,26 @@ describe("what the lead's tools can do", () => {
     await expect(call(ctx, "pr_merge", { repo: "org/repo-a", number: 5 })).rejects.toThrow(/outside contributor/);
     // an insider (a student who has contributed before) may merge after the review
     gh.prs.set(9, { number: 9, author: "lingrui96", labels: [], headSha: "h1", reviewHeads: ["h1"] } as any);
+    gh.comments.set(9, [{ author: "reviewer", at: "2026-12-03T10:00:00Z", body: "Verdict: APPROVE\nBlocking items: 0" }]);
     expect((await call(ctx, "pr_merge", { repo: "org/repo-a", number: 9 })).content[0].text).toBe("merged");
     // a review still requested
     gh.prs.set(6, { number: 6, author: "shinaoka", labels: ["xreview:requested"], headSha: "h1", reviewHeads: ["h1"] } as any);
     await expect(call(ctx, "pr_merge", { repo: "org/repo-a", number: 6 })).rejects.toThrow(/xreview:requested/);
     // a review at an older head
     gh.prs.set(7, { number: 7, author: "shinaoka", labels: [], headSha: "h2", reviewHeads: ["h1"] } as any);
-    await expect(call(ctx, "pr_merge", { repo: "org/repo-a", number: 7 })).rejects.toThrow(/no review at its current head/);
-    // a review at the head: it merges
+    await expect(call(ctx, "pr_merge", { repo: "org/repo-a", number: 7 })).rejects.toThrow(/no APPROVE verdict comment at its current head/);
+    // a review at the head, with its APPROVE verdict: it merges
+    gh.comments.set(8, [{ author: "reviewer", at: "2026-12-03T10:00:00Z", body: "Verdict: APPROVE\nBlocking items: 0" }]);
     gh.prs.set(8, { number: 8, author: "shinaoka", labels: [], headSha: "h1", reviewHeads: ["h1"] } as any);
     expect((await call(ctx, "pr_merge", { repo: "org/repo-a", number: 8 })).content[0].text).toBe("merged");
     // rsmpi-rt #11: the label was applied at 17:14 and the head written at 17:19 — it covers an older head
     gh.prs.set(10, { number: 10, author: "bschindler37", labels: ["xreview:done"], headSha: "h3", reviewHeads: [] } as any);
     gh.events.set(10, [{ event: "labeled", actor: "bschindler37", at: "2026-12-03T17:14:15Z", label: "xreview:done" }]);
     gh.dates.set("h3", "2026-12-03T17:19:40Z");
-    await expect(call(ctx, "pr_merge", { repo: "org/repo-a", number: 10 })).rejects.toThrow(/before the head was written/);
+    await expect(call(ctx, "pr_merge", { repo: "org/repo-a", number: 10 })).rejects.toThrow(/no APPROVE verdict comment/);
     // koushi #2282: the label came after the head, applied by the one account every agent shares — it merges
     gh.prs.set(11, { number: 11, author: "shinaoka", labels: ["xreview:done"], headSha: "h4", reviewHeads: [] } as any);
+    gh.comments.set(11, [{ author: "reviewer", at: "2026-12-03T21:50:00Z", body: "Verdict: APPROVE\nBlocking items: 0\nHead reviewed: h4" }]);
     gh.events.set(11, [{ event: "labeled", actor: "shinaoka", at: "2026-12-03T21:42:49Z", label: "xreview:done" }]);
     gh.dates.set("h4", "2026-12-03T21:37:10Z");
     expect((await call(ctx, "pr_merge", { repo: "org/repo-a", number: 11 })).content[0].text).toBe("merged");
@@ -284,7 +287,7 @@ describe("what the lead's tools can do", () => {
     gh.prs.set(12, { number: 12, author: "shinaoka", labels: ["xreview:done"], headSha: "h5", reviewHeads: [] } as any);
     gh.events.set(12, [{ event: "labeled", actor: "reviewer", at: "2026-12-03T17:00:00Z", label: "xreview:done" }]);
     gh.dates.set("h5", "2026-12-03T17:10:00Z");
-    await expect(call(ctx, "pr_merge", { repo: "org/repo-a", number: 12 })).rejects.toThrow(/before the head was written/);
+    await expect(call(ctx, "pr_merge", { repo: "org/repo-a", number: 12 })).rejects.toThrow(/no APPROVE verdict comment/);
     // the owner said to merge anyway: "why" is the exception, recorded by the caller
     expect((await call(ctx, "pr_merge", { repo: "org/repo-a", number: 7, why: "the owner said so" })).content[0].text).toBe("merged");
   });
@@ -392,5 +395,17 @@ describe("the steps view is a list, not a dump", () => {
     expect(JSON.stringify(list).length).toBeLessThan(500);
     const one = JSON.parse((await callTool(ctx, "task_query", { view: "steps", step: "p1.2" })).content[0].text);
     expect(one.notes).toHaveLength(3000);                             // the detail is asked for by id
+  });
+});
+
+describe("a merge without a verdict at the head (#36)", () => {
+  it("is refused when the only review is a COMMENTED one and the lead labelled it itself", async () => {
+    const ctx = leadCtx({ merges: { merge: async () => "merged" } });
+    const gh = ctx.gh as FakeGh;
+    // the incident: a big PR, a COMMENTED review that says it is not an approval, the lead's own xreview:done, and a
+    // cross-review still running (it posted CHANGES REQUESTED four minutes after the merge)
+    gh.prs.set(20, { number: 20, author: "shinaoka", labels: ["xreview:done"], headSha: "h9", reviewHeads: ["h9"], reviews: [{ author: "shinaoka", state: "COMMENTED", commit: "h9", at: "2026-12-04T12:36:30Z" }] } as any);
+    gh.events.set(20, [{ event: "labeled", actor: "shinaoka", at: "2026-12-04T12:45:00Z", label: "xreview:done" }]);
+    await expect(callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 20 })).rejects.toThrow(/no APPROVE verdict comment/);
   });
 });

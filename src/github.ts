@@ -345,13 +345,20 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
 /** crates.io, npm and PyPI, by their public JSON endpoints. */
 export class HttpRegistry implements PackageRegistry {
   async published(registry: string, name: string, version: string): Promise<boolean> {
+    // The same registry has several names in the wild: an agent that writes "crates.io" (as the site is called) meant
+    // crates, and the lookup used to fail silently for six steps on 2026-12-04 (#37).
+    const aliases: Record<string, string> = {
+      "crates": "crates", "crates.io": "crates", "cargo": "crates", "rust": "crates",
+      "npm": "npm", "npmjs": "npm", "npmjs.com": "npm", "node": "npm",
+      "pypi": "pypi", "python": "pypi", "pip": "pypi",
+    };
     const urls: Record<string, string> = {
       crates: `https://crates.io/api/v1/crates/${encodeURIComponent(name)}/${encodeURIComponent(version)}`,
       npm: `https://registry.npmjs.org/${encodeURIComponent(name)}/${encodeURIComponent(version)}`,
       pypi: `https://pypi.org/pypi/${encodeURIComponent(name)}/${encodeURIComponent(version)}/json`,
     };
-    const url = urls[registry];
-    if (!url) throw new Error(`unsupported registry: ${registry}`);
+    const url = urls[aliases[registry.toLowerCase().trim()] ?? ""];
+    if (!url) throw new Error(`unsupported registry: ${registry} (known: crates, npm, pypi and their aliases)`);
     const r = await fetch(url, { headers: { "user-agent": "agent-swarm" } });
     return r.ok;
   }
