@@ -306,3 +306,44 @@ function instructions(factsDir: string | null, clones: Clone[]): string {
     "",
   ].join("\n");
 }
+
+/**
+ * Keep the work a killed worker leaves behind: its slot directory is archived (unpushed work only, without build output)
+ * exactly as `prepare` would archive it before a new job takes the slot. `kill` used to lose it.
+ *
+ * Returns a one-line note: where the work went, or that there was nothing to keep.
+ */
+export function archiveSlotDir(o: { slotDir: string; root: string; slot: string; git: Git; now?: Date }): string {
+  if (!existsSync(o.slotDir) && !isLink(o.slotDir)) return " (no slot directory to keep)";
+  const trash = join(o.root, ".trash");
+  const archive = join(o.root, ".archive");
+  mkdirSync(trash, { recursive: true });
+  mkdirSync(archive, { recursive: true });
+  const held = join(trash, `${o.slot}-${randomBytes(6).toString("hex")}`);
+  try { renameSync(o.slotDir, held); } catch (e) { return ` (the slot directory could not be set aside: ${(e as Error).message})`; }
+  try {
+    makeWritable(held);
+    const leftovers = findLeftovers(held, o.git);
+    if (!leftovers.length) { rmSync(held, { recursive: true, force: true }); return " (nothing unpushed in its slot)"; }
+    for (const l of leftovers) {
+      const p = join(held, l.dir);
+      if (!isGitDir(p)) continue;
+      try {
+        for (const rel of o.git(["ls-files", "--others", "--ignored", "--exclude-standard", "--directory"], { cwd: p }).split("\n")) {
+          if (rel && IGNORED_OK.test(rel)) rmSync(join(p, rel), { recursive: true, force: true });
+        }
+      } catch { /* keep as it is */ }
+    }
+    let job = "unknown";
+    try { job = String(JSON.parse(readFileSync(join(held, ".agent/job.json"), "utf8")).job ?? "unknown"); } catch { /* none */ }
+    if (!JOB_RE.test(job)) job = "unknown";
+    const base = join(archive, `${o.slot}-${job}-${isoDate(o.now ?? new Date())}`);
+    let path = base;
+    for (let n = 2; existsSync(path); n++) path = `${base}-${n}`;
+    renameSync(held, path);
+    return ` (its unpushed work was kept at ${path})`;
+  } catch (e) {
+    try { renameSync(held, o.slotDir); } catch { /* leave it in .trash */ }
+    return ` (the slot could not be archived: ${(e as Error).message})`;
+  }
+}

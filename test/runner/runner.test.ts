@@ -243,9 +243,9 @@ describe("a turn that produces nothing", () => {
     start({}, { stallAfterMs: 120, stallHardMs: 300 });
     await until(() => hs.syncQueries.length >= 2);
     hs.add(LEAD, thread("HANG please"), "$m1");
-    await until(() => logs.some((l) => l.includes("no output for")), 2000);
+    await until(() => logs.some((l) => l.includes("no output for")));
     expect(logs.some((l) => l.includes("the turn looks blocked in a tool"))).toBe(true);
-    await until(() => logs.some((l) => l.startsWith("stopping") && l.includes("blocked in a tool")), 3000);
+    await until(() => logs.some((l) => l.startsWith("stopping") && l.includes("blocked in a tool")));
     expect(hs.sent.some((c) => c.body.includes("No output for"))).toBe(true);
     expect(await code).toBe(1); // the turn was cut, the slot freed
   });

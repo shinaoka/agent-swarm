@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { execGit, prepareSlot, PrepareRefused, type Git } from "./prepare.js";
+import { archiveSlotDir, execGit, prepareSlot, PrepareRefused, type Git } from "./prepare.js";
 import type { Command } from "./args.js";
 import { DiskRecord } from "./record.js";
 import { Tmux, TMUX_CONF, type Pane } from "./tmux.js";
@@ -156,7 +156,12 @@ export class Agentd {
     if (!(await this.d.tmux.panes()).some((p) => p.name === name)) throw new Refused(`no such worker ${name}`);
     await this.d.tmux.kill(name);
     this.d.record.markKilled(name);
-    return `killed ${name}\n`;
+    // Killing a worker must not throw its work away: the slot is archived the same way a new job archives it before it
+    // takes the slot (unpushed work only, no build output). The note says where, so the lead can pick it up.
+    const root = resolve(this.d.home ?? homedir(), "projects", "workers");
+    const slotDir = join(root, name);
+    const kept = archiveSlotDir({ slotDir, root, slot: name, git: this.d.git ?? execGit, now: this.d.now?.() });
+    return `killed ${name}${kept}\n`;
   }
 }
 

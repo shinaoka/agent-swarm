@@ -130,7 +130,9 @@ describe("tail, send, kill", () => {
     expect((await agentd("tail", "w2")).code).toBe(0);
     expect((await agentd("tail", "w2")).stdout).not.toContain("not in tmux any more");
     expect(await agentd("send", "w2", "hi")).toMatchObject({ code: 0 });
-    expect(await agentd("kill", "w2")).toMatchObject({ code: 0, stdout: "killed w2\n" });
+    const killed = await agentd("kill", "w2");
+    expect(killed.code).toBe(0);
+    expect(killed.stdout).toContain("killed w2"); // and a note about what happened to its slot
     expect(JSON.parse((await agentd("list", "--json")).stdout)).toEqual([]);
   });
 
