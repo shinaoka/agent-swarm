@@ -22,6 +22,8 @@ export interface CustomModel {
   cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
   /** Time bands (UTC) with their own rates, e.g. an off-peak discount; outside them `cost` applies. */
   costWindows?: CostWindow[];
+  /** Extra request headers the endpoint requires (a gateway's routing header, say). */
+  headers?: Record<string, string>;
 }
 
 /** `[matrix.appservice]`: the project's own homeserver, which pushes events to this program. */
@@ -191,7 +193,19 @@ function parseCustom(c: any): CustomModel {
     input,
     cost: { input: num(cost.input, "cost.input", 0), output: num(cost.output, "cost.output", 0), cacheRead: num(cost.cache_read, "cost.cache_read", 0), cacheWrite: num(cost.cache_write, "cost.cache_write", 0) },
     ...(cost.windows !== undefined ? { costWindows: parseCostWindows(cost.windows) } : {}),
+    ...(c.headers !== undefined ? { headers: parseHeaders(c.headers) } : {}),
   };
+}
+
+/** `[models.custom.headers]`: literal request headers (string keys and values). */
+function parseHeaders(v: unknown): Record<string, string> {
+  if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error("config: models.custom.headers must be a table of strings");
+  const out: Record<string, string> = {};
+  for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+    if (typeof val !== "string") throw new Error(`config: models.custom.headers.${k} must be a string`);
+    out[k] = val;
+  }
+  return out;
 }
 
 /** `[[models.custom.cost.windows]]`: `from`/`to` are UTC times ("HH:MM"); a window with `to` <= `from` wraps midnight. */

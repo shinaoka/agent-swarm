@@ -20,6 +20,7 @@ export function buildCustomModel(c: CustomModel, env: NodeJS.ProcessEnv = proces
   const m: Model<any> = {
     id: c.model, name: c.model, api: c.api as any, provider: c.provider, baseUrl: c.baseUrl,
     reasoning: c.reasoning, input: c.input, cost: c.cost, contextWindow: c.contextWindow, maxTokens: c.maxTokens,
+    ...(c.headers ? { headers: c.headers } : {}),
   };
   keyEnv.set(m, c.apiKeyEnv);
   return m;

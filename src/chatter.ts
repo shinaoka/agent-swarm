@@ -43,7 +43,7 @@ export const normalize = (body: string): string => withoutMentions(body).toLower
  * and the sender a run. The agents wrote dozens of these ("info only, no action", "already done in the lane", "nothing
  * to do") in one afternoon. A result, a question or a correction is not caught here.
  */
-const NOTHING_TO_DO = /(?:^|\n)\s*(?:[-*]\s*)?(?:info(?:rmation)? only[,: ]|no action (?:needed|required)|nothing (?:to do|left|for you)|already (?:done|merged|running|served)|lane (?:is )?not empty|this is a no-op|nothing else (?:to|for))/i;
+const NOTHING_TO_DO = /(?:^|\n)\s*(?:[-*]\s*)?(?:info(?:rmation)? only[,: ]|no action (?:needed|required)|nothing (?:to do|left|for you|else to add)|already (?:done|merged|running|served)|lane (?:is )?not empty|this is a no-op|nothing else (?:to|for)|checked\b[^\n]{0,120}\b(?:it holds|nothing(?: else)? (?:to|needs?)))/i;
 
 export function isNothingToDo(body: string): boolean {
   const t = withoutMentions(body).replace(/\s+/g, " ").trim();

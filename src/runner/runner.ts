@@ -126,7 +126,10 @@ export class Runner {
         cli.kill();
         const x = await cli.exit;
         this.log(`stopping (exit ${code}): ${message}`);
-        await this.post(`The worker stopped: ${message}${note(x)}`, true);
+        // A routine release is not news for the lead (it already read the answer, and the slot frees itself): posted
+        // without a mention, so it does not wake anyone. A turn that ended in an error does wake the lead.
+        const routine = /no message came within/.test(message);
+        await this.post(`The worker stopped: ${message}${note(x)}`, !routine);
         resolve(code);
       };
 

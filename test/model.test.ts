@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseProject } from "../src/config.js";
-import { customApiKey, resolveModel } from "../src/model.js";
+import { buildCustomModel, customApiKey, resolveModel } from "../src/model.js";
 
 const base = `name = "d"
 [matrix]
@@ -80,5 +80,18 @@ describe("resolveModel without [models.custom]", () => {
   it("throws for an unknown spec", () => {
     expect(() => resolveModel("ollama-cloud/glm-5.3-flash")).toThrow('unknown model "ollama-cloud/glm-5.3-flash"');
     expect(() => resolveModel("nonsense")).toThrow("unknown model");
+  });
+});
+
+describe("a custom model's extra headers", () => {
+  it("are carried on the Model the transport builds", () => {
+    const custom = {
+      provider: "opencode-go", model: "deepseek-v4.1-flash", api: "openai-completions", baseUrl: "https://opencode.ai/inference/go/openai/v1",
+      apiKeyEnv: "OPENCODE_GO_API_KEY", contextWindow: 1000, maxTokens: 100, reasoning: false, input: ["text"] as ("text" | "image")[],
+      cost: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, headers: { "x-opencode-session": "agent-swarm" },
+    };
+    const m: any = buildCustomModel(custom as any, { OPENCODE_GO_API_KEY: "k" } as any);
+    expect(m.headers).toEqual({ "x-opencode-session": "agent-swarm" });
+    expect(m.baseUrl).toBe("https://opencode.ai/inference/go/openai/v1");
   });
 });

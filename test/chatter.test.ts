@@ -74,3 +74,11 @@ describe("a message that only says there is nothing to do", () => {
     expect(g.check({ roomId: "!w:x", body: "Is the slot free? No action needed if it is.", mentions: ["@lead-a:x"] })).toEqual({ ok: true }); // a question is not a status
   });
 });
+
+describe("a check that found nothing", () => {
+  it("is refused like the other nothing-to-do statuses", () => {
+    const g = new SendGuard({ clock: () => new Date("2026-03-01T10:00:00Z") });
+    expect(g.check({ roomId: "!w:x", body: "Checked your report against the world — it holds, nothing else to say.", mentions: ["@lead-a:x"] })).toMatchObject({ ok: false, kind: "nothing_to_do" });
+    expect(g.check({ roomId: "!w:x", body: "Checked the head: the review covers it; merging now.", mentions: ["@lead-a:x"] })).toEqual({ ok: true });
+  });
+});
