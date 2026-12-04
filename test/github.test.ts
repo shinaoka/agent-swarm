@@ -106,3 +106,14 @@ describe("prChecks", () => {
     await expect(gh.prChecks!("org/repo", "main")).rejects.toThrow(/500/);
   });
 });
+
+describe("issueComments", () => {
+  it("returns the comments with their authors, oldest first", async () => {
+    const gh = new GhCli(1000, async () => JSON.stringify([
+      { user: { login: "a" }, created_at: "2026-12-04T01:00:00Z", body: "first" },
+      { user: { login: "b" }, created_at: "2026-12-04T02:00:00Z", body: "second" },
+    ]));
+    const cs = await gh.issueComments!("org/repo", 7);
+    expect(cs.map((c) => [c.author, c.body])).toEqual([["a", "first"], ["b", "second"]]);
+  });
+});

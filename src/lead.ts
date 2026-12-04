@@ -603,6 +603,7 @@ export class LeadDaemon {
         prEvents: (r, n) => this.gh.prEvents?.(r, n) ?? Promise.resolve([]),
         commitDate: (r, sha) => this.gh.commitDate?.(r, sha) ?? Promise.resolve(""),
         prChecks: (r, ref) => this.gh.prChecks?.(r, ref) ?? Promise.resolve([]),
+        issueComments: (r, n) => this.gh.issueComments?.(r, n) ?? Promise.resolve([]),
       },
       reader: { prDiff: (r, n) => this.gh.prDiff(r, n), prDiscussion: (r, n) => this.gh.prDiscussion(r, n), ciLogs: (r, n) => this.gh.ciLogs(r, n), repoFile: (r, p, ref) => this.gh.repoFile(r, p, ref) },
       repos: this.lead.repos, upstream: this.lead.upstream,

@@ -55,6 +55,11 @@ export interface GithubApi {
   isOutsideContributor?(repo: string, login: string): Promise<boolean>;
   /** Approve a workflow run a fork's first-time contributor started (`POST /actions/runs/{id}/approve`). */
   approveRun?(repo: string, runId: string): Promise<void>;
+  /**
+   * The comments of an issue or a PR (`GET /issues/{n}/comments`), oldest first, with their author and time: the text of
+   * a discussion, which `gh issue view` gives only as a count. Metadata of the conversation, no diffs.
+   */
+  issueComments?(repo: string, n: number, limit?: number): Promise<Array<{ author: string; at: string; body: string }>>;
   /** `gh api <path>`: any REST path, for the gates that read branch protection or rulesets. Absent: no gh CLI. */
   apiJson?(path: string): Promise<unknown>;
   releasePublished(repo: string, tag: string): Promise<boolean>;
@@ -178,6 +183,11 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
     return { prs: prs.map((j: any) => toPr(repo, j)), issues: issues.map((j: any) => toIssue(repo, j)) };
   }
   async apiJson(path: string) { return this.ghJson(["api", path]); }
+  async issueComments(repo: string, n: number, limit = 50) {
+    const raw = await this.ghJson(["api", `repos/${checkRepo(repo)}/issues/${n}/comments?per_page=${Math.min(Math.max(limit, 1), 100)}`]);
+    const list = (Array.isArray(raw) ? raw : []) as any[];
+    return list.map((c) => ({ author: String(c?.user?.login ?? ""), at: String(c?.created_at ?? ""), body: String(c?.body ?? "") }));
+  }
   async prEvents(repo: string, n: number) {
     const raw = await this.ghJson(["api", `repos/${checkRepo(repo)}/issues/${n}/events?per_page=100`]);
     return (Array.isArray(raw) ? raw : []).map((e: any) => ({ event: String(e?.event ?? ""), actor: String(e?.actor?.login ?? ""), at: String(e?.created_at ?? ""), ...(e?.label?.name ? { label: String(e.label.name) } : {}) }));
