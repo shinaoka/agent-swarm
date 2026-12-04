@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { buildLeadTools, buildTools, toolNames, TOOL_TABLE } from "../src/tools/index.js";
+import { buildLeadTools, buildTools, toolNames, TOOL_TABLE, workerTools } from "../src/tools/index.js";
 import { LeadContext, NotAvailableYet, ToolContext } from "../src/tools/context.js";
 import { FakeGh, FakeMatrix, makeConfigDir, tmp } from "./helpers.js";
 import { loadConfig } from "../src/config.js";
@@ -357,5 +357,22 @@ describe("a step's notes carry the progress", () => {
       expect(step?.notes).toContain("46abba64");
     }
     expect(ctx.ledger.step("p1.1")?.notes).toContain("46abba64");
+  });
+});
+
+describe("the brief travels as a file the spawn reads", () => {
+  it("brief_file gives the worker the whole text, and a missing file is refused instead of a silent empty brief", async () => {
+    const ctx = leadCtx();
+    ctx.ledger.createPlan({ title: "p", steps: [{ title: "work", done_when: { type: "pr_merged", repo: "org/repo-a" } }] }, "lead:demo");
+    const long = "STEP 0: fetch.\nSTEP 1: edit.\n" + "y".repeat(2000);
+    const out = JSON.parse((await callTool(ctx, "worker_request", { kind: "claude", repo: "org/repo-a", step: "p1.1", brief: "p1.1 one line", details: long })).content[0].text);
+    const file = ctx.ledger.workerRequests().find((x) => x.id === out.requested)!.details!;
+    const spawned: any[] = [];
+    const tools = workerTools({ spawn: async (a: any) => { spawned.push(a); return "granted"; }, list: async () => "", tail: async () => "", send: async () => "", kill: async () => "" } as any);
+    const spawn = tools.find((t) => t.name === "worker_spawn")!;
+    await spawn.execute("id", { kind: "claude", slot: "mac-w1", lead: "demo", brief_file: file });
+    expect(spawned[0].brief).toBe(long + "\n");
+    await expect(spawn.execute("id", { kind: "claude", slot: "mac-w1", lead: "demo", brief_file: "/nope/missing.md" })).rejects.toThrow(/could not be read/);
+    expect(spawned).toHaveLength(1);
   });
 });

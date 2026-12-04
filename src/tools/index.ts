@@ -680,7 +680,12 @@ function superagentOnly(ctx: ToolContext): AgentTool<any>[] {
 export function briefFromRequest(ledger: { workerRequests(): Array<{ id: string; details?: string }> }, requestId: string): string | undefined {
   const r = ledger.workerRequests().find((x) => x.id === requestId);
   if (!r?.details) return undefined;
-  try { return readFileSync(r.details, "utf8"); } catch { return undefined; }
+  return readBriefFile(r.details);
+}
+
+/** The details file a request message names (`details: <path>`), read by the program: the text never passes the model. */
+export function readBriefFile(path: string): string | undefined {
+  try { return readFileSync(path, "utf8"); } catch { return undefined; }
 }
 
 function subagentTool(ctx: Shared, starter: SubagentStarter, allowRepo: (repo: string) => string, repos?: string[]): AgentTool<any> {
@@ -852,10 +857,16 @@ function scratchAndConfig(ctx: Pick<ToolContext, "cfg" | "scratchDir">): AgentTo
 export function workerTools(w: WorkerPort & { ledger?: { workerRequests(): Array<{ id: string; details?: string }> } }): AgentTool<any>[] {
   return [
     mk("worker_spawn", "Start a worker in the slot you chose. You pick the machine and the slot; the dispatcher checks the request and carries it out, and refuses, with the reason, a slot that is busy, unknown or on a machine that does not match the kind, and a repository that is not the lead's (its upstream is for reading only). It never falls back to another slot. A kind that needs the owner's yes takes the token the owner gave you as `approval`.",
-      Type.Object({ kind: Type.String(), slot: Type.String({ description: "the slot's name, `<host>-wN` (also the worker's name and Matrix account)" }), lead: opt(Type.String({ description: "for a lead's request: the lead's name; the worker is invited to its work room" })), repos: opt(Type.Array(Type.String(), { description: "owner/name of each repository to clone: the lead's own, or its upstream (read only)" })), approval: opt(Type.String({ description: "the owner's approval token, for a kind that needs it" })), step: opt(Type.String({ description: "the lead's step this worker serves, from the request" })), request: opt(Type.String({ description: "the request's event id: the program fills the brief from the details file the lead left, so the long text never passes through you" })), brief: opt(Type.String({ description: "the request's brief, verbatim (omit it when you name a request: the program reads the details file)" })) }),
+      Type.Object({ kind: Type.String(), slot: Type.String({ description: "the slot's name, `<host>-wN` (also the worker's name and Matrix account)" }), lead: opt(Type.String({ description: "for a lead's request: the lead's name; the worker is invited to its work room" })), repos: opt(Type.Array(Type.String(), { description: "owner/name of each repository to clone: the lead's own, or its upstream (read only)" })), approval: opt(Type.String({ description: "the owner's approval token, for a kind that needs it" })), step: opt(Type.String({ description: "the lead's step this worker serves, from the request" })), brief_file: opt(Type.String({ description: "the `details:` path printed in the request message: the program reads that file and the worker gets all of it, so the long text never passes through you" })), request: opt(Type.String({ description: "the request's event id, when it is in your own ledger (a lead's request is not: use brief_file)" })), brief: opt(Type.String({ description: "the request's brief, verbatim (omit it when you name a details file: the program reads it)" })) }),
       (a) => {
-        // The long instructions travel file → dispatcher, not through the model: the request message carried the path.
-        const long = a.request && w.ledger ? briefFromRequest(w.ledger, a.request) : undefined;
+        // The long instructions travel file → dispatcher, not through the model: the request message carried the path
+        // (`details:`). A lead's request is recorded in the lead's ledger, not this one, so the path is the reliable
+        // handle; `request` stays for a request this program recorded itself.
+        const long = (a.brief_file ? readBriefFile(a.brief_file) : undefined)
+          ?? (a.request && w.ledger ? briefFromRequest(w.ledger, a.request) : undefined);
+        if (long === undefined && (a.brief_file || a.request) && !a.brief) {
+          throw new Error(`refused: ${a.brief_file ? `the details file ${a.brief_file} could not be read` : `no details for request ${a.request}`}; pass the full brief instead, and say so, or the worker starts with no instructions`);
+        }
         return w.spawn(long && !a.brief ? { ...a, brief: long } : a);
       }),
     mk("worker_list", "List workers: name, kind, state. By default only the running ones; `all` includes the workers that ended.", Type.Object({ all: opt(Type.Boolean({ description: "include the workers that ended (default: only running)" })) }),
