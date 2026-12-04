@@ -288,7 +288,7 @@ const leadGh = (ctx: LeadContext) =>
     Type.Object({
       action: Type.String(), repo: Type.String(), number: opt(Type.Integer()), body: opt(Type.String()), label: opt(Type.String()),
       title: opt(Type.String()), kind: opt(Type.String({ description: "issue | pr, for edit and close" })), labels: opt(Type.Array(Type.String())),
-      head: opt(Type.String({ description: "pr_create: the branch" })), base: opt(Type.String({ description: "pr_create: the target branch" })), draft: opt(Type.Boolean()), ref: opt(Type.String({ description: "with action checks: a branch or commit, when the question is about a head rather than a PR" })),
+      head: opt(Type.String({ description: "pr_create: the branch" })), base: opt(Type.String({ description: "pr_create: the target branch" })), draft: opt(Type.Boolean()), confirm: opt(Type.Boolean({ description: "release_create: true when you mean to publish" })), ref: opt(Type.String({ description: "with action checks: a branch or commit, when the question is about a head rather than a PR" })),
       reason: opt(Type.String({ description: "close of an issue: completed | not planned" })), tag: opt(Type.String()), sha: opt(Type.String()), prerelease: opt(Type.Boolean()),
     }),
     async (a) => {
@@ -323,7 +323,24 @@ const leadGh = (ctx: LeadContext) =>
         case "edit": { const k = kind(); const r = leadRepo(ctx, a.repo, "write", k === "issue"); await ctx.gh.edit(r, k, need(), { title: a.title, body: a.body }); return "edited"; }
         case "close": { const k = kind(); const r = leadRepo(ctx, a.repo, "write", k === "issue"); await ctx.gh.close(r, k, need(), { reason: a.reason, comment: a.body }); return "closed"; }
         case "tag": { const r = leadRepo(ctx, a.repo, "write"); await ctx.gh.createTag(r, checkTag(req(a.tag, "tag")), req(a.sha, "sha")); return `tag ${a.tag} created`; }
-        case "release": { const r = leadRepo(ctx, a.repo, "write"); return `released ${await ctx.gh.createRelease(r, checkTag(req(a.tag, "tag")), { title: a.title, notes: a.body ?? "", draft: a.draft, prerelease: a.prerelease })}`; }
+        case "release_get": {
+          const r = leadRepo(ctx, a.repo, "read");
+          const rel = await ctx.gh.releaseGet?.(r, checkTag(req(a.tag, "tag")));
+          return text(rel ?? `no release for ${a.tag} in ${r} (or it could not be read)`);
+        }
+        case "releases_list": {
+          const r = leadRepo(ctx, a.repo, "read");
+          const list = await ctx.gh.releasesList?.(r, a.number ?? 20) ?? [];
+          return text(list.length ? list : `no releases in ${r} (or they could not be read)`);
+        }
+        case "release_create": {
+          // A release is a write and it used to be named `release`: an agent that meant to look published an empty one
+          // (#40). The name says create and the flag says the agent means it.
+          if (a.draft !== false && a.confirm !== true) throw new Error("release_create needs confirm: true (this publishes a release)");
+          const r = leadRepo(ctx, a.repo, "write");
+          return `released ${await ctx.gh.createRelease(r, checkTag(req(a.tag, "tag")), { title: a.title, notes: a.body ?? "", draft: a.draft, prerelease: a.prerelease })}`;
+        }
+        case "release": throw new Error("refused: release is create, not read — use release_get / releases_list to look, release_create (with confirm: true) to publish");
         default: throw new Error(`refused: gh action "${a.action}" is not allowed${GH_REFUSED[a.action] ? `: ${GH_REFUSED[a.action]}` : ""}. Allowed: pr, issue, open, comment, label, unlabel, issue_create, pr_create, edit, close, tag, release`);
       }
     });
@@ -462,8 +479,8 @@ const prMerge = (ctx: LeadContext) =>
       // An outside contributor is someone who has never contributed to the organisation (not a member, no merged PR
       // before). A student or colleague who has contributed is an insider: the review gate above is enough for them.
       const outside = pr.author ? await ctx.gh.isOutsideContributor?.(a.repo, pr.author).catch(() => false) : false;
-      if (outside) {
-        throw new Error(`refused: ${a.repo}#${a.number} was opened by ${pr.author}, who has never contributed to ${a.repo.split("/")[0]} before: an outside contributor's first PR is the owner's to merge. Report it and ask.`);
+      if (outside && !a.why) {
+        throw new Error(`refused: ${a.repo}#${a.number} was opened by ${pr.author}, who has never contributed to ${a.repo.split("/")[0]} before: an outside contributor's first PR is the owner's to merge. Report it and ask, or pass "why" with the owner's approval.`);
       }
       // A label is not a verdict: `xreview:done` can be applied by the PR's own author (rsmpi-rt #11), and it does not
       // move when the head moves. It counts only when someone other than the author applied it after the last push. A
@@ -483,11 +500,14 @@ const prMerge = (ctx: LeadContext) =>
       // still running cannot post one: requiring it closes the hole that merged tenferro-rs#2912 four minutes before its
       // review returned CHANGES REQUESTED (#36).
       const verdicts = await ctx.gh.issueComments?.(a.repo, a.number).catch(() => []) ?? [];
+      // The verdict may live in the lead's own ledger rather than as a PR comment (a reviewer that reports in the work
+      // room): `review_passed` already reads it there, and the merge gate reads the same record (#39).
+      const ledgerVerdict = ctx.ledger.verdicts(a.repo, a.number).some((v) => v.head === pr.headSha && v.verdict === "approve" && !v.by.startsWith("lead:"));
       const approvedAtHead = verdicts.some((c) => /\bapprove\b/i.test(c.body) && c.at >= (lastPush || "") && (!lastPush || c.at >= lastPush));
       // A label is not a verdict — the merge gate is the verdict comment at the head, and only that (#36: the label was
       // fresh and self-applied, the review landed four minutes after the merge and asked for changes). The label stays as
       // a hint; `labelStanding` is still computed for the message below.
-      if (!approvedAtHead && !a.why) {
+      if (!approvedAtHead && !ledgerVerdict && !a.why) {
         throw new Error(`refused: ${a.repo}#${a.number} has no APPROVE verdict comment at its current head (${pr.headSha.slice(0, 8)}; ${verdicts.length} comment(s) read as verdicts, ${verdicts.length} comments in all). A review that is still running has not judged this head — wait for its verdict, or pass "why" when the owner has said to merge anyway.`);
       }
       }

@@ -60,6 +60,10 @@ export interface GithubApi {
    * a discussion, which `gh issue view` gives only as a count. Metadata of the conversation, no diffs.
    */
   issueComments?(repo: string, n: number, limit?: number): Promise<Array<{ author: string; at: string; body: string }>>;
+  /** A release as it stands, read-only (see `GhCli.releaseGet`). */
+  releaseGet?(repo: string, tag: string): Promise<{ tag: string; name: string; draft: boolean; prerelease: boolean; created: string; published: string; bodyCharacters: number; assets: Array<{ name: string; size: number }>; url: string } | undefined>;
+  /** A repository's releases, newest first. */
+  releasesList?(repo: string, limit?: number): Promise<Array<{ tag: string; draft: boolean; prerelease: boolean; published: string; assets: number }>>;
   /** `gh api <path>`: any REST path, for the gates that read branch protection or rulesets. Absent: no gh CLI. */
   apiJson?(path: string): Promise<unknown>;
   releasePublished(repo: string, tag: string): Promise<boolean>;
@@ -224,6 +228,25 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
   }
   async tagExists(repo: string, tag: string) {
     try { await this.gh(["api", `repos/${checkRepo(repo)}/git/ref/tags/${encodeURIComponent(tag)}`, "--silent"]); return true; } catch { return false; }
+  }
+  /** A release as it stands, read-only: what a lead needs to check "tag, N assets, non-empty body, not a draft". */
+  async releaseGet(repo: string, tag: string) {
+    try {
+      const r = await this.ghJson(["release", "view", tag, "-R", checkRepo(repo), "--json", "tagName,name,isDraft,isPrerelease,createdAt,publishedAt,body,assets,url"]);
+      return {
+        tag: String(r.tagName ?? tag), name: String(r.name ?? ""), draft: !!r.isDraft, prerelease: !!r.isPrerelease,
+        created: String(r.createdAt ?? ""), published: String(r.publishedAt ?? ""), bodyCharacters: String(r.body ?? "").length,
+        assets: (Array.isArray(r.assets) ? r.assets : []).map((x: any) => ({ name: String(x?.name ?? ""), size: Number(x?.size ?? 0) })),
+        url: String(r.url ?? ""),
+      };
+    } catch { return undefined; }
+  }
+  /** The releases of a repository, newest first, one line each. */
+  async releasesList(repo: string, limit = 20) {
+    try {
+      const r = await this.ghJson(["release", "list", "-R", checkRepo(repo), "--limit", String(Math.min(Math.max(limit, 1), 100)), "--json", "tagName,isDraft,isPrerelease,publishedAt,assets"]);
+      return (Array.isArray(r) ? r : []).map((x: any) => ({ tag: String(x?.tagName ?? ""), draft: !!x?.isDraft, prerelease: !!x?.isPrerelease, published: String(x?.publishedAt ?? ""), assets: Array.isArray(x?.assets) ? x.assets.length : 0 }));
+    } catch { return []; }
   }
   async releasePublished(repo: string, tag: string) {
     try {

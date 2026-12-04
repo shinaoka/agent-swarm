@@ -167,7 +167,7 @@ describe("what the lead's tools can do", () => {
     await call(ctx, "gh", { action: "edit", repo: r, kind: "issue", number: 2, title: "renamed" });
     await call(ctx, "gh", { action: "close", repo: r, kind: "pr", number: 3, reason: "superseded" });
     await call(ctx, "gh", { action: "tag", repo: r, tag: "v1", sha: "abc" });
-    await call(ctx, "gh", { action: "release", repo: r, tag: "v1", body: "notes" });
+    await call(ctx, "gh", { action: "release_create", repo: r, tag: "v1", body: "notes", confirm: true });
     expect(ctx.posted).toEqual([
       "comment 1: hello", "label 1: bug", `unlabel ${r}#1: bug`, `create-issue ${r}: an issue`, `create-pr ${r}: a pr from topic`,
       `edit-issue ${r}#2: renamed`, `close-pr ${r}#3: superseded`, `tag ${r} v1 abc`, `release ${r} v1`,
@@ -179,7 +179,7 @@ describe("what the lead's tools can do", () => {
     const ctx = leadCtx();
     const writes: any[] = [
       { action: "issue_create", title: "t" }, { action: "pr_create", title: "t", head: "h", base: "b" }, { action: "edit", kind: "issue", number: 1, title: "t" },
-      { action: "close", kind: "pr", number: 1 }, { action: "unlabel", number: 1, label: "x" }, { action: "tag", tag: "v", sha: "s" }, { action: "release", tag: "v" },
+      { action: "close", kind: "pr", number: 1 }, { action: "unlabel", number: 1, label: "x" }, { action: "tag", tag: "v", sha: "s" }, { action: "release_create", tag: "v", confirm: true },
     ];
     for (const w of writes) await expect(call(ctx, "gh", { repo: "org/up", ...w })).rejects.toThrow(/refused: org\/up is upstream of this lead and read-only/);
     expect(ctx.posted).toEqual([]);
@@ -253,7 +253,7 @@ describe("what the lead's tools can do", () => {
 
   it("pr_merge uses its port once wired, and refuses the three ways a merge went wrong", async () => {
     const ctx = leadCtx({ merges: { merge: async () => "merged" } });
-    const gh = ctx.gh as FakeGh;
+    const gh = ctx.gh as unknown as FakeGh;
     // an outside contributor's first PR (never a member, never merged before) is the owner's to merge
     gh.outside.add("someone");
     gh.prs.set(5, { number: 5, author: "someone", labels: [], headSha: "h1", reviewHeads: ["h1"] } as any);
@@ -401,11 +401,34 @@ describe("the steps view is a list, not a dump", () => {
 describe("a merge without a verdict at the head (#36)", () => {
   it("is refused when the only review is a COMMENTED one and the lead labelled it itself", async () => {
     const ctx = leadCtx({ merges: { merge: async () => "merged" } });
-    const gh = ctx.gh as FakeGh;
+    const gh = ctx.gh as unknown as FakeGh;
     // the incident: a big PR, a COMMENTED review that says it is not an approval, the lead's own xreview:done, and a
     // cross-review still running (it posted CHANGES REQUESTED four minutes after the merge)
     gh.prs.set(20, { number: 20, author: "shinaoka", labels: ["xreview:done"], headSha: "h9", reviewHeads: ["h9"], reviews: [{ author: "shinaoka", state: "COMMENTED", commit: "h9", at: "2026-12-04T12:36:30Z" }] } as any);
     gh.events.set(20, [{ event: "labeled", actor: "shinaoka", at: "2026-12-04T12:45:00Z", label: "xreview:done" }]);
     await expect(callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 20 })).rejects.toThrow(/no APPROVE verdict comment/);
+  });
+});
+
+describe("the merge gate after #38 and #39", () => {
+  it("lets the owner's written approval waive the first-time contributor rule", async () => {
+    const ctx = leadCtx({ merges: { merge: async () => "merged" } });
+    const gh = ctx.gh as unknown as FakeGh;
+    gh.outside.add("newcomer");
+    gh.prs.set(30, { number: 30, author: "newcomer", labels: [], headSha: "h1", reviewHeads: [] } as any);
+    await expect(callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 30 })).rejects.toThrow(/first PR is the owner's/);
+    // the same PR with the owner's approval in `why`: the exception the rules document
+    gh.comments.set(30, [{ author: "owner-reviewer", at: "2026-12-05T00:00:00Z", body: "Verdict: APPROVE" }]);
+    expect((await callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 30, why: "owner approved at $evt" })).content[0].text).toBe("merged");
+  });
+
+  it("accepts a verdict recorded in the ledger when the reviewer reported in the work room", async () => {
+    const ctx = leadCtx({ merges: { merge: async () => "merged" } });
+    const gh = ctx.gh as unknown as FakeGh;
+    gh.prs.set(31, { number: 31, author: "shinaoka", labels: ["xreview:done"], headSha: "h7", reviewHeads: [] } as any);
+    gh.dates.set("h7", "2026-12-05T00:00:00Z");
+    // no comment on the PR at all; the verdict is a ledger record at the same head
+    ctx.ledger.recordVerdict({ repo: "org/repo-a", pr: 31, head: "h7", verdict: "approve", by: "worker:claude-sonnet", summary: "sound" } as any, "lead:demo");
+    expect((await callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 31 })).content[0].text).toBe("merged");
   });
 });
