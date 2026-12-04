@@ -30,6 +30,20 @@ const posted = () => hs.sent.map((c) => ({ body: c.body, to: c["m.mentions"].use
 beforeEach(async () => { hs = new FakeHomeserver(ROOM, "tok"); await hs.start(); ac = new AbortController(); logs = []; code = undefined; });
 afterEach(async () => { ac.abort(); if (code) await code; await hs.stop(); });
 
+describe("a turn that hits its tool-call limit", () => {
+  it("continues once instead of ending the worker, then carries on with the work", async () => {
+    start();
+    await until(() => hs.syncQueries.length >= 2);
+    hs.add(LEAD, thread("MAXTURNS do the task"), "$m1");
+    // the runner sends a continuation turn: the next turn is a normal one
+    await until(() => logs.some((l) => l.includes("continuing automatically")));
+    expect(logs.some((l) => l.includes("continuing automatically (1/2)"))).toBe(true);
+    await until(() => hs.sent.length >= 1);
+    expect(hs.sent[0].body).toContain("Continue from where you stopped");
+    expect(logs.some((l) => l.startsWith("stopping"))).toBe(false); // the worker was not ended
+  });
+});
+
 describe("runner turns", () => {
   it("a mention from the lead is a turn; the answer is posted mentioning the lead, though the CLI never sends", async () => {
     start();

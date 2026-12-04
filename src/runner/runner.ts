@@ -116,6 +116,8 @@ export class Runner {
       let turn: { timer: NodeJS.Timeout } | null = null;
       let release: NodeJS.Timeout | null = null;
       let finished = false;
+      /** How many times a turn that hit its tool-call limit was continued automatically (bounded). */
+      let continuations = 0;
 
       const finish = async (code: number, message: string, note: (x: CliExit) => string = () => "") => {
         if (finished) return;
@@ -150,6 +152,16 @@ export class Runner {
         clearTimeout(turn.timer);
         turn = null;
         if (!e.ok) {
+          // A turn that hit its own tool-call limit is not a dead session: the work tree and the branch are still there,
+          // and the next turn continues from them. Wasting a whole worker (and the lead's re-request) for a limit the
+          // program can simply raise per turn is the waste; two continuations, then it is a real end.
+          if (/error_max_turns|max turns/i.test(e.text || "") && continuations < 2) {
+            continuations++;
+            this.log(`turn ended at its tool-call limit; continuing automatically (${continuations}/2)`);
+            turn = { timer: setTimeout(() => void finish(1, "a continued turn took longer than its timeout and was cut off", stderrNote), this.o.turnTimeoutMs ?? 30 * 60_000) };
+            cli.sendTurn("Your previous turn ended because it reached the tool-call limit, not because the work was done. Continue from where you stopped: commit what is finished, push the branch, then carry on. Do not start over and do not re-read what you already read.");
+            return;
+          }
           void finish(1, `a turn ended in an error (${e.text || "no detail"})`, stderrNote);
           return;
         }
