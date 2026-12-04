@@ -276,8 +276,9 @@ describe("sending", () => {
   it("reads a message it did not receive, and a thread, from the server", async () => {
     const srv = fakeServer([
       { status: 200, json: { event_id: "$old", sender: "@o:x", origin_server_ts: 7, content: { body: "old", "m.relates_to": { rel_type: "m.thread", event_id: "$r" } } } },
-      { status: 200, json: { chunk: [{ event_id: "$2", sender: "@o:x", origin_server_ts: 3, content: { body: "two" } }, { event_id: "$1", sender: "@o:x", origin_server_ts: 2, content: { body: "one" } }] } },
+      // readThread asks for the root first, then the relations
       { status: 200, json: { event_id: "$r", sender: "@o:x", origin_server_ts: 1, content: { body: "root" } } },
+      { status: 200, json: { chunk: [{ event_id: "$2", sender: "@o:x", origin_server_ts: 3, content: { body: "two" } }, { event_id: "$1", sender: "@o:x", origin_server_ts: 2, content: { body: "one" } }] } },
     ]);
     const { m } = make({ fetch: srv.fetch });
     expect(await m.getMessage("!r:x", "$old")).toEqual({ eventId: "$old", roomId: "!r:x", senderId: "@o:x", timestampMs: 7, body: "old", threadRoot: "$r" });
