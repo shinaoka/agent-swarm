@@ -559,3 +559,20 @@ describe("an acknowledgement is not the answer", () => {
   });
 });
 
+
+describe("an answer posted to #sir counts as the answer", () => {
+  it("a reply with room sir settles the owner's event: no nudge, no 'could not answer' line", async () => {
+    const f = faux();
+    const { d, matrix } = boot(f);
+    router(f, { parent: [
+      f.call("matrix_send", { room: "sir", body: "the limit is 80 turns on sonnet, 120 on opus", mentions: [], reply_to: "$q1" }),
+      f.say("done"),
+    ] });
+    await d.handleMention(matrix.incoming("$q1", "error_max_turnsを増やした方がいいのでは"));
+    await d.lanes.idle();
+    const bodies = matrix.sent.map((s) => s.body);
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]).toContain("80 turns");
+    expect(bodies.join("\n")).not.toMatch(/could not answer|have not been answered/);
+  });
+});

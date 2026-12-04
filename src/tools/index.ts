@@ -604,8 +604,12 @@ function matrixAndGh(ctx: ToolContext): AgentTool<any>[] {
         // A reply to a message the owner wrote at the top level stays at the top level: threading it on that message would
         // show the message in the timeline and again as the thread's root (what looks like a duplicate).
         if (thread && !ctx.inThread && !ctx.colleagueThread && ctx.thread === thread && ctx.wokenRoom === room) thread = undefined;
-        const text = await postChecked(ctx, { roomId: room, threadRoot: thread, body: a.body, mentions, needs: a.needs }, a.room === "owner");
-        if (a.room === "owner" && text.startsWith("sent ")) {
+        // `owner` and `sir` are the same room in practice, and an answer posted there is an answer: the guarantee counts
+        // the room that was written to, not the word the model chose (2026-12-04: a reply sent with room "sir" left the
+        // event unanswered, the program nudged, and the run ended with "the model finished without sending a reply").
+        const answersOwner = ownerRoomCheck || room === ctx.cfg.project.matrix.ownerRoom;
+        const text = await postChecked(ctx, { roomId: room, threadRoot: thread, body: a.body, mentions, needs: a.needs }, answersOwner);
+        if (answersOwner && text.startsWith("sent ")) {
           // An acknowledgement opens the run ("on it: …") but does not answer it: the result is still owed.
           if (a.ack && ctx.onOwnerAck) ctx.onOwnerAck(); else ctx.onOwnerReply();
         }
