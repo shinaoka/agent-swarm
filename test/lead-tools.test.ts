@@ -377,3 +377,20 @@ describe("the brief travels as a file the spawn reads", () => {
     expect(spawned).toHaveLength(1);
   });
 });
+
+describe("the steps view is a list, not a dump", () => {
+  it("returns id, title, state and ball, and one step's notes only when asked by id", async () => {
+    const ctx = leadCtx();
+    ctx.ledger.createPlan({ title: "p", steps: [
+      { title: "done one", done_when: { type: "pr_merged", repo: "org/repo-a" } },
+      { title: "open one", after: ["1"], done_when: { type: "pr_merged", repo: "org/repo-a" } },
+    ] }, "lead:demo");
+    await callTool(ctx, "task_update", { step: "p1.2", to: "waiting", waiting_on: "the review", until: "2030-03-02T00:00:00Z", notes: "x".repeat(3000) });
+    const list = JSON.parse((await callTool(ctx, "task_query", { view: "steps" })).content[0].text);
+    expect(list.map((s: any) => s.step)).toEqual(["p1.1", "p1.2"]);   // open ones only (nothing is done yet)
+    expect(JSON.stringify(list)).not.toContain("xxxx");               // notes are not in the list
+    expect(JSON.stringify(list).length).toBeLessThan(500);
+    const one = JSON.parse((await callTool(ctx, "task_query", { view: "steps", step: "p1.2" })).content[0].text);
+    expect(one.notes).toHaveLength(3000);                             // the detail is asked for by id
+  });
+});

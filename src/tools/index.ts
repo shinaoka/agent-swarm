@@ -848,7 +848,19 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
         const isOpen = (s: Step) => s.state !== "done" && s.state !== "dropped";
         switch (a.view) {
           case "plans": return text(ledger.plans().map((p) => ({ ...p, steps: ledger.steps({ plan: p.id }).map((s) => `${s.id} [${ledger.derive(s).state}] ${s.title}`) })));
-          case "steps": return text(ledger.steps({ plan: a.plan }).map((s) => shown(ledger, s)).filter((s) => !a.state || s.state === a.state));
+          case "steps": {
+            // A list is a list: id, title, state, ball and owner. The notes of every step are what made this view 137k
+            // characters on average (314 MB in one day for one lead, 78M tokens). One step's detail is asked for by id.
+            if (a.step) {
+              const s = ledger.step(a.step);
+              if (!s) throw new Error(`no such step: ${a.step}`);
+              return text({ ...s, ...ledger.derive(s), ...(s.notes && s.notes.length > 4000 ? { notes: s.notes.slice(0, 4000) + "…" } : {}) });
+            }
+            return text(ledger.steps({ plan: a.plan })
+              .map((s) => { const d = ledger.derive(s); return { step: s.id, title: s.title.length > 100 ? `${s.title.slice(0, 100)}…` : s.title, state: d.state, ball: d.ball, owner: s.owner, ...(s.after.length ? { after: s.after } : {}) }; })
+              // open steps by default: a finished step is history, and asking for one state is how history is read.
+              .filter((s) => (a.state ? s.state === a.state : s.state !== "done" && s.state !== "dropped")));
+          }
           case "ball": return text(ledger.steps({ plan: a.plan }).filter(isOpen).map((s) => ({ step: s.id, title: s.title, ...ledger.derive(s) })));
           case "needs_owner": return text([...ledger.steps({ state: "needs_owner" }).map((s) => ({ step: s.id, title: s.title, question: s.question })), ...ledger.plans().filter((p) => p.needs_owner).map((p) => ({ plan: p.id, reason: p.needs_owner }))]);
           case "history": return text(ledger.events().filter((e: any) => !a.step || e.step === a.step || e.step_id === a.step || (e as any).step?.id === a.step).slice(-100));
