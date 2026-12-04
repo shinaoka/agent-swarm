@@ -335,8 +335,8 @@ const leadCiLogs = (ctx: LeadContext) =>
  * again: the answer names the open one.
  */
 const workerRequest = (ctx: LeadContext) =>
-  mk("worker_request", "Ask the superagent for a worker: kind, repository (one of yours), the step it serves (one of your ledger's), its priority (1 is most urgent, default 5) and the brief. Posted in your work room; the superagent's dispatch lane answers there with the worker's name, or a reason and when it will look again. The same request while one is open is not posted twice.",
-    Type.Object({ kind: Type.String(), repo: Type.String(), step: opt(Type.String()), priority: opt(Type.Integer({ minimum: 1, maximum: 9 })), brief: Type.String() }),
+  mk("worker_request", "Ask the superagent for a worker: kind, repository (one of yours), the step it serves (one of your ledger's), its priority (1 is most urgent, default 5), a short brief and, when the instructions are long, `details` with the full text. The program writes `details` to a file and the message carries the path: the superagent judges the brief and never reads the whole thing, while the worker gets all of it. Posted in your work room; the answer comes there in the request's thread.",
+    Type.Object({ kind: Type.String(), repo: Type.String(), step: opt(Type.String()), priority: opt(Type.Integer({ minimum: 1, maximum: 9 })), brief: Type.String({ description: "one line of purpose and at most three points: what the superagent must judge" }), details: opt(Type.String({ description: "the full instructions when they are long (steps, prohibitions, acceptance); written to a file, never into the message" })) }),
     async (a) => {
       leadRepo(ctx, a.repo, "write");
       if (a.step && !ctx.ledger.step(a.step)) throw new LedgerError(`no such step: ${a.step}`);
@@ -357,11 +357,21 @@ const workerRequest = (ctx: LeadContext) =>
       const same = ctx.ledger.workerRequests().find((r) => !r.outcome && r.kind === a.kind && r.repo === a.repo && r.step === a.step && r.priority === priority && r.brief === a.brief);
       if (same) return text({ requested: same.id, duplicate: true, note: "an identical request is still open; the superagent answers it in your work room" });
       const superagent = ctx.superagentId ?? ctx.cfg.project.matrix.accountId;
+      // The long part goes to a file, so the request message stays short and the program hands the file to the worker (the
+      // path is on this machine, where the lead and the dispatcher both run); the superagent judges the brief only.
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+      let details: string | undefined;
+      if (a.details && a.details.trim()) {
+        const dir = ctx.memory.path("reports");
+        mkdirSync(dir, { recursive: true });
+        details = join(dir, `${a.step ?? a.repo.replace(/\//g, "_")}-${stamp}.md`);
+        writeFileSync(details, a.details.endsWith("\n") ? a.details : a.details + "\n");
+      }
       const { eventId } = await ctx.matrix.send({
         roomId: ctx.workRoom ?? ctx.cfg.project.matrix.ownerRoom, mentions: [superagent],
-        body: formatRequest({ lead: ctx.actor.replace(/^lead:/, ""), kind: a.kind, repo: a.repo, step: a.step, priority, brief: a.brief }),
+        body: formatRequest({ lead: ctx.actor.replace(/^lead:/, ""), kind: a.kind, repo: a.repo, step: a.step, priority, brief: a.brief, ...(details ? { details } : {}) }),
       });
-      ctx.ledger.recordWorkerRequest({ id: eventId, kind: a.kind, repo: a.repo, step: a.step, priority, brief: a.brief }, ctx.actor);
+      ctx.ledger.recordWorkerRequest({ id: eventId, kind: a.kind, repo: a.repo, step: a.step, priority, brief: a.brief, ...(details ? { details } : {}) }, ctx.actor);
       return text({ requested: eventId, priority, note: "posted in your work room; the answer comes there, in this request's thread" });
     });
 
@@ -561,7 +571,7 @@ export const dispatchWakeTool = (ctx: Pick<ToolContext, "wakeDispatch">) =>
 
 export function buildTools(ctx: ToolContext): AgentTool<any>[] {
   let tools = Object.values(TOOL_TABLE).flatMap((e) => (e.superagent ? [e.superagent(ctx)] : []));
-  if (ctx.workers) tools.push(workerReportTool(ctx), ...workerTools(ctx.workers));
+  if (ctx.workers) tools.push(workerReportTool(ctx), ...workerTools({ ...ctx.workers, ledger: ctx.ledger }));
   tools.push(dispatchWakeTool(ctx));
   if (ctx.requests) tools.push(...dispatchTools(ctx, ctx.requests));
   // Starting a worker, killing one and answering a request belong to the dispatch lane: in a run woken by the owner (or a
@@ -663,6 +673,16 @@ function superagentOnly(ctx: ToolContext): AgentTool<any>[] {
 }
 
 /** `subagent_start`, with the role's own rule about which repositories may be named. */
+/**
+ * The brief a spawn should carry when it names a request: the request's details file, read by the program. The model
+ * judges the request from its short message and never carries the long text through its own context.
+ */
+export function briefFromRequest(ledger: { workerRequests(): Array<{ id: string; details?: string }> }, requestId: string): string | undefined {
+  const r = ledger.workerRequests().find((x) => x.id === requestId);
+  if (!r?.details) return undefined;
+  try { return readFileSync(r.details, "utf8"); } catch { return undefined; }
+}
+
 function subagentTool(ctx: Shared, starter: SubagentStarter, allowRepo: (repo: string) => string, repos?: string[]): AgentTool<any> {
   return mk("subagent_start", `Hand a review or other judgment to a subagent role (${Object.keys(ctx.cfg.subagents).join(", ") || "none defined"}). Returns at once; the result arrives later as a message in the thread.`,
     Type.Object({ role: Type.String(), task: Type.String({ description: "What to judge and what to look for" }), repo: opt(Type.String()), pr: opt(Type.Integer()) }),
@@ -828,10 +848,15 @@ function scratchAndConfig(ctx: Pick<ToolContext, "cfg" | "scratchDir">): AgentTo
 }
 
 /** The `worker_*` tools: each is a request to the dispatcher, which checks it against the rules of its caller and answers a refusal with its reason. */
-export function workerTools(w: WorkerPort): AgentTool<any>[] {
+export function workerTools(w: WorkerPort & { ledger?: { workerRequests(): Array<{ id: string; details?: string }> } }): AgentTool<any>[] {
   return [
     mk("worker_spawn", "Start a worker in the slot you chose. You pick the machine and the slot; the dispatcher checks the request and carries it out, and refuses, with the reason, a slot that is busy, unknown or on a machine that does not match the kind, and a repository that is not the lead's (its upstream is for reading only). It never falls back to another slot. A kind that needs the owner's yes takes the token the owner gave you as `approval`.",
-      Type.Object({ kind: Type.String(), slot: Type.String({ description: "the slot's name, `<host>-wN` (also the worker's name and Matrix account)" }), lead: opt(Type.String({ description: "for a lead's request: the lead's name; the worker is invited to its work room" })), repos: opt(Type.Array(Type.String(), { description: "owner/name of each repository to clone: the lead's own, or its upstream (read only)" })), approval: opt(Type.String({ description: "the owner's approval token, for a kind that needs it" })), step: opt(Type.String({ description: "the lead's step this worker serves, from the request" })), brief: opt(Type.String({ description: "the request's brief, verbatim: it opens the job's thread in the lead's work room, where the worker reads it" })) }), (a) => w.spawn(a)),
+      Type.Object({ kind: Type.String(), slot: Type.String({ description: "the slot's name, `<host>-wN` (also the worker's name and Matrix account)" }), lead: opt(Type.String({ description: "for a lead's request: the lead's name; the worker is invited to its work room" })), repos: opt(Type.Array(Type.String(), { description: "owner/name of each repository to clone: the lead's own, or its upstream (read only)" })), approval: opt(Type.String({ description: "the owner's approval token, for a kind that needs it" })), step: opt(Type.String({ description: "the lead's step this worker serves, from the request" })), request: opt(Type.String({ description: "the request's event id: the program fills the brief from the details file the lead left, so the long text never passes through you" })), brief: opt(Type.String({ description: "the request's brief, verbatim (omit it when you name a request: the program reads the details file)" })) }),
+      (a) => {
+        // The long instructions travel file → dispatcher, not through the model: the request message carried the path.
+        const long = a.request && w.ledger ? briefFromRequest(w.ledger, a.request) : undefined;
+        return w.spawn(long && !a.brief ? { ...a, brief: long } : a);
+      }),
     mk("worker_list", "List workers: name, kind, state. By default only the running ones; `all` includes the workers that ended.", Type.Object({ all: opt(Type.Boolean({ description: "include the workers that ended (default: only running)" })) }),
       async (a) => {
         const text = await w.list();

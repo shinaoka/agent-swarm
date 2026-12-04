@@ -10,7 +10,10 @@ export interface RequestFields {
   step?: string;
   /** 1 is the most urgent. */
   priority: number;
+  /** One line and the few points the superagent must judge: the details live in a file (see `details`). */
   brief: string;
+  /** Where the full instructions are, as a path on this machine (the lead writes them, the program moves them). */
+  details?: string;
 }
 
 export const DEFAULT_PRIORITY = 5;
@@ -29,7 +32,7 @@ export const withoutMentionPrefix = (body: string): string => body.replace(/^(?:
 export function formatRequest(r: RequestFields): string {
   return [
     REQUEST_HEADER,
-    `lead: ${r.lead}`, `kind: ${r.kind}`, `repo: ${r.repo}`, ...(r.step ? [`step: ${r.step}`] : []), `priority: ${r.priority}`,
+    `lead: ${r.lead}`, `kind: ${r.kind}`, `repo: ${r.repo}`, ...(r.step ? [`step: ${r.step}`] : []), `priority: ${r.priority}`, ...(r.details ? [`details: ${r.details}`] : []),
     "", r.brief,
   ].join("\n");
 }
@@ -47,7 +50,7 @@ export function parseRequest(body: string): RequestFields | undefined {
   const priority = Number(head.get("priority") ?? DEFAULT_PRIORITY);
   const { lead, kind, repo } = { lead: head.get("lead"), kind: head.get("kind"), repo: head.get("repo") };
   if (!lead || !kind || !repo || !Number.isInteger(priority) || priority < 1) return undefined;
-  return { lead, kind, repo, ...(head.get("step") ? { step: head.get("step") } : {}), priority, brief: blank < 0 ? "" : lines.slice(blank + 1).join("\n").trim() };
+  return { lead, kind, repo, ...(head.get("step") ? { step: head.get("step") } : {}), priority, ...(head.get("details") ? { details: head.get("details") } : {}), brief: blank < 0 ? "" : lines.slice(blank + 1).join("\n").trim() };
 }
 
 /** A lead withdraws a request it posted: the step was dropped, or another carrier took the work. */

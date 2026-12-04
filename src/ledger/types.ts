@@ -81,6 +81,8 @@ export interface WorkerRequest {
   /** 1 is the most urgent. */
   priority: number;
   brief: string;
+  /** Where the full instructions are (a file this machine can read); the message carries only the path. */
+  details?: string;
   /** Time of the event that recorded it. */
   requested: string;
   /** Absent while open (nobody answered, or told to wait). */

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { buildLeadTools, buildTools, toolNames, TOOL_TABLE } from "../src/tools/index.js";
 import { LeadContext, NotAvailableYet, ToolContext } from "../src/tools/context.js";
@@ -324,5 +325,22 @@ describe("what the lead's tools can do", () => {
   it("a lead's approval does not satisfy review_passed", () => {
     const ctx = leadCtx();
     expect(() => ctx.ledger.recordVerdict({ repo: "org/repo-a", pr: 1, head: "h", verdict: "approve", by: "lead:demo", findings: [] }, "lead:demo")).toThrow(/a lead does not review/);
+  });
+});
+
+const callTool = (ctx: LeadContext, n: string, args: any) => buildLeadTools(ctx).find((t) => t.name === n)!.execute("id", args) as Promise<any>;
+
+describe("a long brief does not pass through the model", () => {
+  it("worker_request writes it to a file and the message carries only the path", async () => {
+    const ctx = leadCtx();
+    ctx.ledger.createPlan({ title: "p", steps: [{ title: "work", done_when: { type: "pr_merged", repo: "org/repo-a" } }] }, "lead:demo");
+    const long = "STEP 0: fetch and confirm.\nSTEP 1: edit the file.\n" + "x".repeat(3000);
+    const out = JSON.parse((await callTool(ctx, "worker_request", { kind: "claude", repo: "org/repo-a", step: "p1.1", brief: "p1.1: one line", details: long })).content[0].text);
+    const body = (ctx.matrix as any).sent.find((m: any) => m.body.startsWith("dispatch-input: worker-request")).body as string;
+    expect(body).toContain("details: ");
+    expect(body.length).toBeLessThan(600);                       // the message stays short
+    const r = ctx.ledger.workerRequests().find((x) => x.id === out.requested)!;
+    expect(r.brief).toBe("p1.1: one line");
+    expect(readFileSync(r.details!, "utf8")).toBe(long + "\n");  // the text is in a file, whole
   });
 });
