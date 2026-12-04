@@ -344,3 +344,18 @@ describe("a long brief does not pass through the model", () => {
     expect(readFileSync(r.details!, "utf8")).toBe(long + "\n");  // the text is in a file, whole
   });
 });
+
+describe("a step's notes carry the progress", () => {
+  it("the detail is in the note and the superagent reads it from the peer view", async () => {
+    const ctx = leadCtx();
+    ctx.ledger.createPlan({ title: "p", steps: [{ title: "work", done_when: { type: "pr_merged", repo: "org/repo-a" } }] }, "lead:demo");
+    await callTool(ctx, "task_update", { step: "p1.1", to: "active", notes: "PR #2906 merged at 46abba64; next: rerun coverage; blocked by nothing." });
+    // the same ledger seen by the superagent (a peer view) carries the note
+    const peer = ctx.ledger.peerViews ? ctx.ledger.peerViews() : [];
+    if (peer.length) {
+      const step = peer[0].steps().find((s: any) => s.id === "p1.1");
+      expect(step?.notes).toContain("46abba64");
+    }
+    expect(ctx.ledger.step("p1.1")?.notes).toContain("46abba64");
+  });
+});

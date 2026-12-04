@@ -813,7 +813,8 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
             return lines.join("\n");
           }
           // The leads' ledgers are opened as LedgerView: this tool has no way to write them.
-          case "leads": return text(ledger.peerViews().filter((v) => !a.lead || v.scope === a.lead || v.scope === `lead:${a.lead}`).map((v) => ({ lead: v.scope, open: v.steps().filter(isOpen).map((s) => ({ step: s.id, title: s.title, owner: s.owner, ...v.derive(s) })) })));
+          // A lead's step carries its progress in `notes`: the message that announced it is one line, the detail is here.
+          case "leads": return text(ledger.peerViews().filter((v) => !a.lead || v.scope === a.lead || v.scope === `lead:${a.lead}`).map((v) => ({ lead: v.scope, open: v.steps().filter(isOpen).map((s) => ({ step: s.id, title: s.title, owner: s.owner, ...(s.notes ? { notes: s.notes.slice(0, 4000) } : {}), ...v.derive(s) })) })));
           default: throw new Error(`unknown view: ${a.view}`);
         }
       }),
