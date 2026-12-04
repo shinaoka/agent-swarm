@@ -210,7 +210,7 @@ function leadRepo(ctx: LeadContext, repo: string, mode: "read" | "write", issueO
   throw new Error(`refused: ${repo} is not one of this lead's repositories${ctx.upstream.length ? " or its upstream" : ""} (${[...ctx.repos, ...ctx.upstream].join(", ") || "none"})`);
 }
 
-const cap = (s: string, n = 60_000) => (s.length > n ? s.slice(0, n) + "\n[truncated]" : s);
+const cap = (s: string, n = 16_000) => (s.length > n ? `${s.slice(0, n)}\n[truncated: ${s.length - n} more characters. Ask for the one part you need rather than the whole thing.]` : s);
 
 /**
  * A lead writes to Matrix in two ways and nowhere else: a reply in the thread it was woken in (to the room that
@@ -280,7 +280,7 @@ const leadGh = (ctx: LeadContext) =>
       const kind = (): "issue" | "pr" => { if (a.kind !== "issue" && a.kind !== "pr") throw new Error("kind is required: issue or pr"); return a.kind; };
       switch (a.action) {
         case "pr": return text(await ctx.gh.pr(leadRepo(ctx, a.repo, "read"), need()));
-        case "issue": { const iss = await ctx.gh.issue(leadRepo(ctx, a.repo, "read", true), need()); if (iss.body && iss.body.length > 20_000) iss.body = `${iss.body.slice(0, 20_000)}\n[truncated]`; return text(iss); }
+        case "issue": { const iss = await ctx.gh.issue(leadRepo(ctx, a.repo, "read", true), need()); if (iss.body && iss.body.length > 8_000) iss.body = `${iss.body.slice(0, 8_000)}\n[truncated: ${iss.body.length - 8_000} more characters; read the repository file or the comments for the rest]`; return text(iss); }
         case "open": return text(await ctx.gh.listOpen(leadRepo(ctx, a.repo, "read", true)));
         case "checks": {
           const repo = leadRepo(ctx, a.repo, "read", true);
@@ -296,7 +296,7 @@ const leadGh = (ctx: LeadContext) =>
         }
         case "comments": {
           const cs = (await ctx.gh.issueComments?.(leadRepo(ctx, a.repo, "read", true), need()).catch(() => [])) ?? [];
-          return text(cs.length ? { count: cs.length, comments: cs.map((c) => ({ by: c.author, at: c.at, body: c.body.length > 4000 ? c.body.slice(0, 4000) + "…" : c.body })) } : { comments: [], note: "no comments, or they could not be read" });
+          return text(cs.length ? { count: cs.length, comments: cs.map((c) => ({ by: c.author, at: c.at, body: c.body.length > 1500 ? c.body.slice(0, 1500) + `…[${c.body.length - 1500} more]` : c.body })) } : { comments: [], note: "no comments, or they could not be read" });
         }
         case "comment": { const r = leadRepo(ctx, a.repo, "write"); await ctx.gh.comment(r, need(), req(a.body, "body")); return "commented"; }
         case "label": { const r = leadRepo(ctx, a.repo, "write"); await ctx.gh.addLabel(r, need(), req(a.label, "label")); return "labelled"; }
@@ -354,7 +354,7 @@ const leadPrRead = (ctx: LeadContext) =>
     Type.Object({ repo: Type.String(), number: Type.Integer() }),
     async (a) => {
       const repo = leadRepo(ctx, a.repo, "read");
-      return cap(`${JSON.stringify(await ctx.gh.pr(repo, a.number))}\n\n${await ctx.reader.prDiscussion(repo, a.number)}\n\n${await ctx.reader.prDiff(repo, a.number)}`);
+      return cap(`${JSON.stringify(await ctx.gh.pr(repo, a.number))}\n\n${await ctx.reader.prDiscussion(repo, a.number)}\n\n${await ctx.reader.prDiff(repo, a.number)}`, 40_000);
     });
 
 const leadCiLogs = (ctx: LeadContext) =>
@@ -685,14 +685,14 @@ function matrixAndGh(ctx: ToolContext): AgentTool<any>[] {
             const pr = await ctx.gh.pr(repo, need()).catch(() => undefined);
             if (pr) return text({ ...pr, kind: "pr", note: "this number is a pull request: state, checks and merge details come from the PR view" });
             const iss = await ctx.gh.issue(repo, need());
-            if (iss.body && iss.body.length > 20_000) iss.body = `${iss.body.slice(0, 20_000)}\n[truncated]`;
+            if (iss.body && iss.body.length > 8_000) iss.body = `${iss.body.slice(0, 8_000)}\n[truncated: ${iss.body.length - 8_000} more characters]`;
             return text({ ...iss, kind: "issue" });
           }
           case "open": return text(await ctx.gh.listOpen(repo));
           case "comments": {
             const cs = await ctx.gh.issueComments?.(repo, need()).catch(() => []) ?? [];
             if (!cs.length) return text({ repo, number: a.number, comments: [], note: "no comments, or the comments could not be read" });
-            return text({ repo, number: a.number, count: cs.length, comments: cs.map((c) => ({ by: c.author, at: c.at, body: c.body.length > 4000 ? c.body.slice(0, 4000) + "…" : c.body })) });
+            return text({ repo, number: a.number, count: cs.length, comments: cs.map((c) => ({ by: c.author, at: c.at, body: c.body.length > 1500 ? c.body.slice(0, 1500) + `…[${c.body.length - 1500} more]` : c.body })) });
           }
           case "checks": {
             // Which check failed, not just that something did: the metadata a PR view collapses into one word.

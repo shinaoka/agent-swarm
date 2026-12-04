@@ -96,8 +96,12 @@ export function buildContext(d: Pick<SessionDeps, "memory" | "ledger" | "threadL
   return parts.join("\n\n");
 }
 
-/** How many of the room's messages a run sees without asking: enough for a conversation, small enough to stay cheap. */
-export const RECENT_ROOM_MESSAGES = 30;
+/**
+ * How many of the room's messages a run sees without asking: enough for a conversation, small enough to stay cheap.
+ * 20 rather than 30 (2026-12-04): the window is the one part of the prompt that changes every run, so every message in
+ * it is uncached input, and the messages older than this are a search away with matrix_read.
+ */
+export const RECENT_ROOM_MESSAGES = 20;
 
 /** The memory that goes into the system prompt (the fixed prefix), not into the run's own message. */
 export function memoryText(d: { memory: Pick<Memory, "read"> }): { memo: string } {
