@@ -102,6 +102,9 @@ export function checkSpawn(cfg: DispatchConfig, caller: string, req: SpawnReques
 /** Whether `caller` may act on a worker it did not start: it may not. */
 export function checkOwnership(caller: string, w: WorkerRecord | undefined, name: string): Refusal | undefined {
   if (!w) return refuse("unknown_worker", `no worker named ${String(name)}`);
-  if (w.caller !== caller) return refuse("not_your_worker", `worker ${name} was started by another caller`);
+  // The caller that started it, or the lead it works for: a lead has to be able to look at its own worker and, as the
+  // last resort, stop it (it cannot start one, which is the superagent's job).
+  const asLead = caller.startsWith("lead-") ? caller.slice(5) : undefined;
+  if (w.caller !== caller && !(asLead && w.lead === asLead)) return refuse("not_your_worker", `worker ${name} was started by another caller`);
   return undefined;
 }

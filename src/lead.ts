@@ -93,8 +93,12 @@ export interface LeadOptions {
   merges?: MergePort;
   /** Whether one of the lead's workers still runs. Absent (and no `workers`): the dead-worker rows of the ledger are not live for a lead. */
   workerAlive?: World["workerAlive"];
-  /** The table of the workers that work for this lead (`name kind state ...` per line; the dispatcher's `lead_workers`): `workerAlive` reads it, at most every ten seconds. */
-  workers?: { leadWorkers(): Promise<string> };
+  /**
+   * The workers that work for this lead: the table (`lead_workers`), and the last resort of looking at one (`tail`) or
+   * stopping it (`kill`). A lead starts none of them — that is the superagent's job — but it owns their steps, so it must
+   * be able to see a stuck one and end it instead of waiting for a round trip.
+   */
+  workers?: { leadWorkers(): Promise<string>; tail?(a: { name: string; lines?: number }): Promise<string>; kill?(a: { name: string }): Promise<string> };
   log?: (m: string) => void;
 }
 
@@ -592,6 +596,7 @@ export class LeadDaemon {
     const ctx: LeadContext = {
       cfg, memory: this.memory, ledger: this.ledger, matrix: this.o.matrix, threadLog: this.threadLog, clock: this.clock, runId: id, thread, replyRoom: roomOf, dmRoom: first.find((i) => i.dm)?.roomId, schedules: this.book, guard: this.guard,
       actor: `lead:${this.lead.id}`, workRoom: this.lead.workRoom ?? cfg.project.matrix.workRoom, workerAlive: this.world.workerAlive ? async (n: string) => !!(await this.world.workerAlive!(n)) : undefined,
+      workerPort: this.o.workers && { list: () => this.o.workers!.leadWorkers(), tail: this.o.workers.tail, kill: this.o.workers.kill },
       // Narrowed on purpose: reads, comments, labels, issues, PRs, tags and releases; not the whole client (no review, no merge).
       gh: {
         pr: (r, n) => this.gh.pr(r, n), issue: (r, n) => this.gh.issue(r, n), listOpen: (r) => this.gh.listOpen(r), comment: (r, n, b) => this.gh.comment(r, n, b),
