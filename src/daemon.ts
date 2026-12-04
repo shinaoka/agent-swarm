@@ -423,7 +423,12 @@ export class Daemon {
    */
   wakeDispatch(reason: string): Dispatch | "coalesced" | "idle" {
     if (!this.requests.pending().length) return "idle";
-    if (this.dispatchWake && this.lanes.isBusy(DISPATCH_LANE)) return "coalesced";
+    // A run that has been holding the lane while a request waits is not a reason to stay silent: the oldest unanswered
+    // request forces a wake, which lands in the lane's inbox and is read between its steps. Otherwise a lane that is
+    // busy for a long time makes every wake "coalesced" and the queue looks stuck (issue #26).
+    const oldest = Math.min(...this.requests.pending().map((r) => Date.parse(r.at || "")));
+    const stale = Number.isFinite(oldest) && this.clock().getTime() - oldest > 10 * 60_000;
+    if (this.dispatchWake && this.lanes.isBusy(DISPATCH_LANE) && !stale) return "coalesced";
     this.dispatchWake = true;
     this.dispatchSeen = new Set(this.requests.pending().map((r) => r.id));
     return this.lanes.dispatch(DISPATCH_LANE, { kind: "dispatch", text: `Worker requests are waiting (${reason}). Take them all at once, most urgent first, and answer every one.\n${this.requests.pending().map((r) => describeRequest(r, this.cfg.project.timezone)).join("\n")}` });

@@ -271,7 +271,7 @@ const leadGh = (ctx: LeadContext) =>
     Type.Object({
       action: Type.String(), repo: Type.String(), number: opt(Type.Integer()), body: opt(Type.String()), label: opt(Type.String()),
       title: opt(Type.String()), kind: opt(Type.String({ description: "issue | pr, for edit and close" })), labels: opt(Type.Array(Type.String())),
-      head: opt(Type.String({ description: "pr_create: the branch" })), base: opt(Type.String({ description: "pr_create: the target branch" })), draft: opt(Type.Boolean()),
+      head: opt(Type.String({ description: "pr_create: the branch" })), base: opt(Type.String({ description: "pr_create: the target branch" })), draft: opt(Type.Boolean()), ref: opt(Type.String({ description: "with action checks: a branch or commit, when the question is about a head rather than a PR" })),
       reason: opt(Type.String({ description: "close of an issue: completed | not planned" })), tag: opt(Type.String()), sha: opt(Type.String()), prerelease: opt(Type.Boolean()),
     }),
     async (a) => {
@@ -282,6 +282,18 @@ const leadGh = (ctx: LeadContext) =>
         case "pr": return text(await ctx.gh.pr(leadRepo(ctx, a.repo, "read"), need()));
         case "issue": { const iss = await ctx.gh.issue(leadRepo(ctx, a.repo, "read", true), need()); if (iss.body && iss.body.length > 20_000) iss.body = `${iss.body.slice(0, 20_000)}\n[truncated]`; return text(iss); }
         case "open": return text(await ctx.gh.listOpen(leadRepo(ctx, a.repo, "read", true)));
+        case "checks": {
+          const repo = leadRepo(ctx, a.repo, "read", true);
+          // A PR's word is not a diagnosis: the same list the superagent gets, from the lead's own repositories.
+          const ref = a.ref ?? (a.number !== undefined ? (await ctx.gh.pr(repo, a.number)).headSha : undefined);
+          if (!ref) throw new Error("checks needs number (a PR) or ref (a branch or commit)");
+          const runs = (await ctx.gh.prChecks?.(repo, ref).catch(() => [])) ?? [];
+          if (!runs.length) {
+            const pr = a.number !== undefined ? await ctx.gh.pr(repo, a.number).catch(() => undefined) : undefined;
+            return text({ repo, ref, checks: pr?.checks ?? "unknown", note: "the check runs could not be read: this is the word the PR view carries, nothing more" });
+          }
+          return text({ repo, ref, total: runs.length, failing: runs.filter((r) => r.bucket === "fail").map((r) => r.name), checks: runs });
+        }
         case "comments": {
           const cs = (await ctx.gh.issueComments?.(leadRepo(ctx, a.repo, "read", true), need()).catch(() => [])) ?? [];
           return text(cs.length ? { count: cs.length, comments: cs.map((c) => ({ by: c.author, at: c.at, body: c.body.length > 4000 ? c.body.slice(0, 4000) + "…" : c.body })) } : { comments: [], note: "no comments, or they could not be read" });
@@ -351,7 +363,7 @@ const workerRequest = (ctx: LeadContext) =>
       // new one through, rather than leaving the step unaskable.
       const open = a.step ? ctx.ledger.workerRequests().find((r) => !r.outcome && r.step === a.step && r.kind === a.kind) : undefined;
       if (open && ctx.clock().getTime() - Date.parse(open.requested) < 10 * 60_000) {
-        return text({ requested: open.id, duplicate: true, note: "a request for this step and kind is still open (unanswered or queued); do not resend it. The superagent answers it in your work room." });
+        return text({ requested: open.id, duplicate: true, note: `a request for this step and kind is still open (${open.id}, asked ${open.requested}); do not resend it. The superagent answers it in your work room. If it is older than ten minutes it is released automatically, and a refused one never blocks.` });
       }
       if (open) ctx.ledger.answerWorkerRequest(open.id, "refused", "no answer for ten minutes; the lead asked again", ctx.actor);
       const live = a.step ? ctx.ledger.step(a.step)?.handle?.worker : undefined;
@@ -386,6 +398,8 @@ const workerRequestCancel = (ctx: LeadContext) =>
     async (a) => {
       const r = ctx.ledger.workerRequests().find((x) => x.id === a.request);
       if (!r) throw new Error(`no request ${a.request} in this ledger: use the id worker_request returned`);
+      // Withdrawing what is already closed is a no-op, not an error: the caller's intent (no worker for this) holds.
+      if (r.outcome) return text({ cancelled: a.request, note: `nothing to withdraw: the request was already answered (${r.outcome})${r.outcome === "refused" ? ", so a corrected request for the same step and kind is accepted" : ""}` });
       const superagent = ctx.superagentId ?? ctx.cfg.project.matrix.accountId;
       const { eventId } = await ctx.matrix.send({
         roomId: ctx.workRoom ?? ctx.cfg.project.matrix.ownerRoom, mentions: [superagent],
@@ -641,7 +655,15 @@ function matrixAndGh(ctx: ToolContext): AgentTool<any>[] {
         const need = () => { if (a.number === undefined) throw new Error("number is required"); return a.number; };
         switch (a.action) {
           case "pr": return text(await ctx.gh.pr(repo, need()));
-          case "issue": { const iss = await ctx.gh.issue(repo, need()); if (iss.body && iss.body.length > 20_000) iss.body = `${iss.body.slice(0, 20_000)}\n[truncated]`; return text(iss); }
+          case "issue": {
+            // A number that is a PR has no separate issue state: `gh issue view` says open for a merged PR, which would
+            // contradict the pr view. Ask the pr view first and say which object answered.
+            const pr = await ctx.gh.pr(repo, need()).catch(() => undefined);
+            if (pr) return text({ ...pr, kind: "pr", note: "this number is a pull request: state, checks and merge details come from the PR view" });
+            const iss = await ctx.gh.issue(repo, need());
+            if (iss.body && iss.body.length > 20_000) iss.body = `${iss.body.slice(0, 20_000)}\n[truncated]`;
+            return text({ ...iss, kind: "issue" });
+          }
           case "open": return text(await ctx.gh.listOpen(repo));
           case "comments": {
             const cs = await ctx.gh.issueComments?.(repo, need()).catch(() => []) ?? [];
