@@ -388,6 +388,9 @@ The rules for a thread:
    takes more than a minute or two is answered in two phases (what is coming,
    then the result), while a question is answered in one message.
 
+   The fallback never contradicts the ledger: an event already recorded as `answered` gets no "I could not answer" line
+   (the program logs it and stays silent) — a question answered at 11:05:20 must not be denied at 11:05:35.
+
    What this is not: it guarantees that *something* reaches the owner's room
    for each owner event, not that the answer is good or complete. A
    `matrix_send` of any text (without `ack`) answers every event the model had seen. A shutdown

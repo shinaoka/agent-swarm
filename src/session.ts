@@ -169,6 +169,14 @@ export function makeRunFn(d: SessionDeps): (lane: string, first: InboundItem[], 
         sends: () => ownerSends,
         fallback: async (item, text) => {
           const m = cfg.project.matrix;
+          // The ledger may already say this event was answered (an earlier run answered it, or the same text was posted
+          // twice): posting "I could not answer" then is worse than saying nothing, and it is what the owner saw on
+          // 2026-12-04 11:05 for a question answered at 11:05:20.
+          const known = item.eventId ? d.memory.instructions().find((i) => i.event_id === item.eventId) : undefined;
+          if (known?.status === "answered") {
+            d.log(`lane ${lane}: not posting "could not answer" for ${item.eventId}: the ledger says it was answered at ${known.time}`);
+            return;
+          }
           const { eventId } = await d.matrix.send({ roomId: item.dm && item.roomId ? item.roomId : m.ownerRoom, threadRoot: item.thread, body: text, mentions: [m.ownerId] });
           d.threadLog.add(item.thread ?? eventId, { eventId, senderId: m.accountId, timestampMs: d.clock().getTime(), body: text, from: "agent" });
         },

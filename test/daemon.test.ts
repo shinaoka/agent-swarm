@@ -576,3 +576,16 @@ describe("an answer posted to #sir counts as the answer", () => {
     expect(bodies.join("\n")).not.toMatch(/could not answer|have not been answered/);
   });
 });
+
+describe("the fallback does not deny an answer the ledger has", () => {
+  it("a silent run posts nothing when the event is already answered", async () => {
+    const f = faux();
+    const { d, matrix } = boot(f);
+    // the ledger already says $q0 was answered (an earlier run answered it)
+    d.memory.appendJsonl("instructions.jsonl", { event_id: "$q0", time: "2026-03-01T00:00:00.000Z", thread: "$q0", body: "old question", status: "answered" });
+    router(f, { parent: [f.say("nothing to add")] });
+    await d.handleMention(matrix.incoming("$q0", "the same question again"));
+    await d.lanes.idle();
+    expect(matrix.sent.filter((s) => /could not answer/.test(s.body))).toEqual([]);
+  });
+});
