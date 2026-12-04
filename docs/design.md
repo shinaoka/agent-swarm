@@ -1216,6 +1216,11 @@ program's. Leads must not wait on it, so it is built to be quick.
   the head was written** — a label applied at 17:14 to a head written at 17:19 covers nothing (rsmpi-rt #11). Who applied
   it cannot be checked while every agent shares one GitHub account; **when** it was applied can, and that is the part the
   incident got wrong. A label from before the head is refused whoever applied it.
+- **A lost session is restarted, not mourned.** A worker lives in a tmux session on its machine; if that server dies
+  (a reboot, a killed server), the book still holds the job and the slot still holds the brief, the runner's config and
+  the work tree, so `reconcile` starts the worker again — bounded to two respawns, after which it is marked ended and the
+  stall check's `worker_gone` puts the ball back with the lead. A restart of the programs does not end a worker by
+  itself; the helper that restarts them prints which workers are running before it does anything.
 - **A replacement is declared and announced.** A request for the same step with a different kind (a stronger reviewer,
   another CLI) is a replacement; it is refused unless its brief names the worker it replaces (or says "replaces"), and
   once it starts the replaced worker is told in its own job thread that the step has a new writer.
@@ -1224,6 +1229,11 @@ program's. Leads must not wait on it, so it is built to be quick.
   the head was written** — a label applied at 17:14 to a head written at 17:19 covers nothing (rsmpi-rt #11). Who applied
   it cannot be checked while every agent shares one GitHub account; **when** it was applied can, and that is the part the
   incident got wrong. A label from before the head is refused whoever applied it.
+- **A lost session is restarted, not mourned.** A worker lives in a tmux session on its machine; if that server dies
+  (a reboot, a killed server), the book still holds the job and the slot still holds the brief, the runner's config and
+  the work tree, so `reconcile` starts the worker again — bounded to two respawns, after which it is marked ended and the
+  stall check's `worker_gone` puts the ball back with the lead. A restart of the programs does not end a worker by
+  itself; the helper that restarts them prints which workers are running before it does anything.
 - **A replacement is declared and announced.** A request for the same step with a different kind (a stronger reviewer,
   another CLI) is a replacement; it is refused unless its brief names the worker it replaces (or says "replaces"), and
   once it starts the replaced worker is told in its own job thread that the step has a new writer.

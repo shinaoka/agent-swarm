@@ -143,19 +143,18 @@ describe("worker_spawn: provisioning rolls back", () => {
     expect([...owner.profiles.keys()]).toEqual(["prof_2"]);
   });
 
-  it("a worker that agentd no longer runs frees its slot and its profile", async () => {
+  it("a worker whose session vanished is started again, and frees its slot only after two losses", async () => {
     await spawn({ slot: "w1" });
     await spawn({ slot: "w2" });
     agentd.running.delete("w1");
     const l = await d.handle("superagent", "worker_list", {});
-    expect((l as any).result.map((w: any) => [w.name, w.state])).toEqual([["w1", "ended"], ["w2", "running"]]);
-    expect(owner.profiles.size).toBe(1);
+    // the slot still holds the job, so the dispatcher starts it again instead of ending it (a tmux server can die)
+    expect((l as any).result.map((w: any) => [w.name, w.state])).toEqual([["w1", "running"], ["w2", "running"]]);
+    expect(owner.profiles.size).toBe(2);
+    for (let i = 0; i < 3; i++) { agentd.running.delete("w1"); await d.handle("superagent", "worker_list", {}); }
+    expect(owner.profiles.size).toBe(1); // after two respawns it is ended and its profile is gone
     expect(await spawn({ slot: "w3" })).toMatchObject({ outcome: "granted" });   // w1's place is free
     expect(await spawn({ slot: "w2" })).toMatchObject({ outcome: "refused", reason: "slot_busy" });
-    agentd.running.delete("w3");
-    await d.handle("superagent", "worker_list", {});
-    expect(await spawn({ slot: "w1" })).toMatchObject({ outcome: "granted" });   // and the slot itself serves its next job
-    expect(new WorkerBook(stateDir).list().filter((w) => w.name === "w1")).toHaveLength(1);
   });
 
   it("a slot agentd runs but the book does not know is refused before any profile is made", async () => {
@@ -314,8 +313,10 @@ describe("lead_workers: a lead's program asks which of its workers run", () => {
     await spawn({ slot: "w2", lead: "lead-b", repos: ["org/repo-b"] });
     const ask = async () => ((await d.handle("lead-lead-a", "lead_workers", {})) as any).result.map((w: any) => [w.name, w.state]);
     expect(await ask()).toEqual([["w1", "running"]]);
-    agentd.running.delete("w1"); // the runner died; agentd no longer runs it
-    expect(await ask()).toEqual([["w1", "ended"]]);
+    agentd.running.delete("w1"); // the session vanished: the slot still holds the job, so it is started again
+    expect(await ask()).toEqual([["w1", "running"]]);
+    for (let i = 0; i < 3; i++) { agentd.running.delete("w1"); await ask(); }
+    expect(await ask()).toEqual([["w1", "ended"]]); // after the bounded respawns it ends
   });
 
   it("a caller that is not a configured lead's is refused", async () => {
