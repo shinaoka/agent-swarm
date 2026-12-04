@@ -589,3 +589,20 @@ describe("the fallback does not deny an answer the ledger has", () => {
     expect(matrix.sent.filter((s) => /could not answer/.test(s.body))).toEqual([]);
   });
 });
+
+describe("an answer goes where the question was", () => {
+  it("a reply to a thread with room sir lands in that thread, not at the top level", async () => {
+    const f = faux();
+    const { d, matrix } = boot(f);
+    router(f, { parent: [
+      f.call("matrix_send", { room: "sir", body: "item 3 is the vtable split", mentions: [] }),
+      f.say("done"),
+    ] });
+    // the owner wrote in a thread: the run is woken with that thread
+    await d.handleMention(matrix.incoming("$q1", "item3 ってなんだっけ?", { thread: "$root" }));
+    await d.lanes.idle();
+    const sent = matrix.sent.filter((s) => s.body.includes("item 3"));
+    expect(sent).toHaveLength(1);
+    expect((sent[0] as any).threadRoot).toBe("$root");
+  });
+});

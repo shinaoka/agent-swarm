@@ -1467,9 +1467,12 @@ A daemon that keeps CLI agents running in pseudo-terminals, and nothing else.
      directories inside the root, or prepare refuses;
   3. fetches the mirror of each repository the job needs, and clones from it
      (`git clone --reference`), so a clone takes seconds;
-  4. points the build cache at `.cache/<slot>/` (for Rust, `CARGO_TARGET_DIR`,
-     or a shared compiler cache), so emptying the slot does not cost a full
-     build;
+  4. leaves build output where cargo puts it: the worktree's own `target/`. A job's tree is
+     re-cloned at every prepare and archived without its build output, so the output dies with the
+     tree; what is shared between slots and machines is the *compiled crates*, through kache (a rustc
+     wrapper). A per-slot `CARGO_TARGET_DIR` outside the slot looked like a cache but was nobody's to
+     prune: 450 GB of them on evo on 2026-12-04, and a shared one only serialises builds and thrashs
+     between branches;
   5. copies the configuration's `rules/facts/shared/` into
      `<slot>/.agent/facts/` (read-only) and writes the slot's agent
      instructions file (`AGENTS.md`, read by both worker kinds: Claude Code

@@ -595,19 +595,20 @@ function matrixAndGh(ctx: ToolContext): AgentTool<any>[] {
         const inThread = sameRoom && (ctx.inThread || (ctx.colleagueThread && room === ctx.cfg.project.matrix.ownerRoom));
         // An answer bound to an item goes where that item was: into its thread, or at the top level if it had none.
         const replyToThread = a.reply_to ? ctx.threadLog.read(`room:${room}`).find((x) => x.eventId === a.reply_to)?.thread : undefined;
-        let thread = a.thread ?? (a.reply_to ? replyToThread : (a.room === "owner" && inThread ? ctx.thread : undefined));
+        // `owner` and `sir` are the same room in practice: the answer belongs where the question was, whichever word the
+        // model chose for the room. (2026-12-04: a reply to a thread sent with room "sir" went to the top level, so the
+        // thread got an acknowledgement and the answer appeared outside it — two messages for one question.)
+        const ownerRoomCheck = room === ctx.cfg.project.matrix.ownerRoom || (ctx.dmRoom !== undefined && room === ctx.dmRoom);
+        let thread = a.thread ?? (a.reply_to ? replyToThread : (ownerRoomCheck && inThread ? ctx.thread : undefined));
         // A thread root must be a message of the room the reply goes to: a root from another room (a lead's report, say)
         // is an event the client cannot show ("the original message cannot be shown").
         let threadNote = "";
-        const ownerRoomCheck = room === ctx.cfg.project.matrix.ownerRoom || (ctx.dmRoom !== undefined && room === ctx.dmRoom);
         if (a.thread && ownerRoomCheck && !ctx.threadLog.read(`room:${room}`).some((x) => x.eventId === a.thread)) { thread = undefined; threadNote = `\n(the thread ${a.thread} is not a message in this room: posted at the top level)`; }
         // A reply to a message the owner wrote at the top level stays at the top level: threading it on that message would
         // show the message in the timeline and again as the thread's root (what looks like a duplicate).
         if (thread && !ctx.inThread && !ctx.colleagueThread && ctx.thread === thread && ctx.wokenRoom === room) thread = undefined;
-        // `owner` and `sir` are the same room in practice, and an answer posted there is an answer: the guarantee counts
-        // the room that was written to, not the word the model chose (2026-12-04: a reply sent with room "sir" left the
-        // event unanswered, the program nudged, and the run ended with "the model finished without sending a reply").
-        const answersOwner = ownerRoomCheck || room === ctx.cfg.project.matrix.ownerRoom;
+        // An answer posted to the owner's room is an answer, whatever word the model chose for it.
+        const answersOwner = ownerRoomCheck;
         const text = await postChecked(ctx, { roomId: room, threadRoot: thread, body: a.body, mentions, needs: a.needs }, answersOwner);
         if (answersOwner && text.startsWith("sent ")) {
           // An acknowledgement opens the run ("on it: …") but does not answer it: the result is still owed.
