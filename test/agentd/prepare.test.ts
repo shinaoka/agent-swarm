@@ -298,20 +298,19 @@ describe("mirror and clone", () => {
   });
 });
 
-describe("build cache", () => {
-  it("CARGO_TARGET_DIR points outside the slot and reaches the worker's environment", async () => {
+describe("build output", () => {
+  it("stays in the worktree: no CARGO_TARGET_DIR is set and no cache is made outside it", async () => {
     const r = prep();
-    const target = join(root, ".cache", "s1", "target");
-    expect(r.env).toEqual({ CARGO_TARGET_DIR: target });
-    expect(statSync(target).isDirectory()).toBe(true);
-    expect(target.startsWith(join(root, "s1"))).toBe(false);
+    // cargo's default: <clone>/target, which goes away with the tree (kache shares compiled crates, not target copies)
+    expect(r.env).toEqual({});
+    expect(existsSync(join(root, ".cache", "s1"))).toBe(false);
 
     const tmux = new FakeTmux();
-    const workers = parseWorkers(`[kind.envy]\ncommand = ["sh", "-c", "echo target=$CARGO_TARGET_DIR"]\n`);
+    const workers = parseWorkers(`[kind.envy]\ncommand = ["sh", "-c", "echo target=[${"$"}CARGO_TARGET_DIR]"]\n`);
     const env = { HOME: home, AGENTD_STATE: join(tmp, "st") };
     expect((await main(["spawn", "envy", "--name", "j1", "--cwd", r.dir], env, { run: tmux.run, workers: () => workers })).code).toBe(0);
     await tmux.finished("j1");
-    expect(readFileSync(join(tmp, "st/j1/log"), "utf8")).toContain(`target=${target}`);
+    expect(readFileSync(join(tmp, "st/j1/log"), "utf8")).toContain("target=[]");
   });
 
   it("a directory that is not a slot gets no such variable", async () => {

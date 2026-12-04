@@ -241,10 +241,10 @@ export function prepareSlot(i: PrepareInput): PrepareResult {
     clones.push({ repo: r.full, sha: git(["rev-parse", "HEAD"], { cwd: dest }).trim() });
   }
 
-  const target = join(reserved(".cache"), i.slot, "target");
-  mkdirSync(target, { recursive: true });
-  inside(target);
-  const env = { CARGO_TARGET_DIR: target };
+  // Build output stays in the worktree (`<clone>/target`, cargo's default): it belongs to the tree that produced it and
+  // goes away with it, so no per-slot cache can grow outside the slot unnoticed (2026-12-04: 450 GB of them on evo).
+  // Sharing compiled crates between slots and machines is kache's job (rustc wrapper), not a shared target directory's.
+  const env: Record<string, string> = {};
   mkdirSync(join(dir, ".agent"), { recursive: true });
 
   const factsDir = copyFacts(i.facts, join(dir, ".agent", "facts"));
@@ -302,7 +302,7 @@ function instructions(factsDir: string | null, clones: Clone[]): string {
       : []),
     "What this job needs is in your lead's brief, not here.",
     "You run headless: the final answer of every turn is posted to your lead for you, so make it complete (what you did, what is left, any question). There is no terminal to answer on and nobody to approve a permission; if something you need is not allowed, say so in that answer. A compound shell command (with &&, ; or a pipe) is refused as a whole when any part of it is outside the allowed patterns: run one simple command at a time.",
-    "The build cache is outside this directory (`CARGO_TARGET_DIR`); do not move it here.",
+    "Build output goes to `target/` inside this directory (cargo's default), and is never archived or copied; a fresh prepare starts from a clean tree.",
     "",
   ].join("\n");
 }
