@@ -17,6 +17,10 @@ export interface RunnerOptions {
   turnTimeoutMs?: number;
   /** How long a worker waits for a follow-up after its turn's answer before it releases the slot (default five minutes). */
   releaseAfterMs?: number;
+  /** A turn that has produced no event for this long is reported as blocked (default ten minutes). */
+  stallAfterMs?: number;
+  /** A turn that has produced no event for this long is cut, and the slot freed (default twice `stallAfterMs`). */
+  stallHardMs?: number;
   maxPostBytes?: number;
   pollTimeoutMs?: number;
   retryMs?: number;
@@ -113,16 +117,19 @@ export class Runner {
     return new Promise<number>((resolve) => {
       const cli: CliProcess = this.o.adapter.spawn();
       const stop = new AbortController();
-      let turn: { timer: NodeJS.Timeout } | null = null;
+      let turn: { timer: NodeJS.Timeout; watch?: NodeJS.Timeout } | null = null;
       let release: NodeJS.Timeout | null = null;
       let finished = false;
+      /** When the CLI last said anything in the current turn: a turn with no event for too long is a blocked tool. */
+      let lastEventAt = 0;
+      let stallReported = false;
       /** How many times a turn that hit its tool-call limit was continued automatically (bounded). */
       let continuations = 0;
 
       const finish = async (code: number, message: string, note: (x: CliExit) => string = () => "") => {
         if (finished) return;
         finished = true;
-        if (turn) clearTimeout(turn.timer);
+        if (turn) { clearTimeout(turn.timer); if (turn.watch) clearInterval(turn.watch); }
         if (release) clearTimeout(release);
         stop.abort();
         cli.kill();
@@ -141,16 +148,37 @@ export class Runner {
         const batch = this.queue.splice(0);
         const text = batch.map((m) => `[message from ${m.sender}, event ${m.id}]\n${m.body}`).join("\n\n");
         const ms = this.o.turnTimeoutMs ?? 30 * 60_000;
-        turn = { timer: setTimeout(() => void finish(1, `a turn took longer than ${ms / 1000} s and was cut off`, stderrNote), ms) };
+        turn = { timer: setTimeout(() => void finish(1, `a turn took longer than ${ms / 1000} s and was cut off`, stderrNote), ms), watch: undefined };
+        lastEventAt = Date.now();
+        stallReported = false;
         this.log(`turn start (${batch.length} message${batch.length === 1 ? "" : "s"})`);
         cli.sendTurn(text);
+
+        // A turn that produces no event at all is not slow, it is blocked: the usual cause is a tool call that never
+        // returns (a Matrix MCP read that waited on a homeserver without /relations did exactly this to eleven workers on
+        // 2026-12-04). Say so once, then cut the turn instead of leaving the slot occupied until someone notices.
+        const stall = this.o.stallAfterMs ?? 10 * 60_000;
+        const hard = this.o.stallHardMs ?? stall * 2;
+        const watch = setInterval(() => {
+          if (finished || !turn) { clearInterval(watch); return; }
+          const quiet = Date.now() - lastEventAt;
+          if (!stallReported && quiet >= stall) {
+            stallReported = true;
+            this.log(`no output for ${Math.round(quiet / 60_000)} minutes; the turn looks blocked in a tool`);
+            void this.post(`No output for ${Math.round(quiet / 60_000)} minutes on this turn: the CLI is probably blocked in a tool call (a Matrix MCP read that never returned did this before). If it is still silent at ${Math.round(hard / 60_000)} minutes the turn is cut and the slot freed.`, false);
+          }
+          if (quiet >= hard) { clearInterval(watch); void finish(1, `no output for ${Math.round(quiet / 60_000)} minutes: the turn was blocked in a tool and was cut`); }
+        }, Math.max(250, Math.min(stall / 3, 60_000)));
+        turn.watch = watch;
       };
 
       cli.onEvent((e: CliEvent) => {
         if (e.kind === "log") { this.log(`cli: ${e.line}`); return; }
         if (!turn || finished) return;
         clearTimeout(turn.timer);
+        if (turn.watch) clearInterval(turn.watch);
         turn = null;
+        lastEventAt = Date.now();
         if (!e.ok) {
           // A turn that hit its own tool-call limit is not a dead session: the work tree and the branch are still there,
           // and the next turn continues from them. Wasting a whole worker (and the lead's re-request) for a limit the

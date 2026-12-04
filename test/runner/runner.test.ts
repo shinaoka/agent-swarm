@@ -236,3 +236,17 @@ describe("the lines claude 2.1.x really prints (captured 2026-12-01, trimmed)", 
     ]);
   });
 });
+
+describe("a turn that produces nothing", () => {
+  it("is reported as blocked and then cut, so the slot is freed", async () => {
+    // HANG: the fake CLI reads the turn and never answers
+    start({}, { stallAfterMs: 120, stallHardMs: 300 });
+    await until(() => hs.syncQueries.length >= 2);
+    hs.add(LEAD, thread("HANG please"), "$m1");
+    await until(() => logs.some((l) => l.includes("no output for")), 2000);
+    expect(logs.some((l) => l.includes("the turn looks blocked in a tool"))).toBe(true);
+    await until(() => logs.some((l) => l.startsWith("stopping") && l.includes("blocked in a tool")), 3000);
+    expect(hs.sent.some((c) => c.body.includes("No output for"))).toBe(true);
+    expect(await code).toBe(1); // the turn was cut, the slot freed
+  });
+});
