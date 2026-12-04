@@ -10,7 +10,7 @@ export const leadMemoryDir = (configDir: string, project: string, id: string): s
  * here can write: a `LedgerView` has no write method, and no lead's directory is ever opened as a `Ledger`.
  * `dirs` overrides the convention for a lead started with `--memory`.
  */
-export function leadLedgers(configDir: string, project: string, dirs: Record<string, string> = {}): () => LedgerView[] {
+export function leadLedgers(configDir: string, project: string, dirs: Record<string, string> = {}, superagentMemory?: string): () => LedgerView[] {
   const views = new Map<string, LedgerView>();
   return () => {
     const dir = join(configDir, "leads");
@@ -19,7 +19,16 @@ export function leadLedgers(configDir: string, project: string, dirs: Record<str
     for (const id of ids) {
       let v = views.get(id);
       if (!v) {
-        const root = dirs[id] ?? leadMemoryDir(configDir, project, id);
+        // Where a lead's memory actually is, in the order that covers the deployments seen so far: an explicit mapping,
+        // then next to the superagent's own memory directory (`~/swarm/memory/lead-<id>`, this deployment), then the
+        // configuration-relative convention. The first that holds a ledger wins.
+        const candidates = [
+          dirs[id],
+          superagentMemory ? join(dirname(resolve(superagentMemory)), `lead-${id}`) : undefined,
+          leadMemoryDir(configDir, project, id),
+        ].filter((x): x is string => typeof x === "string");
+        const root = candidates.find((c) => existsSync(join(c, "tasks", "events.jsonl")));
+        if (!root) continue;
         if (!existsSync(join(root, "tasks", "events.jsonl"))) continue;
         v = openLedgerView(root, `lead:${id}`);
         views.set(id, v);
