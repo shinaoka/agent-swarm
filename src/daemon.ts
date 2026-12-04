@@ -71,8 +71,12 @@ export function defaultResolveModel(spec: string, custom?: CustomModel): Model<a
 /** A lane with no result for this long is given back (a hung gate, model or tool). */
 const LANE_STUCK_MS = 20 * 60_000;
 
-/** A colleague's message is read with the next one: no run starts within this window of the lane's previous run. */
-const COALESCE_MS = 2 * 60_000;
+/**
+ * A colleague's message is read with the next one: no run starts within this window of the lane's previous run. Two
+ * minutes was not enough — measured 2026-12-04, 588 of ~830 runs in eight hours were woken by a colleague's `ask`, most
+ * of them one worker report each. Five minutes groups them; the owner's messages are never held.
+ */
+const COALESCE_MS = 5 * 60_000;
 
 /** An identical owner question inside this window, already answered, is not asked again. */
 const DUPLICATE_QUESTION_MS = 30 * 60_000;

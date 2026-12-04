@@ -210,6 +210,23 @@ function leadRepo(ctx: LeadContext, repo: string, mode: "read" | "write", issueO
   throw new Error(`refused: ${repo} is not one of this lead's repositories${ctx.upstream.length ? " or its upstream" : ""} (${[...ctx.repos, ...ctx.upstream].join(", ") || "none"})`);
 }
 
+/**
+ * Reads of the outside world, kept for a minute across runs: an agent often reads the same PR twice within two minutes
+ * (a report arrives, the next run checks the world again), and the second read costs input tokens for an answer that did
+ * not change. Writes are never cached, and a hit says how old it is.
+ */
+const READ_TTL_MS = 60_000;
+const readCache = new Map<string, { at: number; text: string }>();
+async function cachedRead(key: string, fn: () => Promise<string>): Promise<string> {
+  const hit = readCache.get(key);
+  const now = Date.now();
+  if (hit && now - hit.at < READ_TTL_MS) return `${hit.text}\n[read ${Math.round((now - hit.at) / 1000)} s ago; ask again if a push or a state change may have happened since]`;
+  const text = await fn();
+  readCache.set(key, { at: now, text });
+  if (readCache.size > 200) for (const [k, v] of readCache) if (now - v.at > READ_TTL_MS) readCache.delete(k);
+  return text;
+}
+
 const cap = (s: string, n = 16_000) => (s.length > n ? `${s.slice(0, n)}\n[truncated: ${s.length - n} more characters. Ask for the one part you need rather than the whole thing.]` : s);
 
 /**
@@ -680,7 +697,7 @@ function matrixAndGh(ctx: ToolContext): AgentTool<any>[] {
         const repo = repoAllowed(ctx, a.repo, true);
         const need = () => { if (a.number === undefined) throw new Error("number is required"); return a.number; };
         switch (a.action) {
-          case "pr": return text(await ctx.gh.pr(repo, need()));
+          case "pr": return text(JSON.parse(await cachedRead(`pr ${repo} ${need()}`, async () => JSON.stringify(await ctx.gh.pr(repo, need())))));
           case "issue": {
             // A number that is a PR has no separate issue state: `gh issue view` says open for a merged PR, which would
             // contradict the pr view. Ask the pr view first and say which object answered.
@@ -690,7 +707,7 @@ function matrixAndGh(ctx: ToolContext): AgentTool<any>[] {
             if (iss.body && iss.body.length > 8_000) iss.body = `${iss.body.slice(0, 8_000)}\n[truncated: ${iss.body.length - 8_000} more characters]`;
             return text({ ...iss, kind: "issue" });
           }
-          case "open": return text(await ctx.gh.listOpen(repo));
+          case "open": return text(JSON.parse(await cachedRead(`open ${repo}`, async () => JSON.stringify(await ctx.gh.listOpen(repo)))));
           case "comments": {
             const cs = await ctx.gh.issueComments?.(repo, need()).catch(() => []) ?? [];
             if (!cs.length) return text({ repo, number: a.number, comments: [], note: "no comments, or the comments could not be read" });
@@ -700,7 +717,7 @@ function matrixAndGh(ctx: ToolContext): AgentTool<any>[] {
             // Which check failed, not just that something did: the metadata a PR view collapses into one word.
             const ref = a.ref ?? (a.number !== undefined ? (await ctx.gh.pr(repo, a.number)).headSha : undefined);
             if (!ref) throw new Error("checks needs number (a PR) or ref (a branch or commit)");
-            const runs = await ctx.gh.prChecks?.(repo, ref).catch(() => []) ?? [];
+            const runs: Array<{ name: string; state: string; bucket: string; link: string }> = JSON.parse(await cachedRead(`checks ${repo} ${ref}`, async () => JSON.stringify((await ctx.gh.prChecks?.(repo, ref).catch(() => [])) ?? [])));
             if (!runs.length) {
               const pr = a.number !== undefined ? await ctx.gh.pr(repo, a.number).catch(() => undefined) : undefined;
               return text({ repo, ref, checks: pr?.checks ?? "unknown", note: "the check runs could not be read: this is the word the PR view carries, nothing more" });
