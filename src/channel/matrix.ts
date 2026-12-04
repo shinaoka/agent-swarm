@@ -82,8 +82,16 @@ export class MatrixClient {
   async readThread(limit: number): Promise<MatrixEvent[]> {
     const room = encodeURIComponent(this.cfg.roomId);
     const root = await this.call("GET", `/rooms/${room}/event/${encodeURIComponent(this.cfg.threadRoot)}`);
-    const rel = await this.call("GET", `/rooms/${room}/relations/${encodeURIComponent(this.cfg.threadRoot)}/m.thread`, { query: { dir: "b", limit: String(limit) } });
-    const replies: MatrixEvent[] = [...(rel.chunk ?? [])].reverse();
+    let replies: MatrixEvent[];
+    try {
+      const rel = await this.call("GET", `/rooms/${room}/relations/${encodeURIComponent(this.cfg.threadRoot)}/m.thread`, { query: { dir: "b", limit: String(limit) } });
+      replies = [...(rel.chunk ?? [])].reverse();
+    } catch {
+      // A homeserver that does not implement /relations (Tuwunel answers 404) still has the messages: read the room and
+      // keep what relates to this thread. The worker's job thread is not optional.
+      const page = await this.call("GET", `/rooms/${room}/messages`, { query: { dir: "b", limit: String(Math.min(limit * 4, 200)) } });
+      replies = [...(page.chunk ?? [])].reverse().filter((e: any) => isMessageInThread(e as MatrixEvent, this.cfg.threadRoot));
+    }
     return [root as MatrixEvent, ...replies];
   }
 }

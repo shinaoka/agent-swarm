@@ -284,10 +284,17 @@ export class AppserviceMatrix implements MatrixPort {
   }
 
   async readThread(roomId: string, threadRoot: string, limit: number): Promise<MatrixMessage[]> {
-    const r = await this.request("GET", `/_matrix/client/v1/rooms/${enc(roomId)}/relations/${enc(threadRoot)}/m.thread`, { query: { limit: String(Math.max(0, limit - 1)), dir: "b" } });
     const root = await this.request("GET", `/_matrix/client/v3/rooms/${enc(roomId)}/event/${enc(threadRoot)}`);
-    // The relations come newest first; the root opens the thread.
-    return [root, ...[...(r.chunk ?? [])].reverse()].map((e: any) => fromEvent(e, roomId, threadRoot)).slice(-limit);
+    let replies: any[];
+    try {
+      const r = await this.request("GET", `/_matrix/client/v1/rooms/${enc(roomId)}/relations/${enc(threadRoot)}/m.thread`, { query: { limit: String(Math.max(0, limit - 1)), dir: "b" } });
+      replies = [...(r.chunk ?? [])].reverse(); // newest first from the endpoint
+    } catch {
+      // No /relations on this homeserver (Tuwunel: 404): the room's recent messages carry the same events.
+      const page = await this.request("GET", `/_matrix/client/v3/rooms/${enc(roomId)}/messages`, { query: { dir: "b", limit: String(Math.min(limit * 4, 200)) } });
+      replies = [...(page.chunk ?? [])].reverse().filter((e: any) => e?.content?.["m.relates_to"]?.event_id === threadRoot);
+    }
+    return [root, ...replies].map((e: any) => fromEvent(e, roomId, threadRoot)).slice(-limit);
   }
 
   /** Send a text message. `m.mentions` is always set from the request, never inferred from a reply. */
