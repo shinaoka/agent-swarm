@@ -100,6 +100,19 @@ export class Dispatcher {
       }
       for (const w of ws) {
         if (live.has(w.name)) continue;
+        // The session is gone but the worker was never finished: a tmux server that died, a reboot, a kill that took the
+        // whole server. Its slot holds the job (brief, runner config, work tree), so it is started again exactly as it
+        // was; a second loss gives up and the lead is told by the stall check (worker_gone).
+        if (w.cwd && (w.respawns ?? 0) < 2) {
+          try {
+            await this.d.agentd.spawn(machine, { kind: w.kind, name: w.name, cwd: w.cwd });
+            this.d.book.update(w.name, { respawns: (w.respawns ?? 0) + 1 });
+            this.d.log?.(`respawned ${w.name} on ${machine}: its session was gone although the worker had not ended`);
+            continue;
+          } catch (e) {
+            this.d.log?.(`could not respawn ${w.name} on ${machine} (${errText(e)}); marking it ended`);
+          }
+        }
         this.d.book.update(w.name, { endedAt: this.clock().toISOString() });
         try { await this.d.owner.revoke(w.profileId); } catch { /* recover() takes it later: the book no longer needs it, but Koushi still lists it */ }
       }

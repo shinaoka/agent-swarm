@@ -24,6 +24,8 @@ export interface WorkerRecord {
   profileId: string;
   slot: string;
   startedAt: string;
+  /** How many times the dispatcher has restarted this worker after its session vanished (bounded). */
+  respawns?: number;
   /** The job thread in the lead's work room (absent: no runner). A later run can post into it. */
   thread?: string;
   /** The request this worker started for (the lead's worker_request event id), when it came from one. */

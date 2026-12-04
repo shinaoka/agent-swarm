@@ -56,3 +56,22 @@ describe("the dispatcher reaps a finished turn before refusing for capacity", ()
     expect(agentd.killed).toEqual([]);
   });
 });
+
+describe("a worker whose session vanished", () => {
+  it("is started again in its slot, and given up on after two losses", async () => {
+    const cfg = parseDispatch(TOML.replace('max_concurrent = { claude = 1, slow = 1 }', 'max_concurrent = { claude = 1 }'));
+    const agentd = new FakeAgentd();
+    const book = new WorkerBook(tmp());
+    const d = new Dispatcher({ cfg, owner: new FakeOwner(), agentd, book, approvals: new Approvals(tmp()), home: tmp() });
+    await d.handle("superagent", "worker_spawn", { kind: "claude", slot: "here-w1", lead: "a", repos: [], step: "p1.1", brief: "b" });
+    expect(agentd.starts).toHaveLength(1);
+    // the tmux server died: the session is gone, the worker had not ended
+    agentd.running.delete("here-w1");
+    await d.reconcile();
+    expect(agentd.starts.map((s: any) => s.name)).toEqual(["here-w1", "here-w1"]); // started again
+    // it dies again, and again: after two respawns the record ends instead of looping
+    for (let i = 0; i < 3; i++) { agentd.running.delete("here-w1"); await d.reconcile(); }
+    expect(agentd.starts.length).toBe(3); // the spawn + two respawns, then it stays ended
+    expect(book.list().find((w) => w.name === "here-w1")?.endedAt).toBeTruthy();
+  });
+});
