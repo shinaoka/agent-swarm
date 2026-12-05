@@ -370,6 +370,13 @@ const leadGh = (ctx: LeadContext) =>
         case "comment": { const r = leadRepo(ctx, a.repo, "write"); await ctx.gh.comment(r, need(), req(a.body, "body")); return "commented"; }
         case "label": { const r = leadRepo(ctx, a.repo, "write"); await ctx.gh.addLabel(r, need(), req(a.label, "label")); return "labelled"; }
         case "unlabel": { const r = leadRepo(ctx, a.repo, "write"); await ctx.gh.removeLabel(r, need(), req(a.label, "label")); return "label removed"; }
+        case "ready": {
+          // Un-drafting is the last write before the merge gate: a worker opens a draft, a lead says it is ready.
+          const r = leadRepo(ctx, a.repo, "write");
+          if (!ctx.gh.markReady) throw new NotAvailableYet("gh ready", "this program cannot mark a PR ready");
+          await ctx.gh.markReady(r, need());
+          return `marked ready: ${r}#${a.number}`;
+        }
         case "assign": {
           // A claim before the work starts. An issue assigned to someone else is theirs: claim your own, never steal one.
           const r = leadRepo(ctx, a.repo, "write", true);

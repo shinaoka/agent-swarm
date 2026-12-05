@@ -75,6 +75,8 @@ export class FakeGh implements GithubApi, GithubReader, GithubWriter, GithubMerg
   red: Array<{ workflow: string; url: string }> = [];
   async redDefaultBranch() { return this.red; }
   async comment(_r: string, n: number, b: string) { this.posted.push(`comment ${n}: ${b}`); }
+  ready = new Set<number>();
+  async markReady(_r: string, n: number) { this.ready.add(n); }
   async addLabel(_r: string, n: number, l: string) { this.posted.push(`label ${n}: ${l}`); }
   async prDiff() { return "diff --git a/x b/x"; }
   async prDiscussion() { return "## Reviews\n- r: [CHANGES_REQUESTED] fix it"; }

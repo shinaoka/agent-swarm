@@ -112,6 +112,8 @@ export interface GithubWriter {
   removeLabel(repo: string, n: number, label: string): Promise<void>;
   /** A lightweight tag at a commit. */
   createTag(repo: string, tag: string, sha: string): Promise<void>;
+  /** Mark a draft PR ready for review: the last step before the merge gate, and a write. */
+  markReady(repo: string, n: number): Promise<void>;
   createRelease(repo: string, tag: string, a: { title?: string; notes: string; draft?: boolean; prerelease?: boolean }): Promise<string>;
 }
 
@@ -294,6 +296,7 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
   async createIssue(repo: string, a: { title: string; body: string; labels?: string[] }) {
     return (await this.gh(["issue", "create", "-R", checkRepo(repo), "--title", a.title, "--body", a.body, ...(a.labels ?? []).flatMap((l) => ["--label", l])])).trim();
   }
+  async markReady(repo: string, n: number) { await this.gh(["pr", "ready", String(n), "-R", checkRepo(repo)]); }
   async createPr(repo: string, a: { title: string; body: string; head: string; base: string; draft?: boolean }) {
     return (await this.gh(["pr", "create", "-R", checkRepo(repo), "--title", a.title, "--body", a.body, "--head", a.head, "--base", a.base, ...(a.draft ? ["--draft"] : [])])).trim();
   }

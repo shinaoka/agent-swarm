@@ -537,3 +537,14 @@ describe("a stale serve (#45)", () => {
     expect(dup.note).toMatch(/worker evo2-w6 already serves this step \(claude-sonnet, running, step p1\.2\)/);
   });
 });
+
+describe("un-drafting a PR", () => {
+  it("is a lead's write on its own repositories, and refused upstream", async () => {
+    const ctx = leadCtx();
+    const gh = ctx.gh as unknown as FakeGh;
+    gh.prs.set(50, { number: 50, author: "shinaoka", labels: [], headSha: "h1", reviewHeads: [] } as any);
+    expect((await callTool(ctx, "gh", { action: "ready", repo: "org/repo-a", number: 50 })).content[0].text).toContain("marked ready");
+    expect(gh.ready.has(50)).toBe(true);
+    await expect(callTool(ctx, "gh", { action: "ready", repo: "org/up", number: 50 })).rejects.toThrow(/upstream|read-only/);
+  });
+});
