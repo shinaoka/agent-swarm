@@ -67,6 +67,11 @@ export interface RunOptions {
   maxTurns?: number;
   /** Passed to the transport as the model's thinking effort ("low", "high", "max"); absent: the endpoint's default. */
   reasoningEffort?: string;
+  /**
+   * True when this run moved something but its handoff is older than the run: one nudge tells the model to write the
+   * state it will need next time, so the next run does not spend turns searching for it (2026-12-05).
+   */
+  handoffStale?: () => boolean;
   /** Called with the cost of every assistant message as it arrives. */
   onCost?: (cost: number) => void;
   /** The cost of an assistant message, in USD (the project's own rates and peak windows; absent: the provider's). */
@@ -131,6 +136,7 @@ export async function executeRun(o: RunOptions): Promise<RunOutcome> {
   let handover = false;
   let nudges = 0;
   let wrappedUp = false;
+  let handoffNudged = false;
   let turns = 0;
   let answerNudged = false;
   const told = new Set<string>();
@@ -225,6 +231,10 @@ export async function executeRun(o: RunOptions): Promise<RunOutcome> {
         wrappedUp = true;
         const left = Math.max(1, o.maxTurns - turns);
         return [userMsg(`[system]\nYou have ${left} turn${left === 1 ? "" : "s"} left in this run. Stop reading: do the one action that matters now, then answer in one message with what you did and what is still open.`, now())];
+      }
+      if (handoffNudged === false && turns >= 3 && o.handoffStale?.()) {
+        handoffNudged = true;
+        return [userMsg(`[system]\nThis run changed something and your handoff.md has not: write it now, one paragraph — what runs, what waits (and until when), what is next — with memory_write, so the next run reads that instead of searching. Then answer.`, now())];
       }
       const missing = o.untasked?.() ?? [];
       if (missing.length && nudges < 2) {

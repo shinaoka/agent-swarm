@@ -69,6 +69,11 @@ export class Memory {
     }
   }
 
+  /** When a memory file was last written (0 when it does not exist): a run can tell whether it left its handoff current. */
+  mtime(rel: string): number {
+    try { return statSync(this.path(rel)).mtimeMs; } catch { return 0; }
+  }
+
   path(rel: string): string {
     const full = resolve(this.root, rel);
     if (full !== this.root && !full.startsWith(this.root + sep)) throw new Error(`path escapes the memory: ${rel}`);

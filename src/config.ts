@@ -101,6 +101,8 @@ export interface ProjectConfig {
   /** Logins counted as `member` by github-patrol. Empty: the repository owner. */
   github: { members: string[]; /** The owner's GitHub login: a PR by anyone else is the owner's to merge. */ owner?: string };
   digestCron: string;
+  /** Nudge a run to write its handoff when it moved something and left the handoff older (default off). */
+  handoffNudge: boolean;
   /** `[schedules]`: limits on what agents make and run themselves. */
   schedules: { maxPerAgent: number; scriptTimeoutSeconds: number; scriptOutputBytes: number };
 }
@@ -360,6 +362,7 @@ export function parseProject(text: string): ProjectConfig {
     },
     github: { members: parseMembers(t.github?.members), ...(typeof t.github?.owner === "string" && t.github.owner ? { owner: t.github.owner } : {}) },
     digestCron: t.digest?.schedule ?? "0 8 * * *",
+    handoffNudge: t.budget?.handoff_nudge === true,
     schedules: {
       maxPerAgent: schedLimit(t.schedules?.max_per_agent, "max_per_agent", 10),
       scriptTimeoutSeconds: schedLimit(t.schedules?.script_timeout_seconds, "script_timeout_seconds", 60),
