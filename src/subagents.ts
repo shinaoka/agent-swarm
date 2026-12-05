@@ -101,7 +101,30 @@ export class SubagentRunner implements SubagentStarter {
         execute: async (_i: string, p: any) => {
           if (!a.repo || a.pr === undefined) throw new Error("no PR to review");
           if (!["approve", "request_changes", "comment"].includes(p.event)) throw new Error("event: approve | request_changes | comment");
+          // One verdict per head. Four APPROVE comments landed on tensor4all-rs#1641 at the same head on 2026-12-05
+          // (a lead's request, a worker's copy, a patrol run): the second one is now refused, and the label is kept by
+          // the program instead of by whoever remembers.
+          const pr = await this.d.gh.pr(a.repo, a.pr).catch(() => undefined);
+          const head = pr?.headSha;
+          if (head) {
+            const comments: Array<{ author: string; body: string }> = await this.d.gh.issueComments?.(a.repo, a.pr).catch(() => []) ?? [];
+            const recVerdicts = (this.d.gh as any).verdicts as ((r: string, n: number) => Promise<Array<{ head: string; by: string }>>) | undefined;
+            const verdicts: Array<{ head: string; by: string }> = await recVerdicts?.(a.repo, a.pr).catch(() => []) ?? [];
+            const said = [
+              ...comments.filter((c) => new RegExp(`${head.slice(0, 8)}`).test(c.body) && /\b(VERDICT|approve|approv|reject|blocking)/i.test(c.body)).map((c) => `${c.author} commented`),
+              ...((pr?.reviews ?? []).filter((r) => r.commit === head).map((r) => `${r.author} reviewed`)),
+              ...verdicts.filter((v: { head: string }) => v.head === head).map((v: { by: string }) => `${v.by} recorded a verdict`),
+            ];
+            if (said.length) throw new Error(`refused: ${a.repo}#${a.pr} already has a verdict at this head (${head.slice(0, 8)}): ${said.join(", ")}. Posting a second one confuses the merge gate and the author; if the head moved, review the new one.`);
+          }
           await reader.postReview(a.repo, a.pr, `${p.body}\n\n— AI-generated review (subagent ${id})`, p.event);
+          // The labels follow the verdict: the request is answered either way, and only an approval marks the head done.
+          try {
+            const removeLabel = (this.d.gh as any).removeLabel as ((r: string, n: number, l: string) => Promise<void>) | undefined;
+            await removeLabel?.(a.repo, a.pr, "xreview:requested");
+            if (p.event === "approve") await this.d.gh.addLabel(a.repo, a.pr, "xreview:done");
+            else if (p.event === "request_changes") await removeLabel?.(a.repo, a.pr, "xreview:done");
+          } catch { /* a label the token may not touch does not undo the review */ }
           return text("posted");
         } },
     };
