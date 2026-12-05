@@ -475,3 +475,24 @@ describe("a lead's bare status is held (#volume)", () => {
     expect(sent[0].body).toContain("p1.3 needs you.");
   });
 });
+
+describe("a cached read (#42 follow-up)", () => {
+  it("returns the same JSON on the second read, with the note outside it", async () => {
+    const cfg = loadConfig(makeConfigDir());
+    const root = tmp();
+    const memory = new Memory(root); memory.init();
+    const gh = new FakeGh();
+    gh.prs.set(9, { number: 9, author: "shinaoka", labels: [], headSha: "h1", reviewHeads: [] } as any);
+    const ctx: ToolContext = {
+      cfg, memory, ledger: new Ledger(root), matrix: new FakeMatrix(), threadLog: new ThreadLog(tmp()), clock: systemClock, runId: "r", scratchDir: tmp(),
+      gh: gh as any, subagents: {} as any, onOwnerReply: () => {},
+    };
+    const tool = buildTools(ctx).find((t) => t.name === "gh")!;
+    const read = async () => (await tool.execute("c1", { action: "pr", repo: "org/repo", number: 9 } as any)).content[0].text as string;
+    const first = await read();
+    const second = await read();
+    expect(() => JSON.parse(first)).not.toThrow();
+    expect(second).toContain("[read 0 s ago");
+    expect(JSON.parse(second.split("\n[read")[0])).toMatchObject({ number: 9 }); // the note is not in the JSON
+  });
+});

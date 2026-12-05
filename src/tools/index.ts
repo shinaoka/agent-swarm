@@ -48,7 +48,10 @@ const StepSchema = Type.Object({
   planned_start: opt(Type.String()), planned_end: opt(Type.String()),
 });
 
-const text = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v, null, 1));
+const text = (v: unknown, note?: string) => {
+  const body = typeof v === "string" ? v : JSON.stringify(v, null, 1);
+  return note ? `${body}\n[${note}]` : body;
+};
 
 export function roomId(ctx: Pick<ToolContext, "cfg" | "replyRoom">, room: string, lead?: string): string {
   const m = ctx.cfg.project.matrix;
@@ -216,15 +219,25 @@ function leadRepo(ctx: LeadContext, repo: string, mode: "read" | "write", issueO
  * not change. Writes are never cached, and a hit says how old it is.
  */
 const READ_TTL_MS = 60_000;
-const readCache = new Map<string, { at: number; text: string }>();
-async function cachedRead(key: string, fn: () => Promise<string>): Promise<string> {
+const readCache = new Map<string, { at: number; value: unknown }>();
+/**
+ * A read kept for a minute, as a value: the note about its age is kept apart, because a caller that renders the value
+ * (`JSON.stringify`) must not find the note inside the JSON (it did, 2026-12-05: every cached `gh pr` read failed to parse
+ * "line 2 column 1" — the note was line 2).
+ */
+async function cachedValue<T>(key: string, fn: () => Promise<T>): Promise<{ value: T; note?: string }> {
   const hit = readCache.get(key);
   const now = Date.now();
-  if (hit && now - hit.at < READ_TTL_MS) return `${hit.text}\n[read ${Math.round((now - hit.at) / 1000)} s ago; ask again if a push or a state change may have happened since]`;
-  const text = await fn();
-  readCache.set(key, { at: now, text });
+  if (hit && now - hit.at < READ_TTL_MS) return { value: hit.value as T, note: `read ${Math.round((now - hit.at) / 1000)} s ago; ask again if a push or a state change may have happened since` };
+  const value = await fn();
+  readCache.set(key, { at: now, value });
   if (readCache.size > 200) for (const [k, v] of readCache) if (now - v.at > READ_TTL_MS) readCache.delete(k);
-  return text;
+  return { value };
+}
+/** The same read, as text: the note is appended to the end, where a reader expects it. */
+async function cachedRead(key: string, fn: () => Promise<string>): Promise<string> {
+  const { value, note } = await cachedValue(key, fn);
+  return note ? `${value}\n[${note}]` : value;
 }
 
 const cap = (s: string, n = 16_000) => (s.length > n ? `${s.slice(0, n)}\n[truncated: ${s.length - n} more characters. Ask for the one part you need rather than the whole thing.]` : s);
@@ -782,7 +795,7 @@ function matrixAndGh(ctx: ToolContext): AgentTool<any>[] {
         const repo = repoAllowed(ctx, a.repo, true);
         const need = () => { if (a.number === undefined) throw new Error("number is required"); return a.number; };
         switch (a.action) {
-          case "pr": return text(JSON.parse(await cachedRead(`pr ${repo} ${need()}`, async () => JSON.stringify(await ctx.gh.pr(repo, need())))));
+          case "pr": { const r = await cachedValue(`pr ${repo} ${need()}`, () => ctx.gh.pr(repo, need())); return text(r.value, r.note); }
           case "issue": {
             // A number that is a PR has no separate issue state: `gh issue view` says open for a merged PR, which would
             // contradict the pr view. Ask the pr view first and say which object answered.
@@ -792,7 +805,7 @@ function matrixAndGh(ctx: ToolContext): AgentTool<any>[] {
             if (iss.body && iss.body.length > 8_000) iss.body = `${iss.body.slice(0, 8_000)}\n[truncated: ${iss.body.length - 8_000} more characters]`;
             return text({ ...iss, kind: "issue" });
           }
-          case "open": return text(JSON.parse(await cachedRead(`open ${repo}`, async () => JSON.stringify(await ctx.gh.listOpen(repo)))));
+          case "open": { const r = await cachedValue(`open ${repo}`, () => ctx.gh.listOpen(repo)); return text(r.value, r.note); }
           case "comments": {
             const cs = await ctx.gh.issueComments?.(repo, need()).catch(() => []) ?? [];
             if (!cs.length) return text({ repo, number: a.number, comments: [], note: "no comments, or the comments could not be read" });
@@ -802,7 +815,8 @@ function matrixAndGh(ctx: ToolContext): AgentTool<any>[] {
             // Which check failed, not just that something did: the metadata a PR view collapses into one word.
             const ref = a.ref ?? (a.number !== undefined ? (await ctx.gh.pr(repo, a.number)).headSha : undefined);
             if (!ref) throw new Error("checks needs number (a PR) or ref (a branch or commit)");
-            const runs: Array<{ name: string; state: string; bucket: string; link: string }> = JSON.parse(await cachedRead(`checks ${repo} ${ref}`, async () => JSON.stringify((await ctx.gh.prChecks?.(repo, ref).catch(() => [])) ?? [])));
+            const checks = await cachedValue<Array<{ name: string; state: string; bucket: string; link: string }>>(`checks ${repo} ${ref}`, async () => (await ctx.gh.prChecks?.(repo, ref).catch(() => [])) ?? []);
+            const runs = checks.value;
             if (!runs.length) {
               const pr = a.number !== undefined ? await ctx.gh.pr(repo, a.number).catch(() => undefined) : undefined;
               return text({ repo, ref, checks: pr?.checks ?? "unknown", note: "the check runs could not be read: this is the word the PR view carries, nothing more" });

@@ -272,7 +272,7 @@ describe("a hung turn is visible (#32)", () => {
       await until(() => hs.syncQueries.length >= 2);
       hs.add(LEAD, thread("HANG please"), "$m1");
       const stateFile = join(dir, ".agent", "state");
-      await until(() => { try { return readFileSync(stateFile, "utf8") === "hung"; } catch { return false; } }, 3000);
+      await until(() => { try { return readFileSync(stateFile, "utf8") === "hung"; } catch { return false; } });
       expect(readFileSync(stateFile, "utf8")).toBe("hung");
       expect(logs.some((l) => l.includes("the turn looks blocked in a tool"))).toBe(true);
     } finally { process.chdir(cwd); }
