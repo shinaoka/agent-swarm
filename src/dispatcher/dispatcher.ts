@@ -340,7 +340,9 @@ export class Dispatcher {
     const lead = caller.startsWith("lead-") ? caller.slice(5) : undefined;
     if (!lead || !this.d.cfg.leads[lead]) return asVerdict(refuse("not_a_lead", `${caller} is not the caller of a configured lead (lead-<name>)`));
     await this.reconcile();
-    return granted(this.d.book.list().filter((w) => w.lead === lead).map((w) => ({ name: w.name, kind: w.kind, machine: w.machine, state: w.endedAt ? "ended" : "running", started_at: w.startedAt, ...(w.endedAt ? { ended_at: w.endedAt } : {}) })));
+    // `step` travels too: a lead can then tell a live serve from a stale binding (#45 — a step could not be staffed
+    // because a worker that had stopped serving it still had its name on the step).
+    return granted(this.d.book.list().filter((w) => w.lead === lead).map((w) => ({ name: w.name, kind: w.kind, machine: w.machine, state: w.endedAt ? "ended" : "running", ...(w.step ? { step: w.step } : {}), started_at: w.startedAt, ...(w.endedAt ? { ended_at: w.endedAt } : {}) })));
   }
 
   private owned(caller: string, a: Record<string, unknown>): WorkerRecord | Verdict {

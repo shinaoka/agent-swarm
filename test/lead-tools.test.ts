@@ -268,7 +268,7 @@ describe("what the lead's tools can do", () => {
     await expect(call(ctx, "pr_merge", { repo: "org/repo-a", number: 6 })).rejects.toThrow(/xreview:requested/);
     // a review at an older head
     gh.prs.set(7, { number: 7, author: "shinaoka", labels: [], headSha: "h2", reviewHeads: ["h1"] } as any);
-    await expect(call(ctx, "pr_merge", { repo: "org/repo-a", number: 7 })).rejects.toThrow(/no APPROVE verdict comment at its current head/);
+    await expect(call(ctx, "pr_merge", { repo: "org/repo-a", number: 7 })).rejects.toThrow(/no APPROVE verdict at its current head/);
     // a review at the head, with its APPROVE verdict: it merges
     gh.comments.set(8, [{ author: "reviewer", at: "2026-12-03T10:00:00Z", body: "Verdict: APPROVE\nBlocking items: 0" }]);
     gh.prs.set(8, { number: 8, author: "shinaoka", labels: [], headSha: "h1", reviewHeads: ["h1"] } as any);
@@ -277,7 +277,7 @@ describe("what the lead's tools can do", () => {
     gh.prs.set(10, { number: 10, author: "bschindler37", labels: ["xreview:done"], headSha: "h3", reviewHeads: [] } as any);
     gh.events.set(10, [{ event: "labeled", actor: "bschindler37", at: "2026-12-03T17:14:15Z", label: "xreview:done" }]);
     gh.dates.set("h3", "2026-12-03T17:19:40Z");
-    await expect(call(ctx, "pr_merge", { repo: "org/repo-a", number: 10 })).rejects.toThrow(/no APPROVE verdict comment/);
+    await expect(call(ctx, "pr_merge", { repo: "org/repo-a", number: 10 })).rejects.toThrow(/no APPROVE verdict/);
     // koushi #2282: the label came after the head, applied by the one account every agent shares — it merges
     gh.prs.set(11, { number: 11, author: "shinaoka", labels: ["xreview:done"], headSha: "h4", reviewHeads: [] } as any);
     gh.comments.set(11, [{ author: "reviewer", at: "2026-12-03T21:50:00Z", body: "Verdict: APPROVE\nBlocking items: 0\nHead reviewed: h4" }]);
@@ -288,7 +288,7 @@ describe("what the lead's tools can do", () => {
     gh.prs.set(12, { number: 12, author: "shinaoka", labels: ["xreview:done"], headSha: "h5", reviewHeads: [] } as any);
     gh.events.set(12, [{ event: "labeled", actor: "reviewer", at: "2026-12-03T17:00:00Z", label: "xreview:done" }]);
     gh.dates.set("h5", "2026-12-03T17:10:00Z");
-    await expect(call(ctx, "pr_merge", { repo: "org/repo-a", number: 12 })).rejects.toThrow(/no APPROVE verdict comment/);
+    await expect(call(ctx, "pr_merge", { repo: "org/repo-a", number: 12 })).rejects.toThrow(/no APPROVE verdict/);
     // the owner said to merge anyway: "why" is the exception, recorded by the caller
     expect((await call(ctx, "pr_merge", { repo: "org/repo-a", number: 7, why: "the owner said so" })).content[0].text).toBe("merged");
   });
@@ -407,7 +407,7 @@ describe("a merge without a verdict at the head (#36)", () => {
     // cross-review still running (it posted CHANGES REQUESTED four minutes after the merge)
     gh.prs.set(20, { number: 20, author: "shinaoka", labels: ["xreview:done"], headSha: "h9", reviewHeads: ["h9"], reviews: [{ author: "shinaoka", state: "COMMENTED", commit: "h9", at: "2026-12-04T12:36:30Z" }] } as any);
     gh.events.set(20, [{ event: "labeled", actor: "shinaoka", at: "2026-12-04T12:45:00Z", label: "xreview:done" }]);
-    await expect(callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 20 })).rejects.toThrow(/no APPROVE verdict comment/);
+    await expect(callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 20 })).rejects.toThrow(/no APPROVE verdict/);
   });
 });
 
@@ -488,11 +488,52 @@ describe("a cached read (#42 follow-up)", () => {
       gh: gh as any, subagents: {} as any, onOwnerReply: () => {},
     };
     const tool = buildTools(ctx).find((t) => t.name === "gh")!;
-    const read = async () => (await tool.execute("c1", { action: "pr", repo: "org/repo", number: 9 } as any)).content[0].text as string;
+    const read = async () => ((await tool.execute("c1", { action: "pr", repo: "org/repo", number: 9 } as any)).content[0] as { text: string }).text;
     const first = await read();
     const second = await read();
     expect(() => JSON.parse(first)).not.toThrow();
     expect(second).toContain("[read 0 s ago");
     expect(JSON.parse(second.split("\n[read")[0])).toMatchObject({ number: 9 }); // the note is not in the JSON
+  });
+});
+
+describe("a verdict posted as a review (#44)", () => {
+  it("counts at the head, so the lead is not asked to post it twice", async () => {
+    const ctx = leadCtx({ merges: { merge: async () => "merged" } });
+    const gh = ctx.gh as unknown as FakeGh;
+    gh.prs.set(40, { number: 40, author: "shinaoka", labels: ["xreview:done"], headSha: "h11", reviewHeads: ["h11"],
+      reviews: [{ author: "reviewer", state: "COMMENTED", commit: "h11", at: "2026-12-05T10:38:35Z", body: "VERDICT: APPROVE\nReviewed head: h11\nBlocking: 0" }] } as any);
+    gh.dates.set("h11", "2026-12-05T10:00:00Z");
+    expect((await callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 40 })).content[0].text).toBe("merged");
+  });
+
+  it("does not count a review body whose verdict names another head", async () => {
+    const ctx = leadCtx({ merges: { merge: async () => "merged" } });
+    const gh = ctx.gh as unknown as FakeGh;
+    gh.prs.set(41, { number: 41, author: "shinaoka", labels: [], headSha: "h12", reviewHeads: ["h12"],
+      reviews: [{ author: "reviewer", state: "COMMENTED", commit: "h11", at: "2026-12-05T10:38:35Z", body: "VERDICT: APPROVE" }] } as any);
+    await expect(callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 41 })).rejects.toThrow(/no APPROVE verdict/);
+  });
+});
+
+describe("a stale serve (#45)", () => {
+  it("is dropped so the step can be staffed, and a live one is named with what it carries", async () => {
+    let step = "p143.1"; // what the worker carries, as the dispatcher reports it
+    const ctx = leadCtx({ workerRecords: async () => [{ name: "evo2-w6", kind: "claude-sonnet", state: "running", machine: "evo2", step }] });
+    ctx.ledger.createPlan({ title: "p", steps: [
+      { title: "one", kind: "job", done_when: { type: "owner_confirms" } },
+      { title: "two", kind: "job", done_when: { type: "owner_confirms" } },
+    ] }, "lead:demo");
+    // the worker is alive but carries another step: the binding is stale and the request goes through
+    await callTool(ctx, "task_update", { step: "p1.1", to: "active", handle: { worker: "evo2-w6" } });
+    const again = JSON.parse((await callTool(ctx, "worker_request", { kind: "claude", repo: "org/repo-a", step: "p1.1", brief: "b" })).content[0].text);
+    expect(again.requested).toBeTruthy();
+    expect(ctx.ledger.step("p1.1")!.handle?.worker).toBeUndefined();
+    // a fresh step whose worker really does carry it: the refusal names the worker, its kind, its state and its step
+    step = "p1.2";
+    await callTool(ctx, "task_update", { step: "p1.2", to: "active", handle: { worker: "evo2-w6" } });
+    const dup = JSON.parse((await callTool(ctx, "worker_request", { kind: "claude", repo: "org/repo-a", step: "p1.2", brief: "b2" })).content[0].text);
+    expect(dup.duplicate).toBe(true);
+    expect(dup.note).toMatch(/worker evo2-w6 already serves this step \(claude-sonnet, running, step p1\.2\)/);
   });
 });

@@ -99,6 +99,8 @@ export interface LeadContext extends SharedContext {
   /** Whether a worker still runs (the lead's program reads the dispatcher's table, cached ten seconds). */
   workerAlive?: (name: string) => Promise<boolean>;
   /** A lead's own workers: read the list, look at one, end one. No start. */
+  /** The lead's workers as records, with the step each carries (`lead_workers`): a stale binding is visible here (#45). */
+  workerRecords?: () => Promise<Array<{ name: string; kind: string; state: string; machine: string; step?: string }>>;
   workerPort?: { list(): Promise<string>; tail?(a: { name: string; lines?: number }): Promise<string>; kill?(a: { name: string }): Promise<string> };
   /** Absent until the merge part lands: the tool then answers with a typed "not available yet". */
   merges?: MergePort;

@@ -480,6 +480,18 @@ export class Ledger extends LedgerView {
     return this.step(stepId)!;
   }
 
+  /**
+   * Forget the worker on a step: the worker stopped carrying it (its turn ended, or it was re-pointed), so the name is not
+   * evidence that the step is staffed. The reason is recorded, and the next `worker_request` may ask again (#45).
+   */
+  detachWorker(stepId: string, why: string, actor: Actor): Step {
+    const s = this.step(stepId);
+    if (!s) throw new LedgerError(`no such step: ${stepId}`);
+    if (!s.handle?.worker) return s;
+    this.emit({ type: "handle_set", step: stepId, handle: { worker: undefined } as unknown as Handle, actor });
+    return this.step(stepId)!;
+  }
+
   /** Point a step at what carries its state. Checked against the step's kind; a PR number also fills a `pr_merged` that lacked one. */
   setHandle(stepId: string, handle: Handle, actor: Actor): Step {
     const s = this.step(stepId);

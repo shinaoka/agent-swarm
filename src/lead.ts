@@ -98,7 +98,12 @@ export interface LeadOptions {
    * stopping it (`kill`). A lead starts none of them — that is the superagent's job — but it owns their steps, so it must
    * be able to see a stuck one and end it instead of waiting for a round trip.
    */
-  workers?: { leadWorkers(): Promise<string>; tail?(a: { name: string; lines?: number }): Promise<string>; kill?(a: { name: string }): Promise<string> };
+  workers?: {
+    leadWorkers(): Promise<string>;
+    leadWorkerRecords?(): Promise<Array<{ name: string; kind: string; state: string; machine: string; step?: string }>>;
+    tail?(a: { name: string; lines?: number }): Promise<string>;
+    kill?(a: { name: string }): Promise<string>;
+  };
   log?: (m: string) => void;
 }
 
@@ -597,6 +602,7 @@ export class LeadDaemon {
       cfg, memory: this.memory, ledger: this.ledger, matrix: this.o.matrix, threadLog: this.threadLog, clock: this.clock, runId: id, thread, replyRoom: roomOf, dmRoom: first.find((i) => i.dm)?.roomId, schedules: this.book, guard: this.guard,
       actor: `lead:${this.lead.id}`, workRoom: this.lead.workRoom ?? cfg.project.matrix.workRoom, workerAlive: this.world.workerAlive ? async (n: string) => !!(await this.world.workerAlive!(n)) : undefined,
       // Bound: a method reference would lose the client's `this` (`this.call is not a function`, issue #33).
+      ...(this.o.workers?.leadWorkerRecords ? { workerRecords: () => this.o.workers!.leadWorkerRecords!() } : {}),
       workerPort: this.o.workers && {
         list: () => this.o.workers!.leadWorkers(),
         ...(this.o.workers.tail ? { tail: (a: { name: string; lines?: number }) => this.o.workers!.tail!(a) } : {}),

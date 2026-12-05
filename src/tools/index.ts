@@ -497,8 +497,18 @@ const workerRequest = (ctx: LeadContext) =>
       }
       if (open) ctx.ledger.answerWorkerRequest(open.id, "refused", "no answer for ten minutes; the lead asked again", ctx.actor);
       const live = stepKeys.length === 1 ? ctx.ledger.step(stepKeys[0])?.handle?.worker : undefined;
-      if (live && (!ctx.workerAlive || (await ctx.workerAlive(String(live))))) {
-        return text({ requested: undefined, duplicate: true, note: `worker ${live} already serves this step: follow it; do not start another.` });
+      if (live) {
+        // A binding is only good while the worker is alive **and still carrying this step**: a worker whose turn ended, or
+        // which was re-pointed, leaves a stale name that made a step unstaffable (#45). The binding is dropped here and the
+        // request goes through; the refusal, when it fires, says what the worker is doing so "follow it" is actionable.
+        const records = ctx.workerRecords ? await ctx.workerRecords().catch(() => []) : [];
+        const rec = records.find((r) => r.name === live);
+        // No way to ask (a test context, or a program without a dispatcher): the binding is believed, as before.
+        const carrying = rec ? (rec.state === "running" && (!rec.step || rec.step === stepKey)) : (ctx.workerAlive ? await ctx.workerAlive(String(live)) : true);
+        if (carrying) {
+          return text({ requested: undefined, duplicate: true, note: `worker ${live} already serves this step (${rec?.kind ?? "kind unknown"}, ${rec?.state ?? "state unknown"}, step ${rec?.step ?? "?"}): follow it; do not start another.` });
+        }
+        ctx.ledger.detachWorker(stepKeys[0], `${live} was no longer serving it (${rec ? `${rec.state}, step ${rec.step ?? "?"}` : "it had ended"})`, ctx.actor);
       }
       const same = ctx.ledger.workerRequests().find((r) => !r.outcome && r.kind === a.kind && r.repo === a.repo && r.step === stepKey && r.priority === priority && r.brief === a.brief);
       if (same) return text({ requested: same.id, duplicate: true, note: "an identical request is still open; the superagent answers it in your work room" });
@@ -581,12 +591,15 @@ const prMerge = (ctx: LeadContext) =>
       // The verdict may live in the lead's own ledger rather than as a PR comment (a reviewer that reports in the work
       // room): `review_passed` already reads it there, and the merge gate reads the same record (#39).
       const ledgerVerdict = ctx.ledger.verdicts(a.repo, a.number).some((v) => v.head === pr.headSha && v.verdict === "approve" && !v.by.startsWith("lead:"));
+      // A verdict may also be a **review** at the head (GitHub's native way: `gh pr review`), not a comment (#44).
+      const reviewVerdict = (pr.reviews ?? []).some((r) => r.commit === pr.headSha && /^\s*VERDICT:\s*APPROVE/i.test(r.body ?? ""));
       const approvedAtHead = verdicts.some((c) => /\bapprove\b/i.test(c.body) && c.at >= (lastPush || "") && (!lastPush || c.at >= lastPush));
       // A label is not a verdict — the merge gate is the verdict comment at the head, and only that (#36: the label was
       // fresh and self-applied, the review landed four minutes after the merge and asked for changes). The label stays as
       // a hint; `labelStanding` is still computed for the message below.
-      if (!approvedAtHead && !ledgerVerdict && !a.why) {
-        throw new Error(`refused: ${a.repo}#${a.number} has no APPROVE verdict comment at its current head (${pr.headSha.slice(0, 8)}; ${verdicts.length} comment(s) read as verdicts, ${verdicts.length} comments in all). A review that is still running has not judged this head — wait for its verdict, or pass "why" when the owner has said to merge anyway.`);
+      if (!approvedAtHead && !reviewVerdict && !ledgerVerdict && !a.why) {
+        const reviews = pr.reviews?.length ?? 0;
+        throw new Error(`refused: ${a.repo}#${a.number} has no APPROVE verdict at its current head (${pr.headSha.slice(0, 8)}): ${verdicts.length} comment(s) and ${reviews} review(s) read, none of them an APPROVE at this head, and no verdict in your ledger for it. A review that is still running has not judged this head — wait for its verdict, or pass "why" when the owner has said to merge anyway.`);
       }
       }
       return ctx.merges.merge({ repo: a.repo, pr: a.number });

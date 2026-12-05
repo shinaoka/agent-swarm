@@ -16,7 +16,7 @@ export interface PrMeta {
   /** The head each review was written against (`commit.oid`): a review at an older head does not cover this one. */
   reviewHeads?: string[];
   /** Each review with its author, verdict and the head it was written against: a label can lie, a review carries who. */
-  reviews?: Array<{ author: string; state: string; commit: string; at: string }>;
+  reviews?: Array<{ author: string; state: string; commit: string; at: string; body?: string }>;
   /** Issues GitHub will close when the PR merges, as `owner/name#n`. Absent when the source does not say. */
   closes?: string[];
 }
@@ -164,7 +164,9 @@ export const toPr = (repo: string, j: any): PrMeta => ({
   comments: j.comments?.length ?? j.comments ?? 0, updatedAt: j.updatedAt,
   ...(j.mergedBy?.login ? { mergedBy: j.mergedBy.login } : {}), ...(j.mergedAt ? { mergedAt: j.mergedAt } : {}),
   ...(Array.isArray(j.reviews) && j.reviews.length ? { reviewHeads: j.reviews.map((r: any) => r?.commit?.oid).filter((x: unknown): x is string => typeof x === "string") } : {}),
-  ...(Array.isArray(j.reviews) && j.reviews.length ? { reviews: j.reviews.map((r: any) => ({ author: r?.author?.login ?? "", state: String(r?.state ?? ""), commit: r?.commit?.oid ?? "", at: String(r?.submittedAt ?? "") })) } : {}),
+  // The body is kept: a project that posts its verdict as a review (`VERDICT: APPROVE`) must not be asked for a second copy
+  // as a comment (#44).
+  ...(Array.isArray(j.reviews) && j.reviews.length ? { reviews: j.reviews.map((r: any) => ({ author: r?.author?.login ?? "", state: String(r?.state ?? ""), commit: r?.commit?.oid ?? "", at: String(r?.submittedAt ?? ""), body: String(r?.body ?? "") })) } : {}),
   closes: Array.isArray(j.closingIssuesReferences) ? j.closingIssuesReferences.map((c: any) => `${c.repository?.nameWithOwner ?? repo}#${c.number}`) : undefined,
 });
 const toIssue = (repo: string, j: any): IssueMeta => ({
