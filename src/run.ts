@@ -130,6 +130,7 @@ export async function executeRun(o: RunOptions): Promise<RunOutcome> {
   let extra = 0; // calls allowed for the hand-over
   let handover = false;
   let nudges = 0;
+  let wrappedUp = false;
   let turns = 0;
   let answerNudged = false;
   const told = new Set<string>();
@@ -218,6 +219,13 @@ export async function executeRun(o: RunOptions): Promise<RunOutcome> {
     },
     getFollowUpMessages: async (): Promise<AgentMessage[]> => {
       if (handover) return [];
+      // Near the run's cap the model is told to stop reading and answer: a run that spends its last turns on a
+      // `task_query` reports nothing and the owner hears "the run reached its cap" instead of an answer (2026-12-05).
+      if (o.maxTurns !== undefined && turns >= o.maxTurns - 3 && !wrappedUp) {
+        wrappedUp = true;
+        const left = Math.max(1, o.maxTurns - turns);
+        return [userMsg(`[system]\nYou have ${left} turn${left === 1 ? "" : "s"} left in this run. Stop reading: do the one action that matters now, then answer in one message with what you did and what is still open.`, now())];
+      }
       const missing = o.untasked?.() ?? [];
       if (missing.length && nudges < 2) {
         nudges++;
