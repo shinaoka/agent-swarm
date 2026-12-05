@@ -290,6 +290,7 @@ const leadGh = (ctx: LeadContext) =>
       title: opt(Type.String()), kind: opt(Type.String({ description: "issue | pr, for edit and close" })), labels: opt(Type.Array(Type.String())),
       head: opt(Type.String({ description: "pr_create: the branch" })), base: opt(Type.String({ description: "pr_create: the target branch" })), draft: opt(Type.Boolean()), confirm: opt(Type.Boolean({ description: "release_create: true when you mean to publish" })), ref: opt(Type.String({ description: "with action checks: a branch or commit, when the question is about a head rather than a PR" })),
       reason: opt(Type.String({ description: "close of an issue: completed | not planned" })), tag: opt(Type.String()), sha: opt(Type.String()), prerelease: opt(Type.Boolean()),
+      assignee: opt(Type.String({ description: "assign: the login to assign the issue to" })),
     }),
     async (a) => {
       const need = () => { if (a.number === undefined) throw new Error("number is required"); return a.number; };
@@ -318,6 +319,14 @@ const leadGh = (ctx: LeadContext) =>
         case "comment": { const r = leadRepo(ctx, a.repo, "write"); await ctx.gh.comment(r, need(), req(a.body, "body")); return "commented"; }
         case "label": { const r = leadRepo(ctx, a.repo, "write"); await ctx.gh.addLabel(r, need(), req(a.label, "label")); return "labelled"; }
         case "unlabel": { const r = leadRepo(ctx, a.repo, "write"); await ctx.gh.removeLabel(r, need(), req(a.label, "label")); return "label removed"; }
+        case "assign": {
+          // A claim before the work starts. An issue assigned to someone else is theirs: claim your own, never steal one.
+          const r = leadRepo(ctx, a.repo, "write", true);
+          const login = req(a.assignee, "assignee");
+          if (!ctx.gh.assign) throw new NotAvailableYet("gh assign", "this program cannot assign issues");
+          await ctx.gh.assign(r, need(), login);
+          return `assigned ${login}`;
+        }
         case "issue_create": { const r = leadRepo(ctx, a.repo, "write", true); return `created ${await ctx.gh.createIssue(r, { title: req(a.title, "title"), body: a.body ?? "", labels: a.labels })}`; }
         case "pr_create": { const r = leadRepo(ctx, a.repo, "write"); return `created ${await ctx.gh.createPr(r, { title: req(a.title, "title"), body: a.body ?? "", head: req(a.head, "head"), base: req(a.base, "base"), draft: a.draft })}`; }
         case "edit": { const k = kind(); const r = leadRepo(ctx, a.repo, "write", k === "issue"); await ctx.gh.edit(r, k, need(), { title: a.title, body: a.body }); return "edited"; }
@@ -404,10 +413,25 @@ const leadCiLogs = (ctx: LeadContext) =>
  */
 const workerRequest = (ctx: LeadContext) =>
   mk("worker_request", "Ask the superagent for a worker: kind, repository (one of yours), the step it serves (one of your ledger's), its priority (1 is most urgent, default 5), a short brief and, when the instructions are long, `details` with the full text. The program writes `details` to a file and the message carries the path: the superagent judges the brief and never reads the whole thing, while the worker gets all of it. Posted in your work room; the answer comes there in the request's thread.",
-    Type.Object({ kind: Type.String(), repo: Type.String(), step: opt(Type.String()), priority: opt(Type.Integer({ minimum: 1, maximum: 9 })), brief: Type.String({ description: "one line of purpose and at most three points: what the superagent must judge" }), details: opt(Type.String({ description: "the full instructions when they are long (steps, prohibitions, acceptance); written to a file, never into the message" })) }),
+    Type.Object({ kind: Type.String(), repo: Type.String(), step: opt(Type.String()), priority: opt(Type.Integer({ minimum: 1, maximum: 9 })), why: opt(Type.String({ description: "the owner's reason, when a rule would otherwise refuse (an issue assigned to someone else)" })), brief: Type.String({ description: "one line of purpose and at most three points: what the superagent must judge" }), details: opt(Type.String({ description: "the full instructions when they are long (steps, prohibitions, acceptance); written to a file, never into the message" })) }),
     async (a) => {
       leadRepo(ctx, a.repo, "write");
       if (a.step && !ctx.ledger.step(a.step)) throw new LedgerError(`no such step: ${a.step}`);
+      // An issue assigned to someone else is theirs: never implement it. Measured 2026-12-05 (tensor4all-rs #1632/#1634,
+      // tenferro-rs #2875, strided-rs #553): all four were assigned to a human and the swarm closed them anyway.
+      if (a.step && !a.why) {
+        const dw = ctx.ledger.step(a.step)?.done_when as any;
+        const issueRepo = dw && (dw.type === "issue_closed" || dw.type === "pr_merged") ? dw.repo : undefined;
+        const issueNumber = dw && dw.type === "issue_closed" ? dw.issue : undefined;
+        if (issueRepo && issueNumber !== undefined) {
+          const issue = await ctx.gh.issue(issueRepo, issueNumber).catch(() => undefined);
+          const owner = ctx.cfg.project.github.owner;
+          const others = (issue?.assignees ?? []).filter((x) => x !== owner);
+          if (others.length) {
+            throw new Error(`refused: ${issueRepo}#${issueNumber} is assigned to ${others.join(", ")}: an issue assigned to someone else is theirs to implement. Report it, or pass "why" when the owner has said to take it.`);
+          }
+        }
+      }
       const priority = a.priority ?? DEFAULT_PRIORITY;
       // One step, one request of a kind: while a request for the step and this kind is open (unanswered or told to wait) or
       // a worker serves it, a second one is not posted. A request of another kind is a replacement. An open request that got

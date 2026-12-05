@@ -432,3 +432,16 @@ describe("the merge gate after #38 and #39", () => {
     expect((await callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 31 })).content[0].text).toBe("merged");
   });
 });
+
+describe("an issue assigned to someone else (#41)", () => {
+  it("is not implemented: the request is refused, and the owner's why is the exception", async () => {
+    const ctx = leadCtx();
+    ctx.ledger.createPlan({ title: "p", steps: [{ title: "their issue", done_when: { type: "issue_closed", repo: "org/repo-a", issue: 1632 } }] }, "lead:demo");
+    const gh = ctx.gh as unknown as FakeGh;
+    gh.issues.set(1632, { number: 1632, assignees: ["lingrui96"] } as any);
+    await expect(callTool(ctx, "worker_request", { kind: "claude", repo: "org/repo-a", step: "p1.1", brief: "do it" })).rejects.toThrow(/assigned to lingrui96/);
+    // unassigned or ours: accepted
+    gh.issues.set(1632, { number: 1632, assignees: [] } as any);
+    expect((await callTool(ctx, "worker_request", { kind: "claude", repo: "org/repo-a", step: "p1.1", brief: "do it" })).content[0].text).toContain("requested");
+  });
+});

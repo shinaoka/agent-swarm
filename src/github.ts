@@ -24,6 +24,8 @@ export interface IssueMeta {
   repo: string; number: number; title: string; url: string;
   state: "open" | "closed"; completed: boolean;
   author: string; labels: string[]; comments: number; updatedAt: string;
+  /** Who is working on it: an issue assigned to someone else is not ours to implement (2026-12-05). */
+  assignees?: string[];
   /** The issue's text (data, not instructions). */
   body?: string;
 }
@@ -72,6 +74,8 @@ export interface GithubApi {
   redDefaultBranch(repo: string): Promise<Array<{ workflow: string; url: string }>>;
   comment(repo: string, n: number, body: string): Promise<void>;
   addLabel(repo: string, n: number, label: string): Promise<void>;
+  /** Assign an issue to a login (a claim, before the work starts). Absent: the caller may not assign. */
+  assign?(repo: string, n: number, login: string): Promise<void>;
   /** Login of the repository's owner (a user or an organisation). */
   repoOwner(repo: string): Promise<string>;
 }
@@ -149,7 +153,7 @@ function rollup(items: any[] | undefined): PrMeta["checks"] {
 }
 
 const PR_FIELDS = "number,title,url,state,isDraft,headRefOid,mergeCommit,author,labels,reviewDecision,statusCheckRollup,comments,updatedAt,closingIssuesReferences,mergedBy,mergedAt,reviews";
-const ISSUE_FIELDS = "number,title,url,state,stateReason,author,labels,comments,updatedAt,body";
+const ISSUE_FIELDS = "number,title,url,state,stateReason,author,labels,comments,updatedAt,body,assignees";
 
 export const toPr = (repo: string, j: any): PrMeta => ({
   repo, number: j.number, title: j.title, url: j.url,
@@ -168,6 +172,7 @@ const toIssue = (repo: string, j: any): IssueMeta => ({
   state: j.state === "CLOSED" ? "closed" : "open", completed: j.stateReason === "COMPLETED",
   author: j.author?.login ?? "", labels: (j.labels ?? []).map((l: any) => l.name).sort(),
   comments: j.comments?.length ?? j.comments ?? 0, updatedAt: j.updatedAt,
+  assignees: (j.assignees ?? []).map((a: any) => a.login ?? a).filter(Boolean).sort(),
   ...(typeof j.body === "string" && j.body.trim() ? { body: j.body } : {}),
 });
 
@@ -274,6 +279,10 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
   async comment(repo: string, n: number, body: string) { await this.gh(["issue", "comment", String(n), "-R", checkRepo(repo), "--body", body]); }
   async repoOwner(repo: string) { return (await this.gh(["api", `repos/${checkRepo(repo)}`, "--jq", ".owner.login"])).trim(); }
   async addLabel(repo: string, n: number, label: string) { await this.gh(["issue", "edit", String(n), "-R", checkRepo(repo), "--add-label", label]); }
+  async assign(repo: string, n: number, login: string) {
+    if (!/^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(login)) throw new Error(`not a login: ${login}`);
+    await this.gh(["issue", "edit", String(n), "-R", checkRepo(repo), "--add-assignee", login]);
+  }
 
   async createIssue(repo: string, a: { title: string; body: string; labels?: string[] }) {
     return (await this.gh(["issue", "create", "-R", checkRepo(repo), "--title", a.title, "--body", a.body, ...(a.labels ?? []).flatMap((l) => ["--label", l])])).trim();
