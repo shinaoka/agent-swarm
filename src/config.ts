@@ -30,6 +30,8 @@ export interface CustomModel {
    * measured 2026-12-05, reasoning was 4 of every 5 output tokens the agents paid for.
    */
   thinkingFormat?: string;
+  /** How hard the model may think when it does: "low", "high" or "max" (the endpoint's own scale). */
+  reasoningEffort?: string;
 }
 
 /** `[matrix.appservice]`: the project's own homeserver, which pushes events to this program. */
@@ -201,6 +203,7 @@ function parseCustom(c: any): CustomModel {
     ...(cost.windows !== undefined ? { costWindows: parseCostWindows(cost.windows) } : {}),
     ...(c.headers !== undefined ? { headers: parseHeaders(c.headers) } : {}),
     ...(typeof c.thinking_format === "string" && c.thinking_format ? { thinkingFormat: c.thinking_format } : {}),
+    ...(typeof c.reasoning_effort === "string" && c.reasoning_effort ? { reasoningEffort: c.reasoning_effort } : {}),
   };
 }
 

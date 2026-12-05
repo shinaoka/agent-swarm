@@ -58,7 +58,7 @@ export const DISPATCH_LANE = "job:dispatch";
 
 /** What a run is given to read first: small files, open work, the thread. */
 /** History is read for the gist, not for the full report: a long message is clipped (the current items are not). */
-const clipHistory = (s: string, n = 800): string => (s.length > n ? `${s.slice(0, n)}… (${s.length} chars)` : s);
+const clipHistory = (s: string, n = 400): string => (s.length > n ? `${s.slice(0, n)}… (${s.length} chars)` : s);
 
 export function buildContext(d: Pick<SessionDeps, "memory" | "ledger" | "threadLog" | "cursors">, thread: string | undefined, first: InboundItem[], room?: string, now: Date = new Date(), tz = "UTC", extra?: string): string {
   const { memory, ledger } = d;
@@ -66,15 +66,21 @@ export function buildContext(d: Pick<SessionDeps, "memory" | "ledger" | "threadL
   const read = (f: string) => { try { return memory.read(f).trim(); } catch { return ""; } };
   // The handoff changes as the work moves, so it belongs to the run's own message (uncached), not to the fixed system
   // prompt: a changed system prompt would throw away the whole cached prefix on every run.
-  const handoff = (() => { try { return memory.read("handoff.md").trim(); } catch { return ""; } })();
+  const handoff = (() => { try { const h = memory.read("handoff.md").trim(); return h.length > 6000 ? `${h.slice(0, 6000)}\n[truncated: ${h.length - 6000} more characters in handoff.md]` : h; } catch { return ""; } })();
   if (handoff) parts.push(`# handoff.md\n\n${handoff}`);
   const open = memory.instructions().filter((i) => i.status === "open" || i.status === "planned");
   parts.push(`# Open instructions\n${open.map((i) => `- ${i.event_id} [${i.status}] ${i.body?.slice(0, 160) ?? ""}`).join("\n") || "(none)"}`);
-  const steps = ledger.steps().filter((s) => s.state !== "done" && s.state !== "dropped");
-  parts.push(`# Open steps\n${steps.map((s) => `- ${s.id} [${s.state}] ${s.title}${s.after.length ? ` (after ${s.after.join(",")})` : ""}`).join("\n") || "(none)"}`);
+  // The open steps a run needs in front of it: what is moving, what waits on someone, and what is ready to start. A step
+  // that still waits on its dependencies is in the ledger and one `task_query view=steps` away; listing all of them was 77%
+  // of a lead's context on 2026-12-05 (19.8 KB of 25.6 KB) and every run re-sent it.
+  const all = ledger.steps().filter((s) => s.state !== "done" && s.state !== "dropped");
+  const shown = all.filter((s) => ["active", "waiting", "needs_owner", "parked"].includes(s.state) || ledger.derive(s).state === "ready");
+  const more = all.length - shown.length;
+  const lines = shown.slice(0, 40).map((s) => `- ${s.id} [${s.state}] ${s.title.length > 90 ? `${s.title.slice(0, 90)}…` : s.title}${s.after.length ? ` (after ${s.after.join(",")})` : ""}`);
+  parts.push(`# Open steps (${shown.length} of ${all.length}${more > 0 ? `; ${more} wait on their dependencies, task_query view=steps has them` : ""})\n${lines.join("\n") || "(none)"}${shown.length > 40 ? `\n… ${shown.length - 40} more (task_query view=steps)` : ""}`);
   if (thread) {
     const summary = read(`threads/${thread.replace(/[^\w.!:$-]/g, "_")}.md`);
-    if (summary) parts.push(`# Summary of this thread so far\n${summary}`);
+    if (summary) parts.push(`# Summary of this thread so far\n${summary.length > 4000 ? `${summary.slice(0, 4000)}\n[truncated]` : summary}`);
     const all = d.threadLog.read(thread);
     const rootEntry = all.find((e) => e.eventId === thread);
     // The message the thread answers is the subject of the reply, even when it was seen in an earlier run.
@@ -98,10 +104,10 @@ export function buildContext(d: Pick<SessionDeps, "memory" | "ledger" | "threadL
 
 /**
  * How many of the room's messages a run sees without asking: enough for a conversation, small enough to stay cheap.
- * 20 rather than 30 (2026-12-04): the window is the one part of the prompt that changes every run, so every message in
- * it is uncached input, and the messages older than this are a search away with matrix_read.
+ * 20 → 12 (2026-12-05): the window is the one part of the prompt that changes every run, so every message in it is
+ * uncached input — and the agents' own reports are long. Older messages are a `matrix_read` away.
  */
-export const RECENT_ROOM_MESSAGES = 20;
+export const RECENT_ROOM_MESSAGES = 12;
 
 /** The memory that goes into the system prompt (the fixed prefix), not into the run's own message. */
 export function memoryText(d: { memory: Pick<Memory, "read"> }): { memo: string } {
@@ -164,6 +170,7 @@ export function makeRunFn(d: SessionDeps): (lane: string, first: InboundItem[], 
       requireAck: first.some((i) => i.kind === "owner"),
       acked: () => acked,
       handoverFraction: cfg.project.handoverFraction,
+      ...(cfg.project.custom?.reasoningEffort ? { reasoningEffort: cfg.project.custom.reasoningEffort } : {}),
       maxTurns: cfg.project.budget.turnsPerRun,
       onCost: (c) => d.spend.add(c), costOf: costFnFor(cfg.project.custom),
       halt: () => undefined, // the cost ceiling does not halt a run

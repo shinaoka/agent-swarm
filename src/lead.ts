@@ -634,6 +634,7 @@ export class LeadDaemon {
       requireAck: false, // the reply is the answer; the owner reads #sir, not an acknowledgement protocol
       acked: () => true,
       handoverFraction: cfg.project.handoverFraction,
+      ...(cfg.project.custom?.reasoningEffort ? { reasoningEffort: cfg.project.custom.reasoningEffort } : {}),
       maxTurns: cfg.project.budget.turnsPerRun,
       onCost: (c) => this.spend.add(c), costOf: costFnFor(cfg.project.custom),
       halt: () => undefined, // the cost ceiling does not halt a run

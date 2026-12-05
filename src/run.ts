@@ -65,6 +65,8 @@ export interface RunOptions {
   handoverFraction: number;
   /** Hard cap on assistant turns in this run; the run ends with status "limit". */
   maxTurns?: number;
+  /** Passed to the transport as the model's thinking effort ("low", "high", "max"); absent: the endpoint's default. */
+  reasoningEffort?: string;
   /** Called with the cost of every assistant message as it arrives. */
   onCost?: (cost: number) => void;
   /** The cost of an assistant message, in USD (the project's own rates and peak windows; absent: the provider's). */
@@ -198,6 +200,9 @@ export async function executeRun(o: RunOptions): Promise<RunOutcome> {
 
   const config = {
     model: o.model,
+    // The endpoint's thinking effort, when the configuration names one: "low" keeps some judgement for a fraction of the
+    // output tokens of the default, which is what the agents pay most for.
+    ...(o.reasoningEffort ? { reasoningEffort: o.reasoningEffort } : {}),
     getApiKey: (provider: string) => customApiKey(o.model) ?? getEnvApiKey(provider),
     convertToLlm: (ms: AgentMessage[]) => ms.filter((m: any) => ["user", "assistant", "toolResult"].includes(m.role)) as Message[],
     toolExecution: "sequential" as const,
