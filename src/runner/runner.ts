@@ -122,6 +122,9 @@ export class Runner {
       let turn: { timer: NodeJS.Timeout; watch?: NodeJS.Timeout } | null = null;
       let release: NodeJS.Timeout | null = null;
       let finished = false;
+      // What the world can see of this turn: `running`, then `hung` when the watchdog fires, then `idle` (agentd reports it).
+      const statePath = join(process.cwd(), ".agent", "state");
+      const setState = (s: string) => { try { mkdirSync(dirname(statePath), { recursive: true }); writeFileSync(statePath, s); } catch { /* the slot may be gone */ } };
       /** When the CLI last said anything in the current turn: a turn with no event for too long is a blocked tool. */
       let lastEventAt = 0;
       let stallReported = false;
@@ -131,6 +134,7 @@ export class Runner {
       const finish = async (code: number, message: string, note: (x: CliExit) => string = () => "") => {
         if (finished) return;
         finished = true;
+        setState("done");
         if (turn) { clearTimeout(turn.timer); if (turn.watch) clearInterval(turn.watch); }
         if (release) clearTimeout(release);
         stop.abort();
@@ -153,6 +157,7 @@ export class Runner {
         turn = { timer: setTimeout(() => void finish(1, `a turn took longer than ${ms / 1000} s and was cut off`, stderrNote), ms), watch: undefined };
         lastEventAt = Date.now();
         stallReported = false;
+        setState("running");
         this.log(`turn start (${batch.length} message${batch.length === 1 ? "" : "s"})`);
         cli.sendTurn(text);
 
@@ -166,6 +171,7 @@ export class Runner {
           const quiet = Date.now() - lastEventAt;
           if (!stallReported && quiet >= stall) {
             stallReported = true;
+            setState("hung");
             this.log(`no output for ${Math.round(quiet / 60_000)} minutes; the turn looks blocked in a tool`);
             void this.post(`No output for ${Math.round(quiet / 60_000)} minutes on this turn: the CLI is probably blocked in a tool call (a Matrix MCP read that never returned did this before). If it is still silent at ${Math.round(hard / 60_000)} minutes the turn is cut and the slot freed.`, false);
           }
@@ -181,6 +187,7 @@ export class Runner {
         if (turn.watch) clearInterval(turn.watch);
         turn = null;
         lastEventAt = Date.now();
+        setState("idle");
         if (!e.ok) {
           // A turn that hit its own tool-call limit is not a dead session: the work tree and the branch are still there,
           // and the next turn continues from them. Wasting a whole worker (and the lead's re-request) for a limit the

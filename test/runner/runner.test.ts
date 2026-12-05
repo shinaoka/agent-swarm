@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { claudeArgs, ClaudeAdapter, parseClaudeLine } from "../../src/runner/claude.js";
 import { parseRunnerConfig, type RunnerConfig } from "../../src/runner/config.js";
@@ -256,5 +259,22 @@ describe("a worker that is never messaged", () => {
     start({}, { idleStartMs: 150 });
     await until(() => logs.some((l) => l.startsWith("stopping") && l.includes("no message came within")));
     expect(await code).toBe(0);
+  });
+});
+
+describe("a hung turn is visible (#32)", () => {
+  it("writes `hung` where agentd lists it, and `idle` when the turn ends", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "slotstate-"));
+    const cwd = process.cwd();
+    process.chdir(dir);
+    try {
+      start({}, { stallAfterMs: 120, stallHardMs: 10_000 });
+      await until(() => hs.syncQueries.length >= 2);
+      hs.add(LEAD, thread("HANG please"), "$m1");
+      const stateFile = join(dir, ".agent", "state");
+      await until(() => { try { return readFileSync(stateFile, "utf8") === "hung"; } catch { return false; } }, 3000);
+      expect(readFileSync(stateFile, "utf8")).toBe("hung");
+      expect(logs.some((l) => l.includes("the turn looks blocked in a tool"))).toBe(true);
+    } finally { process.chdir(cwd); }
   });
 });

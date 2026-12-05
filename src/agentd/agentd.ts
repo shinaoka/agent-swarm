@@ -84,7 +84,15 @@ export class Agentd {
   }
 
   private state(p: Pane): string {
-    if (!p.dead) return "running";
+    if (!p.dead) {
+      // The runner says when a turn is producing nothing (`hung`): a stuck worker then reads as stuck in `worker_list`, not
+      // as one more `running` line nobody can tell apart (#32).
+      try {
+        const s = readFileSync(join(this.d.home ?? homedir(), "projects", "workers", p.name, ".agent", "state"), "utf8").trim();
+        if (s === "hung") return "hung";
+      } catch { /* no state file: the runner has not written one */ }
+      return "running";
+    }
     const code = this.d.record.exit(p.name) ?? (p.status !== undefined ? String(p.status) : "?");
     return `exited ${code}`;
   }

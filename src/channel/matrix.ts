@@ -20,14 +20,19 @@ export class MatrixError extends Error {
 export class MatrixClient {
   constructor(private readonly cfg: ChannelConfig, private readonly fetchImpl: typeof fetch = fetch) {}
 
+  /** How long one request of the plugin may wait for the homeserver (a turn must not hang on it, #32). */
+  private readonly timeoutMs?: number;
+
   private async call(method: string, path: string, opts: { query?: Record<string, string>; body?: unknown; signal?: AbortSignal } = {}): Promise<any> {
     const url = new URL(`${this.cfg.homeserver}/_matrix/client/v3${path}`);
     for (const [k, v] of Object.entries(opts.query ?? {})) url.searchParams.set(k, v);
+    // A request of the plugin has a deadline: a homeserver that never answers (the `/relations` 404 case of 2026-12-04)
+    // used to hang the worker's turn for ever, which is the tool-level timeout this issue asks for.
     const res = await this.fetchImpl(url, {
       method,
       headers: { authorization: `Bearer ${this.cfg.accessToken}`, ...(opts.body ? { "content-type": "application/json" } : {}) },
       body: opts.body ? JSON.stringify(opts.body) : undefined,
-      signal: opts.signal,
+      signal: opts.signal ?? AbortSignal.timeout(this.timeoutMs ?? 30_000),
     });
     const text = await res.text();
     let json: any = {};
