@@ -117,3 +117,13 @@ describe("issueComments", () => {
     expect(cs.map((c) => [c.author, c.body])).toEqual([["a", "first"], ["b", "second"]]);
   });
 });
+
+describe("gh JSON with something after it", () => {
+  it("parses the first value and ignores the notice that follows (issues #41/#42)", async () => {
+    const gh = new GhCli(1000, async (a) => (a[0] === "pr"
+      ? '{"number":1,"title":"a { brace in a string }","state":"OPEN"}\nNotice: something changed\n'
+      : 'noise\n{"ok":true}\n'));
+    expect((await gh.pr("org/repo", 1)).number).toBe(1);
+    expect(await (gh as any).ghJson(["x"])).toEqual({ ok: true });
+  });
+});

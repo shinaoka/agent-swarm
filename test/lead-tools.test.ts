@@ -1,6 +1,7 @@
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { buildLeadTools, buildTools, toolNames, TOOL_TABLE, workerTools } from "../src/tools/index.js";
+import { buildLeadTools, buildTools, readFromLeadReports, toolNames, TOOL_TABLE, workerTools } from "../src/tools/index.js";
 import { LeadContext, NotAvailableYet, ToolContext } from "../src/tools/context.js";
 import { FakeGh, FakeMatrix, makeConfigDir, tmp } from "./helpers.js";
 import { loadConfig } from "../src/config.js";
@@ -443,5 +444,16 @@ describe("an issue assigned to someone else (#41)", () => {
     // unassigned or ours: accepted
     gh.issues.set(1632, { number: 1632, assignees: [] } as any);
     expect((await callTool(ctx, "worker_request", { kind: "claude", repo: "org/repo-a", step: "p1.1", brief: "do it" })).content[0].text).toContain("requested");
+  });
+});
+
+describe("a relative details path (#43)", () => {
+  it("is resolved against the lead's reports directory", () => {
+    const base = tmp();
+    mkdirSync(join(base, "lead-demo", "reports"), { recursive: true });
+    writeFileSync(join(base, "lead-demo", "reports", "p1.1-x.md"), "the full brief\n");
+    expect(readFromLeadReports(base, "demo", "reports/p1.1-x.md")).toBe("the full brief\n");
+    expect(readFromLeadReports(base, "demo", "/elsewhere/reports/p1.1-x.md")).toBe("the full brief\n");
+    expect(readFromLeadReports(base, "demo", "reports/missing.md")).toBeUndefined();
   });
 });

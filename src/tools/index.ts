@@ -1,5 +1,5 @@
 import { mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync } from "node:fs";
-import { dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { AgentTool } from "@mariozechner/pi-agent-core";
 import { Static, TSchema, Type } from "@mariozechner/pi-ai";
 import { isAgent, resolveNeeds } from "../chatter.js";
@@ -676,7 +676,7 @@ export const dispatchWakeTool = (ctx: Pick<ToolContext, "wakeDispatch">) =>
 
 export function buildTools(ctx: ToolContext): AgentTool<any>[] {
   let tools = Object.values(TOOL_TABLE).flatMap((e) => (e.superagent ? [e.superagent(ctx)] : []));
-  if (ctx.workers) tools.push(workerReportTool(ctx), ...workerTools({ ...ctx.workers, ledger: ctx.ledger }));
+  if (ctx.workers) tools.push(workerReportTool(ctx), ...workerTools({ ...ctx.workers, ledger: ctx.ledger }, dirname(dirname(ctx.memory.path("reports")))));
   tools.push(dispatchWakeTool(ctx));
   if (ctx.requests) tools.push(...dispatchTools(ctx, ctx.requests));
   // Starting a worker, killing one and answering a request belong to the dispatch lane: in a run woken by the owner (or a
@@ -799,6 +799,21 @@ export function briefFromRequest(ledger: { workerRequests(): Array<{ id: string;
   const r = ledger.workerRequests().find((x) => x.id === requestId);
   if (!r?.details) return undefined;
   return readBriefFile(r.details);
+}
+
+/**
+ * A details path that is relative (or absolute but stale) is looked for where the lead writes it: `<memory base>/lead-<id>/reports/`.
+ * Returns undefined when it is not there either, so the caller refuses rather than spawning an empty brief.
+ */
+export function readFromLeadReports(memoryBase: string | undefined, lead: string | undefined, path: string): string | undefined {
+  if (!lead || !memoryBase) return undefined;
+  const base = memoryBase;
+  const name = basename(path);
+  for (const candidate of [join(base, `lead-${lead.replace(/^lead:/, "")}`, "reports", name), join(base, `lead-${lead.replace(/^lead:/, "")}`, name)]) {
+    const text = readBriefFile(candidate);
+    if (text !== undefined) return text;
+  }
+  return undefined;
 }
 
 /** The details file a request message names (`details: <path>`), read by the program: the text never passes the model. */
@@ -984,7 +999,7 @@ function scratchAndConfig(ctx: Pick<ToolContext, "cfg" | "scratchDir">): AgentTo
 }
 
 /** The `worker_*` tools: each is a request to the dispatcher, which checks it against the rules of its caller and answers a refusal with its reason. */
-export function workerTools(w: WorkerPort & { ledger?: { workerRequests(): Array<{ id: string; details?: string }> } }): AgentTool<any>[] {
+export function workerTools(w: WorkerPort & { ledger?: { workerRequests(): Array<{ id: string; details?: string }> } }, memoryBase?: string): AgentTool<any>[] {
   return [
     mk("worker_spawn", "Start a worker in the slot you chose. You pick the machine and the slot; the dispatcher checks the request and carries it out, and refuses, with the reason, a slot that is busy, unknown or on a machine that does not match the kind, and a repository that is not the lead's (its upstream is for reading only). It never falls back to another slot. A kind that needs the owner's yes takes the token the owner gave you as `approval`.",
       Type.Object({ kind: Type.String(), slot: Type.String({ description: "the slot's name, `<host>-wN` (also the worker's name and Matrix account)" }), lead: opt(Type.String({ description: "for a lead's request: the lead's name; the worker is invited to its work room" })), repos: opt(Type.Array(Type.String(), { description: "owner/name of each repository to clone: the lead's own, or its upstream (read only)" })), approval: opt(Type.String({ description: "the owner's approval token, for a kind that needs it" })), step: opt(Type.String({ description: "the lead's step this worker serves, from the request" })), brief_file: opt(Type.String({ description: "the `details:` path printed in the request message: the program reads that file and the worker gets all of it, so the long text never passes through you" })), request: opt(Type.String({ description: "the request's event id, when it is in your own ledger (a lead's request is not: use brief_file)" })), brief: opt(Type.String({ description: "the request's brief, verbatim (omit it when you name a details file: the program reads it)" })) }),
@@ -992,7 +1007,10 @@ export function workerTools(w: WorkerPort & { ledger?: { workerRequests(): Array
         // The long instructions travel file → dispatcher, not through the model: the request message carried the path
         // (`details:`). A lead's request is recorded in the lead's ledger, not this one, so the path is the reliable
         // handle; `request` stays for a request this program recorded itself.
-        const long = (a.brief_file ? readBriefFile(a.brief_file) : undefined)
+        // A relative details path is resolved against the lead's memory (`~/swarm/memory/lead-<lead>/reports/...`): the
+        // request message may print either, and the lane must find the file either way (#43).
+        const fromRequest = a.brief_file ? (readBriefFile(a.brief_file) ?? readFromLeadReports(memoryBase, a.lead, a.brief_file)) : undefined;
+        const long = fromRequest
           ?? (a.request && w.ledger ? briefFromRequest(w.ledger, a.request) : undefined);
         if (long === undefined && (a.brief_file || a.request) && !a.brief) {
           throw new Error(`refused: ${a.brief_file ? `the details file ${a.brief_file} could not be read` : `no details for request ${a.request}`}; pass the full brief instead, and say so, or the worker starts with no instructions`);

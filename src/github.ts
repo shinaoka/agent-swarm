@@ -181,7 +181,12 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
   /** `runner` is injected by tests; it replaces the real `gh`. */
   constructor(private timeoutMs = 60_000, private runner: GhRunner = ghRun) {}
   private gh = (args: string[]) => this.runner(args, this.timeoutMs);
-  private ghJson = async (args: string[]) => JSON.parse(await this.gh(args));
+  /**
+   * `gh`'s JSON, tolerantly: some builds and wrappers print a second line after the document (a notice, a second record),
+   * and a strict `JSON.parse` then fails on a perfectly good answer (issues #41/#42). The first complete value is parsed;
+   * the rest is kept for the error, so a failure says what the output was.
+   */
+  private ghJson = async (args: string[]) => parseFirstJson(await this.gh(args), `gh ${args.slice(0, 2).join(" ")}`);
   async pr(repo: string, n: number) { return toPr(repo, await this.ghJson(["pr", "view", String(n), "-R", checkRepo(repo), "--json", PR_FIELDS])); }
   async issue(repo: string, n: number) { return toIssue(repo, await this.ghJson(["issue", "view", String(n), "-R", checkRepo(repo), "--json", ISSUE_FIELDS])); }
   async listOpen(repo: string) {
@@ -372,6 +377,30 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
   async postReview(repo: string, n: number, body: string, event: "approve" | "request_changes" | "comment") {
     await this.gh(["pr", "review", String(n), "-R", checkRepo(repo), `--${event.replace("_", "-")}`, "--body", body]);
   }
+}
+
+/** Parse the first JSON value in `text`, ignoring anything after it (a line of notice, a second record). */
+export function parseFirstJson(text: string, what = "output"): any {
+  const t = text.replace(/^\uFEFF/, "").trimStart();
+  try { return JSON.parse(t); } catch { /* fall through to the tolerant scan */ }
+  const start = t.search(/[[{]/);
+  if (start < 0) throw new Error(`${what}: no JSON in ${JSON.stringify(text.slice(0, 200))}`);
+  const open = t[start], close = open === "{" ? "}" : "]";
+  let depth = 0, inStr = false, esc = false;
+  for (let i = start; i < t.length; i++) {
+    const c = t[i];
+    if (inStr) { if (esc) esc = false; else if (c === "\\") esc = true; else if (c === '"') inStr = false; continue; }
+    if (c === '"') { inStr = true; continue; }
+    if (c === open) depth++;
+    else if (c === close) {
+      depth--;
+      if (depth === 0) {
+        const body = t.slice(start, i + 1);
+        try { return JSON.parse(body); } catch (e) { throw new Error(`${what}: the JSON at position ${start} does not parse (${(e as Error).message}); first 200 characters: ${JSON.stringify(body.slice(0, 200))}`); }
+      }
+    }
+  }
+  throw new Error(`${what}: the JSON at position ${start} is incomplete; first 200 characters: ${JSON.stringify(t.slice(start, start + 200))}`);
 }
 
 /** crates.io, npm and PyPI, by their public JSON endpoints. */
