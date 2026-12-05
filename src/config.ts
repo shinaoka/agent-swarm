@@ -24,6 +24,12 @@ export interface CustomModel {
   costWindows?: CostWindow[];
   /** Extra request headers the endpoint requires (a gateway's routing header, say). */
   headers?: Record<string, string>;
+  /**
+   * How the endpoint switches thinking off: pi-ai's `thinkingFormat` for the wire format ("deepseek" sends
+   * `thinking: {type: "disabled"}`). With it set and no reasoning effort, a model that reasons by default stops doing so —
+   * measured 2026-12-05, reasoning was 4 of every 5 output tokens the agents paid for.
+   */
+  thinkingFormat?: string;
 }
 
 /** `[matrix.appservice]`: the project's own homeserver, which pushes events to this program. */
@@ -194,6 +200,7 @@ function parseCustom(c: any): CustomModel {
     cost: { input: num(cost.input, "cost.input", 0), output: num(cost.output, "cost.output", 0), cacheRead: num(cost.cache_read, "cost.cache_read", 0), cacheWrite: num(cost.cache_write, "cost.cache_write", 0) },
     ...(cost.windows !== undefined ? { costWindows: parseCostWindows(cost.windows) } : {}),
     ...(c.headers !== undefined ? { headers: parseHeaders(c.headers) } : {}),
+    ...(typeof c.thinking_format === "string" && c.thinking_format ? { thinkingFormat: c.thinking_format } : {}),
   };
 }
 

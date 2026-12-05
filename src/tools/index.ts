@@ -235,6 +235,14 @@ const cap = (s: string, n = 16_000) => (s.length > n ? `${s.slice(0, n)}\n[trunc
  * program started (a ready step, a worker event) has no thread, so everything it sends is a report. The superagent tells
  * the owner: #sir holds the owner and the superagent only.
  */
+/**
+ * A lead's status reports to its work room are held and sent together: one per worker event was 541 messages in six hours
+ * (2026-12-05), each its own thread and so its own run on the other side. A report that asks for something (needs
+ * action/answer, or a question) is sent at once; a bare status waits for the next one, at most this long.
+ */
+const REPORT_HOLD_MS = 10 * 60_000;
+const heldReports = new Map<string, { body: string; mentions: string[]; thread?: string; at: number; timer: NodeJS.Timeout }>();
+
 const leadReply = (ctx: LeadContext) =>
   mk("matrix_send", "Reply in the thread you were woken in, or with `report: true` post a new top-level message in your work room, mentioning the superagent: the result of your repositories, a worker request, a question. With `instruction` (the event id of an owner message in your memory) answer the owner where they asked (their DM), whatever woke you. A run without a thread can only report. You cannot write anywhere else. `mentions` is required: the Matrix ids to wake (whoever must act on it), [] for nobody.",
     Type.Object({ body: Type.String(), mentions: Type.Array(Type.String(), { description: "Matrix user ids this message wakes; [] for nobody" }), needs: NEEDS, report: opt(Type.Boolean({ description: "a new top-level message in your work room instead of a thread reply" })), thread: opt(Type.String({ description: "a job thread of your work room (the thread of a worker's answer): the message goes there, to correct the running worker" })), instruction: opt(Type.String({ description: "the owner's message (event id) this answers: the message goes into that message's own thread, in the room it was written in (their DM), whatever woke you" })) }),
@@ -249,6 +257,36 @@ const leadReply = (ctx: LeadContext) =>
       // A room of two needs no mention, and the pill is noise: the owner's mention is taken off in the DM.
       const ownerConversation = roomId === ctx.cfg.project.matrix.ownerRoom || (ctx.dmRoom !== undefined && roomId === ctx.dmRoom);
       const mentions = ownerConversation ? a.mentions.filter((id) => id !== ctx.cfg.project.matrix.ownerId) : a.mentions;
+      // A bare status in the work room waits for the next one; anything that asks, or a thread reply to a worker, goes now.
+      const asking = a.needs === "action" || a.needs === "answer" || /\?/.test(a.body);
+      // Only a report addressed to a colleague (the superagent) is held; a message to nobody, or to a worker, is not.
+      const addressed = mentions.length > 0 && a.needs === "none";
+      const holdable = !asked && !threadRoot && roomId === workRoom && !asking && addressed;
+      if (holdable) {
+        const key = roomId;
+        const prev = heldReports.get(key);
+        const merged = prev ? `${prev.body}\n\n${a.body}` : a.body;
+        if (prev) clearTimeout(prev.timer);
+        const timer = setTimeout(() => {
+          const h = heldReports.get(key);
+          if (!h) return;
+          heldReports.delete(key);
+          void postChecked(ctx, { roomId, threadRoot: undefined, body: h.body, mentions: h.mentions, needs: undefined }, true)
+            .then((t) => { if (t.startsWith("sent ")) ctx.onOwnerReply(); })
+            .catch(() => undefined);
+        }, REPORT_HOLD_MS);
+        timer.unref?.();
+        heldReports.set(key, { body: merged, mentions, at: Date.now(), timer });
+        return `held: it will be sent with your next status (within ${Math.round(REPORT_HOLD_MS / 60_000)} minutes). A question or a request for action goes at once.`;
+      }
+      const held = heldReports.get(roomId);
+      if (held) {
+        clearTimeout(held.timer);
+        heldReports.delete(roomId);
+        const text = await postChecked(ctx, { roomId, threadRoot, body: `${held.body}\n\n${a.body}`, mentions, needs: a.needs }, true);
+        if (text.startsWith("sent ")) ctx.onOwnerReply();
+        return text;
+      }
       const text = await postChecked(ctx, { roomId, threadRoot, body: a.body, mentions, needs: a.needs }, true);
       if (text.startsWith("sent ")) ctx.onOwnerReply();
       return text;
@@ -413,17 +451,20 @@ const leadCiLogs = (ctx: LeadContext) =>
  */
 const workerRequest = (ctx: LeadContext) =>
   mk("worker_request", "Ask the superagent for a worker: kind, repository (one of yours), the step it serves (one of your ledger's), its priority (1 is most urgent, default 5), a short brief and, when the instructions are long, `details` with the full text. The program writes `details` to a file and the message carries the path: the superagent judges the brief and never reads the whole thing, while the worker gets all of it. Posted in your work room; the answer comes there in the request's thread.",
-    Type.Object({ kind: Type.String(), repo: Type.String(), step: opt(Type.String()), priority: opt(Type.Integer({ minimum: 1, maximum: 9 })), why: opt(Type.String({ description: "the owner's reason, when a rule would otherwise refuse (an issue assigned to someone else)" })), brief: Type.String({ description: "one line of purpose and at most three points: what the superagent must judge" }), details: opt(Type.String({ description: "the full instructions when they are long (steps, prohibitions, acceptance); written to a file, never into the message" })) }),
+    Type.Object({ kind: Type.String(), repo: Type.String(), step: opt(Type.String({ description: "the one step this worker serves" })), steps: opt(Type.Array(Type.String(), { description: "several steps one worker serves in the same session (they travel as one key): prefer this over one request per step" })), priority: opt(Type.Integer({ minimum: 1, maximum: 9 })), why: opt(Type.String({ description: "the owner's reason, when a rule would otherwise refuse (an issue assigned to someone else)" })), brief: Type.String({ description: "one line of purpose and at most three points: what the superagent must judge" }), details: opt(Type.String({ description: "the full instructions when they are long (steps, prohibitions, acceptance); written to a file, never into the message" })) }),
     async (a) => {
       leadRepo(ctx, a.repo, "write");
-      if (a.step && !ctx.ledger.step(a.step)) throw new LedgerError(`no such step: ${a.step}`);
+      const stepKeys = a.steps?.length ? a.steps : a.step ? [a.step] : [];
+      for (const k of stepKeys) if (!ctx.ledger.step(k)) throw new LedgerError(`no such step: ${k}`);
+      const stepKey = stepKeys.length ? stepKeys.join("+") : undefined;
       // An issue assigned to someone else is theirs: never implement it. Measured 2026-12-05 (tensor4all-rs #1632/#1634,
       // tenferro-rs #2875, strided-rs #553): all four were assigned to a human and the swarm closed them anyway.
-      if (a.step && !a.why) {
-        const dw = ctx.ledger.step(a.step)?.done_when as any;
-        const issueRepo = dw && (dw.type === "issue_closed" || dw.type === "pr_merged") ? dw.repo : undefined;
-        const issueNumber = dw && dw.type === "issue_closed" ? dw.issue : undefined;
-        if (issueRepo && issueNumber !== undefined) {
+      if (stepKeys.length && !a.why) {
+        for (const k of stepKeys) {
+          const dw = ctx.ledger.step(k)?.done_when as any;
+          const issueRepo = dw && (dw.type === "issue_closed" || dw.type === "pr_merged") ? dw.repo : undefined;
+          const issueNumber = dw && dw.type === "issue_closed" ? dw.issue : undefined;
+          if (!issueRepo || issueNumber === undefined) continue;
           const issue = await ctx.gh.issue(issueRepo, issueNumber).catch(() => undefined);
           const owner = ctx.cfg.project.github.owner;
           const others = (issue?.assignees ?? []).filter((x) => x !== owner);
@@ -437,16 +478,16 @@ const workerRequest = (ctx: LeadContext) =>
       // a worker serves it, a second one is not posted. A request of another kind is a replacement. An open request that got
       // no answer for ten minutes is released (its answer may have been lost): the program records it refused and lets the
       // new one through, rather than leaving the step unaskable.
-      const open = a.step ? ctx.ledger.workerRequests().find((r) => !r.outcome && r.step === a.step && r.kind === a.kind) : undefined;
+      const open = stepKey ? ctx.ledger.workerRequests().find((r) => !r.outcome && r.step === stepKey && r.kind === a.kind) : undefined;
       if (open && ctx.clock().getTime() - Date.parse(open.requested) < 10 * 60_000) {
         return text({ requested: open.id, duplicate: true, note: `a request for this step and kind is still open (${open.id}, asked ${open.requested}); do not resend it. The superagent answers it in your work room. If it is older than ten minutes it is released automatically, and a refused one never blocks.` });
       }
       if (open) ctx.ledger.answerWorkerRequest(open.id, "refused", "no answer for ten minutes; the lead asked again", ctx.actor);
-      const live = a.step ? ctx.ledger.step(a.step)?.handle?.worker : undefined;
+      const live = stepKeys.length === 1 ? ctx.ledger.step(stepKeys[0])?.handle?.worker : undefined;
       if (live && (!ctx.workerAlive || (await ctx.workerAlive(String(live))))) {
         return text({ requested: undefined, duplicate: true, note: `worker ${live} already serves this step: follow it; do not start another.` });
       }
-      const same = ctx.ledger.workerRequests().find((r) => !r.outcome && r.kind === a.kind && r.repo === a.repo && r.step === a.step && r.priority === priority && r.brief === a.brief);
+      const same = ctx.ledger.workerRequests().find((r) => !r.outcome && r.kind === a.kind && r.repo === a.repo && r.step === stepKey && r.priority === priority && r.brief === a.brief);
       if (same) return text({ requested: same.id, duplicate: true, note: "an identical request is still open; the superagent answers it in your work room" });
       const superagent = ctx.superagentId ?? ctx.cfg.project.matrix.accountId;
       // The long part goes to a file, so the request message stays short and the program hands the file to the worker (the
@@ -461,9 +502,9 @@ const workerRequest = (ctx: LeadContext) =>
       }
       const { eventId } = await ctx.matrix.send({
         roomId: ctx.workRoom ?? ctx.cfg.project.matrix.ownerRoom, mentions: [superagent],
-        body: formatRequest({ lead: ctx.actor.replace(/^lead:/, ""), kind: a.kind, repo: a.repo, step: a.step, priority, brief: a.brief, ...(details ? { details } : {}) }),
+        body: formatRequest({ lead: ctx.actor.replace(/^lead:/, ""), kind: a.kind, repo: a.repo, step: stepKey, priority, brief: a.brief, ...(details ? { details } : {}) }),
       });
-      ctx.ledger.recordWorkerRequest({ id: eventId, kind: a.kind, repo: a.repo, step: a.step, priority, brief: a.brief, ...(details ? { details } : {}) }, ctx.actor);
+      ctx.ledger.recordWorkerRequest({ id: eventId, kind: a.kind, repo: a.repo, step: stepKey, priority, brief: a.brief, ...(details ? { details } : {}) }, ctx.actor);
       return text({ requested: eventId, priority, note: "posted in your work room; the answer comes there, in this request's thread" });
     });
 

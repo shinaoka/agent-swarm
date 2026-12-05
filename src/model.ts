@@ -19,8 +19,11 @@ export function buildCustomModel(c: CustomModel, env: NodeJS.ProcessEnv = proces
   if (!env[c.apiKeyEnv]) throw new Error(`config: models.custom.api_key_env: environment variable ${c.apiKeyEnv} is not set`);
   const m: Model<any> = {
     id: c.model, name: c.model, api: c.api as any, provider: c.provider, baseUrl: c.baseUrl,
-    reasoning: c.reasoning, input: c.input, cost: c.cost, contextWindow: c.contextWindow, maxTokens: c.maxTokens,
+    // A model with a thinking format can reason, and the transport then sends the "disabled" form when no effort is
+    // asked for: without this the endpoint reasons by default and the agents pay output tokens for it.
+    reasoning: c.thinkingFormat ? true : c.reasoning, input: c.input, cost: c.cost, contextWindow: c.contextWindow, maxTokens: c.maxTokens,
     ...(c.headers ? { headers: c.headers } : {}),
+    ...(c.thinkingFormat ? { compat: { thinkingFormat: c.thinkingFormat as any } } : {}),
   };
   keyEnv.set(m, c.apiKeyEnv);
   return m;

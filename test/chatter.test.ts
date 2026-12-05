@@ -82,3 +82,12 @@ describe("a check that found nothing", () => {
     expect(g.check({ roomId: "!w:x", body: "Checked the head: the review covers it; merging now.", mentions: ["@lead-a:x"] })).toEqual({ ok: true });
   });
 });
+
+describe("a confirmation is a nothing-to-do status", () => {
+  it("is refused, while a report of a change is not", () => {
+    const g = new SendGuard({ clock: () => new Date("2026-03-01T10:00:00Z") });
+    // refused either as an acknowledgement or as a nothing-to-do status: both are "do not send this"
+    expect(g.check({ roomId: "!w:x", body: "Confirmed against the world: it matches, nothing else.", mentions: ["@lead-a:x"] }).ok).toBe(false);
+    expect(g.check({ roomId: "!w:x", body: "Confirmed: I pushed the fix and opened #12.", mentions: ["@lead-a:x"] })).toEqual({ ok: true });
+  });
+});

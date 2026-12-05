@@ -457,3 +457,21 @@ describe("a relative details path (#43)", () => {
     expect(readFromLeadReports(base, "demo", "reports/missing.md")).toBeUndefined();
   });
 });
+
+describe("a lead's bare status is held (#volume)", () => {
+  it("is queued with the next one; a question or an action request goes at once", async () => {
+    const ctx = leadCtx({ thread: undefined, replyRoom: undefined });
+    const send = (a: any) => callTool(ctx, "matrix_send", { mentions: ["@superagent:x"], needs: "none", ...a });
+    const first = await send({ body: "p1.1 merged." });
+    expect(first.content[0].text).toContain("held");
+    const second = await send({ body: "p1.2 opened." });
+    expect(second.content[0].text).toContain("held");
+    // an action request flushes what was held, in one message
+    await send({ body: "p1.3 needs you.", needs: "action" });
+    const sent = (ctx.matrix as any).sent.filter((m: any) => m.body.includes("p1.1"));
+    expect(sent).toHaveLength(1);
+    expect(sent[0].body).toContain("p1.1 merged.");
+    expect(sent[0].body).toContain("p1.2 opened.");
+    expect(sent[0].body).toContain("p1.3 needs you.");
+  });
+});
