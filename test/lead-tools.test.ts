@@ -557,3 +557,16 @@ describe("a review GitHub refuses because the account wrote the PR (#47)", () =>
     expect(isOwnPrReviewRefusal("HTTP 502")).toBe(false);
   });
 });
+
+describe("the gh actions that diagnose a blocked merge", () => {
+  it("reads the protection and re-runs a failed check", async () => {
+    const ctx = leadCtx();
+    const gh = ctx.gh as unknown as FakeGh;
+    (gh as any).protection = async () => ({ branch: "main", protected: true, requiredChecks: ["verdict at head"], requiredApprovals: 0, conversationResolution: true, enforceAdmins: false, linearHistory: false, rules: [] });
+    (gh as any).rerunFailed = async () => ({ head: "h1", failed: ["body / body"], rerun: ["body / body"] });
+    const p = JSON.parse((await callTool(ctx, "gh", { action: "protection", repo: "org/repo-a" })).content[0].text);
+    expect(p.requiredChecks).toEqual(["verdict at head"]);
+    const r = JSON.parse((await callTool(ctx, "gh", { action: "rerun", repo: "org/repo-a", number: 9 })).content[0].text);
+    expect(r.rerun).toEqual(["body / body"]);
+  });
+});

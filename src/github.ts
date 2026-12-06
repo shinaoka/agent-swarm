@@ -62,6 +62,10 @@ export interface GithubApi {
    * a discussion, which `gh issue view` gives only as a count. Metadata of the conversation, no diffs.
    */
   issueComments?(repo: string, n: number, limit?: number): Promise<Array<{ author: string; at: string; body: string }>>;
+  /** Branch protection and the effective rules of a branch, read-only (see `GhCli.protection`). */
+  protection?(repo: string): Promise<{ branch: string; protected: boolean; requiredChecks: string[]; requiredApprovals: number; conversationResolution: boolean; enforceAdmins: boolean; linearHistory: boolean; rules: Array<{ type: string; source: string; required?: string[] }> }>;
+  /** Re-run the failed checks of a PR's head (see `GhCli.rerunFailed`). */
+  rerunFailed?(repo: string, n: number): Promise<{ head: string; failed: string[]; rerun: string[] }>;
   /** A release as it stands, read-only (see `GhCli.releaseGet`). */
   releaseGet?(repo: string, tag: string): Promise<{ tag: string; name: string; draft: boolean; prerelease: boolean; created: string; published: string; bodyCharacters: number; assets: Array<{ name: string; size: number }>; url: string } | undefined>;
   /** A repository's releases, newest first. */
@@ -342,6 +346,44 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
       throw new Error(why); // GitHub's own words, not ours
     }
     return { queued: false };
+  }
+
+  /**
+   * Why a merge is blocked, as GitHub itself states it: the branch protection that applies (required checks, approvals,
+   * conversation resolution) and the effective rules. Read-only, and the answer an agent needs before it guesses
+   * (2026-12-06: a lead could see "base branch policy prohibits the merge" and nothing else).
+   */
+  async protection(repo: string) {
+    const r = checkRepo(repo);
+    const branch = (await this.ghJson(["api", `repos/${r}`, "--jq", ".default_branch"]).catch(() => "main")) as string;
+    const get = async (path: string) => { try { return await this.ghJson(["api", `repos/${r}/${path}`]); } catch { return undefined; } };
+    const p = await get(`branches/${branch}/protection`);
+    const rules = await get(`rules/branches/${branch}`);
+    const checks = p?.required_status_checks?.contexts ?? [];
+    return {
+      branch,
+      protected: !!p,
+      requiredChecks: checks,
+      requiredApprovals: p?.required_pull_request_reviews?.required_approving_review_count ?? 0,
+      conversationResolution: p?.required_conversation_resolution?.enabled ?? false,
+      enforceAdmins: p?.enforce_admins?.enabled ?? false,
+      linearHistory: p?.required_linear_history?.enabled ?? false,
+      rules: Array.isArray(rules) ? rules.map((x: any) => ({ type: x.type, source: `${x.ruleset_source_type ?? ""}:${x.ruleset_source ?? ""}`, ...(x.parameters?.required_status_checks ? { required: x.parameters.required_status_checks.map((c: any) => c.context) } : {}) })) : [],
+    };
+  }
+
+  /** Re-run the failed checks of a PR's head: a stale red run (a flake, a superseded job) blocks a merge nobody can fix. */
+  async rerunFailed(repo: string, n: number) {
+    const r = checkRepo(repo);
+    const pr = await this.ghJson(["pr", "view", String(n), "-R", r, "--json", "headRefOid"]);
+    const sha = String(pr.headRefOid ?? "");
+    const runs = (await this.ghJson(["api", `repos/${r}/commits/${sha}/check-runs?per_page=100`])) as any;
+    const failed = (runs.check_runs ?? []).filter((c: any) => c.conclusion === "failure");
+    const done: string[] = [];
+    for (const c of failed) {
+      try { await this.gh(["api", "-X", "POST", `repos/${r}/check-suites/${c.check_suite.id}/rerequest`]); done.push(String(c.name)); } catch { /* a suite that cannot be re-requested says so below */ }
+    }
+    return { head: sha, failed: failed.map((c: any) => String(c.name)), rerun: done };
   }
 
   async prDiff(repo: string, n: number) { return this.gh(["pr", "diff", String(n), "-R", checkRepo(repo)]); }

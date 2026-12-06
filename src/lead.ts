@@ -613,6 +613,8 @@ export class LeadDaemon {
         pr: (r, n) => this.gh.pr(r, n), issue: (r, n) => this.gh.issue(r, n), listOpen: (r) => this.gh.listOpen(r), comment: (r, n, b) => this.gh.comment(r, n, b),
         addLabel: (r, n, l) => this.gh.addLabel(r, n, l), removeLabel: (r, n, l) => this.gh.removeLabel(r, n, l), createIssue: (r, a) => this.gh.createIssue(r, a), createPr: (r, a) => this.gh.createPr(r, a),
         markReady: (r: string, n: number) => this.gh.markReady(r, n),
+        protection: (r: string) => this.gh.protection ? this.gh.protection(r) : Promise.reject(new Error("this program cannot read branch protection")),
+        rerunFailed: (r: string, n: number) => this.gh.rerunFailed ? this.gh.rerunFailed(r, n) : Promise.reject(new Error("this program cannot re-run checks")),
         assign: (r: string, n: number, l: string) => this.gh.assign ? this.gh.assign(r, n, l) : Promise.reject(new Error("this program cannot assign issues")),
         edit: (r, k, n, a) => this.gh.edit(r, k, n, a), close: (r, k, n, a) => this.gh.close(r, k, n, a), createTag: (r, t, s) => this.gh.createTag(r, t, s), createRelease: (r, t, a) => this.gh.createRelease(r, t, a),
         // Read-only, and about the author rather than the PR: the merge gate asks whether the author is an insider.

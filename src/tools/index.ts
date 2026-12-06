@@ -370,6 +370,16 @@ const leadGh = (ctx: LeadContext) =>
         case "comment": { const r = leadRepo(ctx, a.repo, "write"); await ctx.gh.comment(r, need(), req(a.body, "body")); return "commented"; }
         case "label": { const r = leadRepo(ctx, a.repo, "write"); await ctx.gh.addLabel(r, need(), req(a.label, "label")); return "labelled"; }
         case "unlabel": { const r = leadRepo(ctx, a.repo, "write"); await ctx.gh.removeLabel(r, need(), req(a.label, "label")); return "label removed"; }
+        case "protection": {
+          const p = await ctx.gh.protection?.(leadRepo(ctx, a.repo, "read"));
+          if (!p) throw new NotAvailableYet("gh protection", "this program cannot read branch protection");
+          return text(p);
+        }
+        case "rerun": {
+          const r = await ctx.gh.rerunFailed?.(leadRepo(ctx, a.repo, "write"), need());
+          if (!r) throw new NotAvailableYet("gh rerun", "this program cannot re-run checks");
+          return text({ ...r, note: r.failed.length ? "re-requested; the checks restart on the same head" : "no failed check on this head" });
+        }
         case "ready": {
           // Un-drafting is the last write before the merge gate: a worker opens a draft, a lead says it is ready.
           const r = leadRepo(ctx, a.repo, "write");
@@ -408,7 +418,7 @@ const leadGh = (ctx: LeadContext) =>
           return `released ${await ctx.gh.createRelease(r, checkTag(req(a.tag, "tag")), { title: a.title, notes: a.body ?? "", draft: a.draft, prerelease: a.prerelease })}`;
         }
         case "release": throw new Error("refused: release is create, not read — use release_get / releases_list to look, release_create (with confirm: true) to publish");
-        default: throw new Error(`refused: gh action "${a.action}" is not allowed${GH_REFUSED[a.action] ? `: ${GH_REFUSED[a.action]}` : ""}. Allowed: pr, issue, open, comment, label, unlabel, issue_create, pr_create, edit, close, tag, release`);
+        default: throw new Error(`refused: gh action "${a.action}" is not allowed${GH_REFUSED[a.action] ? `: ${GH_REFUSED[a.action]}` : ""}. Allowed: pr, issue, open, comment, label, unlabel, issue_create, pr_create, edit, close, tag, release, ready, protection, rerun`);
       }
     });
 
@@ -830,6 +840,16 @@ function matrixAndGh(ctx: ToolContext): AgentTool<any>[] {
             const cs = await ctx.gh.issueComments?.(repo, need()).catch(() => []) ?? [];
             if (!cs.length) return text({ repo, number: a.number, comments: [], note: "no comments, or the comments could not be read" });
             return text({ repo, number: a.number, count: cs.length, comments: cs.map((c) => ({ by: c.author, at: c.at, body: c.body.length > 1500 ? c.body.slice(0, 1500) + `…[${c.body.length - 1500} more]` : c.body })) });
+          }
+          case "protection": {
+            const p = await (ctx.gh as any).protection?.(repo);
+            if (!p) throw new NotAvailableYet("gh protection", "this program cannot read branch protection");
+            return text(p);
+          }
+          case "rerun": {
+            const r = await (ctx.gh as any).rerunFailed?.(repo, need());
+            if (!r) throw new NotAvailableYet("gh rerun", "this program cannot re-run checks");
+            return text({ ...r, note: r.failed.length ? "re-requested; the checks restart on the same head" : "no failed check on this head" });
           }
           case "checks": {
             // Which check failed, not just that something did: the metadata a PR view collapses into one word.
