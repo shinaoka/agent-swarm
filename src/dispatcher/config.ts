@@ -48,6 +48,12 @@ export interface LeadRules {
   room?: string;
   /** The lead's Matrix account: it may wake its workers, besides the kind's senders (the superagent). */
   user?: string;
+  /**
+   * The lead's memory directory. With it the dispatcher can hand a worker the lead's full instructions even when the
+   * superagent passed only the one-line brief: it reads `reports/<step>-*.md` itself (2026-12-07, two workers burned turns
+   * on a brief that pointed at a file nobody had copied into the slot).
+   */
+  memory?: string;
 }
 
 /** `[matrix]`: slot accounts through the superagent's appservice registration, instead of Koushi's owner surface. */
@@ -221,13 +227,14 @@ export function parseDispatch(text: string, opts: { home?: string } = {}): Dispa
     const l = table(raw, `[lead.${name}]`);
     const where = `lead.${name}`;
     // No max_concurrent here: with several machines only the superagent sees where capacity is, and a per-lead quota would strand it.
-    noExtra(`[${where}]`, l, ["repos", "upstream", "room", "user"]);
+    noExtra(`[${where}]`, l, ["repos", "upstream", "room", "user", "memory"]);
     const repos = strings(l.repos, `${where}.repos`, { min: 1, pattern: REPO, patternName: "a repository (owner/name)" });
     const upstream = strings(l.upstream, `${where}.upstream`, { pattern: REPO, patternName: "a repository (owner/name)" });
     for (const r of upstream) if (repos.includes(r)) fail(`${where}: ${r} is both its own and upstream`);
     if (l.room !== undefined && (typeof l.room !== "string" || !MATRIX_ROOM.test(l.room))) fail(`${where}.room must be a Matrix room id`);
     if (l.user !== undefined && (typeof l.user !== "string" || !MATRIX_USER.test(l.user))) fail(`${where}.user must be a Matrix user id`);
-    leads[name] = { name, repos, upstream, ...(l.room ? { room: l.room } : {}), ...(l.user ? { user: l.user } : {}) };
+    if (l.memory !== undefined && (typeof l.memory !== "string" || !l.memory.trim())) fail(`${where}.memory must be a directory`);
+    leads[name] = { name, repos, upstream, ...(l.room ? { room: l.room } : {}), ...(l.user ? { user: l.user } : {}), ...(l.memory ? { memory: String(l.memory) } : {}) };
   }
   return { ...(koushiOwnerDir ? { koushiOwnerDir } : {}), ...(matrix ? { matrix } : {}), ...(factsDir ? { factsDir } : {}), machines, kinds, callers, leads };
 }

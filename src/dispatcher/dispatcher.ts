@@ -1,4 +1,5 @@
 import { homedir } from "node:os";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DispatchConfig } from "./config.js";
 import { AgentdPort, PrepareReport } from "./agentd.js";
@@ -145,8 +146,11 @@ export class Dispatcher {
     const approval = str(a.approval);
     if (a.brief !== undefined && (typeof a.brief !== "string" || a.brief.length > 20_000)) return asVerdict(refuse("bad_request", "brief must be a string of at most 20000 characters"));
     if (a.step !== undefined && (typeof a.step !== "string" || a.step.length > 100)) return asVerdict(refuse("bad_request", "step must be a short string"));
-    const brief = (a.brief as string | undefined) ?? "";
     const step = a.step as string | undefined;
+    let brief = (a.brief as string | undefined) ?? "";
+    // The lead's full instructions, when the spawn carries only its one-line brief: the details file is in the lead's memory
+    // and this program runs where it is. A brief that already quotes the file is left alone (2026-12-07, #49).
+    brief = withLeadDetails(brief, this.d.cfg.leads[lead ?? ""]?.memory, step);
     const approved = approval !== undefined && this.d.approvals.valid(approval, kind, slot);
     const check = () => checkSpawn(this.d.cfg, caller, { kind, slot, lead, repos, approved }, this.d.book.list());
     // A refusal by rule must not touch Koushi (prepare() lists, and may revoke, there). Only a verdict that depends on
@@ -403,4 +407,20 @@ export class Dispatcher {
       running: Object.fromEntries(rules.mayStart.map((k) => [k, mine.filter((w) => w.kind === k).length])), koushi,
     });
   }
+}
+
+/**
+ * The lead's full instructions, appended to a one-line brief: the file it wrote (`reports/<step>-*.md`, newest) is where
+ * the prohibitions and the acceptance criteria live, and a worker that gets only the one-liner has to guess them (#49).
+ * Idempotent: a brief that already quotes the file is returned unchanged.
+ */
+export function withLeadDetails(brief: string, memory: string | undefined, step: string | undefined): string {
+  if (!memory || !step || brief.includes("## The lead's full instructions")) return brief;
+  try {
+    const file = readdirSync(join(memory, "reports")).filter((f) => f.startsWith(`${step}-`) && f.endsWith(".md")).sort().pop();
+    if (!file) return brief;
+    const text = readFileSync(join(memory, "reports", file), "utf8");
+    if (!text.trim() || brief.includes(text.trim().slice(0, 60))) return brief;
+    return `${brief}\n\n## The lead's full instructions (${file})\n${text}`.trim();
+  } catch { return brief; }
 }

@@ -53,3 +53,15 @@ describe("a merge refused by a branch policy", () => {
     expect(out).toContain("queued org/repo#7 for auto-merge");
   });
 });
+
+describe("a head the default merge method cannot take (#50, #51)", () => {
+  it("falls back to squash, and says which method landed", async () => {
+    const tried: string[] = [];
+    const gh = {
+      defaultMergeMethod: async () => "rebase" as const,
+      mergePr: async () => { tried.push("rebase"); return { queued: false, method: "squash" }; },
+    };
+    const m = new OwnRepoMerger({ repos: ["org/repo"], gh: gh as any });
+    expect(await m.merge({ repo: "org/repo", pr: 9 })).toContain("merged org/repo#9 by squash");
+  });
+});

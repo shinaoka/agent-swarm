@@ -846,6 +846,13 @@ function matrixAndGh(ctx: ToolContext): AgentTool<any>[] {
             if (!p) throw new NotAvailableYet("gh protection", "this program cannot read branch protection");
             return text(p);
           }
+          case "ready": {
+            const r = repo;
+            const markReady = (ctx.gh as any).markReady as ((repo: string, n: number) => Promise<void>) | undefined;
+            if (!markReady) throw new NotAvailableYet("gh ready", "this program cannot mark a PR ready");
+            await markReady(r, need());
+            return `marked ready: ${r}#${a.number}`;
+          }
           case "rerun": {
             const r = await (ctx.gh as any).rerunFailed?.(repo, need());
             if (!r) throw new NotAvailableYet("gh rerun", "this program cannot re-run checks");

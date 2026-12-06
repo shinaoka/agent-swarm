@@ -1,7 +1,10 @@
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { Agentd, execFileText, shq } from "../src/dispatcher/agentd.js";
 import { parseDispatch } from "../src/dispatcher/config.js";
-import { Dispatcher } from "../src/dispatcher/dispatcher.js";
+import { Dispatcher, withLeadDetails } from "../src/dispatcher/dispatcher.js";
 import { OwnerSurfaceError, OwnerUnreachable } from "../src/dispatcher/koushi-owner.js";
 import { declareProcess, resetProcessRole } from "../src/dispatcher/process.js";
 import { Approvals, WorkerBook } from "../src/dispatcher/state.js";
@@ -321,5 +324,21 @@ describe("lead_workers: a lead's program asks which of its workers run", () => {
 
   it("a caller that is not a configured lead's is refused", async () => {
     expect(await d.handle("superagent", "lead_workers", {})).toMatchObject({ outcome: "refused", reason: "not_a_lead" });
+  });
+});
+
+describe("the lead's full instructions in a one-line brief (#49)", () => {
+  it("are appended from the newest reports file, once", () => {
+    const dir = mkdtempSync(join(tmpdir(), "leadmem-"));
+    mkdirSync(join(dir, "reports"), { recursive: true });
+    writeFileSync(join(dir, "reports", "p1.1-2026-12-07T00-00-00Z.md"), "Use --force-with-lease=refs/heads/x:abc123.\n");
+    const withDetails = withLeadDetails("do the thing", dir, "p1.1");
+    expect(withDetails).toContain("do the thing");
+    expect(withDetails).toContain("## The lead's full instructions (p1.1-");
+    expect(withDetails).toContain("--force-with-lease=refs/heads/x:abc123");
+    // a brief that already quotes the file is left alone, and another step gets nothing
+    expect(withLeadDetails(withDetails, dir, "p1.1")).toBe(withDetails);
+    expect(withLeadDetails("do the thing", dir, "p9.9")).toBe("do the thing");
+    expect(withLeadDetails("do the thing", undefined, "p1.1")).toBe("do the thing");
   });
 });

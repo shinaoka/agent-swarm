@@ -62,6 +62,8 @@ export interface GithubApi {
    * a discussion, which `gh issue view` gives only as a count. Metadata of the conversation, no diffs.
    */
   issueComments?(repo: string, n: number, limit?: number): Promise<Array<{ author: string; at: string; body: string }>>;
+  /** Mark a draft PR ready (see `GhCli.markReady`). */
+  markReady?(repo: string, n: number): Promise<void>;
   /** Branch protection and the effective rules of a branch, read-only (see `GhCli.protection`). */
   protection?(repo: string): Promise<{ branch: string; protected: boolean; requiredChecks: string[]; requiredApprovals: number; conversationResolution: boolean; enforceAdmins: boolean; linearHistory: boolean; rules: Array<{ type: string; source: string; required?: string[] }> }>;
   /** Re-run the failed checks of a PR's head (see `GhCli.rerunFailed`). */
@@ -334,6 +336,15 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
     try { await this.gh(["pr", "merge", String(n), "-R", checkRepo(repo), `--${method}`]); }
     catch (e: any) {
       const why = String(e?.stderr ?? "").trim() || e.message;
+      // The repository's default method can be refused for a head it cannot take (a branch carrying a merge commit cannot be
+      // rebased): retry once with squash, then merge commit, and say which one landed (#50, #51).
+      if (/can't be rebased|not mergeable|merge method.*not allowed/i.test(why)) {
+        for (const other of ["squash", "merge"] as MergeMethod[]) {
+          if (other === method) continue;
+          try { await this.gh(["pr", "merge", String(n), "-R", checkRepo(repo), `--${other}`]); return { queued: false, method: other }; }
+          catch { /* try the next method */ }
+        }
+      }
       // A merge refused by a branch policy is often just "not yet" (a check re-running, a rule about to be satisfied):
       // GitHub's auto-merge waits for it and merges without anyone watching. Enabling it is the honest answer to a
       // refusal that may clear by itself (2026-12-06: tenferro-rs#2964 sat blocked with every check green).
