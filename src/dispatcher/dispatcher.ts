@@ -241,7 +241,7 @@ export class Dispatcher {
     }
 
     // Half two: the agent. The record is written first, so a crash after the start leaves a book that knows it.
-    const rec: WorkerRecord = { name, kind, caller, ...(lead ? { lead } : {}), ...(threadRoot ? { thread: threadRoot } : {}), machine: k.machine, cwd, ...(repos.length ? { repos, readOnly: decision.readOnly } : {}), profileId, slot: decision.account, startedAt: this.clock().toISOString(), ...(step ? { step } : {}), ...(prepared ? { clones: prepared.clones, factsDir: prepared.factsDir, job } : {}) };
+    const rec: WorkerRecord = { name, kind, caller, ...(lead ? { lead } : {}), ...(threadRoot ? { thread: threadRoot } : {}), machine: k.machine, cwd, ...(repos.length ? { repos, readOnly: decision.readOnly, repo: repos[0] } : {}), profileId, slot: decision.account, startedAt: this.clock().toISOString(), ...(step ? { step } : {}), ...(prepared ? { clones: prepared.clones, factsDir: prepared.factsDir, job } : {}) };
     try {
       this.d.book.remove(name); // a slot is reused: the record of its previous (ended) worker gives way
       this.d.book.add(rec);
@@ -329,7 +329,14 @@ export class Dispatcher {
 
   private async list(caller: string): Promise<Verdict> {
     await this.reconcile(); // a worker that died on its own must not be shown "running"
-    return granted(this.mine(caller).map((w) => ({ name: w.name, kind: w.kind, machine: w.machine, state: w.endedAt ? "ended" : "running", cwd: w.cwd, started_at: w.startedAt, ...(w.endedAt ? { ended_at: w.endedAt } : {}) })));
+    // `repo`, `step` and the clones travel too: a list of slots without what they work on is a list nobody can act on
+    // (owner, 2026-12-06: "そもそも作業内容もわからない").
+    return granted(this.mine(caller).map((w) => ({
+      name: w.name, kind: w.kind, machine: w.machine, state: w.endedAt ? "ended" : "running", cwd: w.cwd,
+      ...(w.repo ? { repo: w.repo } : {}), ...(w.step ? { step: w.step } : {}), ...(w.lead ? { lead: w.lead } : {}),
+      ...(w.clones?.length ? { repos: w.clones.map((c) => c.repo) } : {}),
+      started_at: w.startedAt, ...(w.endedAt ? { ended_at: w.endedAt } : {}),
+    })));
   }
 
   /**

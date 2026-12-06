@@ -36,6 +36,8 @@ export interface WorkerRecord {
   job?: string;
   /** The lead's step this worker serves: one step has one live worker at a time. */
   step?: string;
+  /** The repository the worker was started for (from the request), so a list says what it works on. */
+  repo?: string;
   /** Set when `agentd` no longer runs it: it keeps its record (to be read) but not its slot or its place in a limit. */
   endedAt?: string;
 }

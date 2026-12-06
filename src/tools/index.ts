@@ -734,7 +734,7 @@ export const workerReportTool = (ctx: Pick<ToolContext, "cfg" | "matrix" | "work
       const state = a.all ? "all" : "running";
       const lines = text.split("\n").map((l) => l.trim()).filter((l) => l && l !== "no workers" && (state === "all" || l.split("\t")[2] === "running"));
       const body = lines.length
-        ? `Workers (${lines.length}${a.all ? "" : " running"}):\n${lines.map((l) => { const p = l.split("\t"); const rest = [p[1], p[2], p[3], p[5]].filter(Boolean).join(", "); return `- ${p[0]}: ${rest}`; }).join("\n")}`
+        ? `Workers (${lines.length}${a.all ? "" : " running"}):\n${lines.map((l) => { const p = l.split("\t"); const rest = [p[1], p[2], p[3], p[4]].filter(Boolean).join(", "); const started = (p[6] ?? "").replace(/^started /, ""); return `- ${p[0]}: ${rest}${started ? ` (started ${started})` : ""}`; }).join("\n")}`
         : a.all ? "Workers: none." : "Workers: none running.";
       const room = ctx.replyRoom ?? ctx.cfg.project.matrix.ownerRoom;
       const { eventId } = await ctx.matrix.send({ roomId: room, body, mentions: [] });
