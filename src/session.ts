@@ -5,6 +5,8 @@ import { LoadedConfig } from "./config.js";
 import { GithubApi } from "./github.js";
 import { Lanes } from "./lanes.js";
 import { Ledger } from "./ledger/ledger.js";
+import type { LedgerView } from "./ledger/ledger.js";
+import type { Step } from "./ledger/types.js";
 import { MatrixPort } from "./matrix/types.js";
 import { ThreadLog } from "./matrix/threadlog.js";
 import { Memory } from "./memory.js";
@@ -25,6 +27,8 @@ export interface SessionDeps {
   getConfig: () => LoadedConfig;
   memory: Memory;
   ledger: Ledger;
+  /** The leads' ledgers, for the superagent's portfolio view (absent for a lead's own runs). */
+  portfolio?: () => LedgerView[];
   gh: GithubApi;
   matrix: MatrixPort;
   threadLog: ThreadLog;
@@ -115,6 +119,30 @@ export function memoryText(d: { memory: Pick<Memory, "read"> }): { memo: string 
   return { memo: read("MEMORY.md") };
 }
 
+/**
+ * The portfolio, for the superagent's own runs: where each lead's work stands, so a run can judge and steer instead of
+ * relaying. Cheap by construction — titles and counts, not notes — and it replaces the `task_query leads` a run used to
+ * make before it could say anything about the whole.
+ */
+export function portfolioText(views: LedgerView[]): string {
+  const lines: string[] = [];
+  for (const v of views) {
+    const plans = v.plans().filter((p) => !p.thread || true); // a plan is open until its steps are: the counts below say
+    if (!plans.length) continue;
+    lines.push(`## ${v.scope.replace(/^lead:/, "lead-")}`);
+    for (const p of plans.slice(0, 6)) {
+      const steps = v.steps({ plan: p.id });
+      const open = steps.filter((s: Step) => { const st = v.derive(s).state; return st !== "done" && st !== "dropped"; });
+      const active = open.filter((s: Step) => v.derive(s).state === "active").map((s: Step) => s.title.slice(0, 60));
+      const waiting = open.filter((s: Step) => v.derive(s).state === "waiting").length;
+      const owner = open.filter((s: Step) => v.derive(s).state === "needs_owner").length;
+      const ready = open.filter((s: Step) => v.derive(s).state === "ready").length;
+      lines.push(`- ${p.id} ${p.title.slice(0, 80)}: ${open.length} open (${active.length ? `active: ${active.join("; ")}` : "nothing active"}${waiting ? `, ${waiting} waiting` : ""}${ready ? `, ${ready} ready` : ""}${owner ? `, ${owner} needs the owner` : ""})`);
+    }
+  }
+  return lines.length ? `# Portfolio (your leads' work)\n${lines.join("\n")}` : "";
+}
+
 /** What the dispatch lane reads besides the usual files: every open request, most urgent first, and the machines. */
 export function dispatchContext(machines: string, book: RequestBook, tz = "UTC"): string {
   const pending = book.pending();
@@ -164,7 +192,8 @@ export function makeRunFn(d: SessionDeps): (lane: string, first: InboundItem[], 
     const outcome: RunOutcome = await executeRun({
       id, model: d.resolveModel(cfg.project.model), streamFn: d.streamFn, tools,
       systemPrompt: systemPrompt(cfg.project, cfg.rules, cfg.rulesHash, memoryText(d)),
-      context: buildContext(d, thread, first, first.find((i) => i.roomId)?.roomId, d.clock(), cfg.project.timezone, lane === DISPATCH_LANE && d.requests ? dispatchContext(cfg.machines, d.requests, cfg.project.timezone) : undefined), first, inbox,
+      context: buildContext(d, thread, first, first.find((i) => i.roomId)?.roomId, d.clock(), cfg.project.timezone,
+        [lane === DISPATCH_LANE && d.requests ? dispatchContext(cfg.machines, d.requests, cfg.project.timezone) : "", d.portfolio ? portfolioText(d.portfolio()) : ""].filter(Boolean).join("\n\n") || undefined), first, inbox,
       idleMs: 0, // answer and end; with serial runs an idle conversation would hold the queue
       budget: { toolCalls: cfg.project.budget.toolCallsPerMessage, toolMs: cfg.project.budget.toolSecondsPerMessage * 1000 },
       requireAck: first.some((i) => i.kind === "owner"),
