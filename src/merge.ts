@@ -12,7 +12,8 @@ export class OwnRepoMerger implements MergePort {
   async merge(a: { repo: string; pr: number }): Promise<string> {
     if (!this.d.repos.includes(a.repo)) throw new Error(`refused: ${a.repo} is not one of your own repositories; only those can be merged`);
     const method = await this.d.gh.defaultMergeMethod(a.repo);
-    await this.d.gh.mergePr(a.repo, a.pr, method);
+    const r = await this.d.gh.mergePr(a.repo, a.pr, method);
+    if (r && (r as any).queued) return `queued ${a.repo}#${a.pr} for auto-merge (${method}): the branch policy refuses the merge now, and GitHub merges it when the last requirement is met. The refusal said: ${(r as any).why.split("\n")[0]}`;
     return `merged ${a.repo}#${a.pr} by ${method}`;
   }
 }

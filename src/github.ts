@@ -101,7 +101,7 @@ export interface GithubMerger {
   /** The repository's default merge method, as GitHub reports it for the caller. */
   defaultMergeMethod(repo: string): Promise<MergeMethod>;
   /** `gh pr merge` with `method`. GitHub's refusal is thrown with its own text (it names the missing check or review). */
-  mergePr(repo: string, n: number, method: MergeMethod): Promise<void>;
+  mergePr(repo: string, n: number, method: MergeMethod): Promise<{ queued: boolean; why?: string } | void>;
 }
 export type MergeMethod = "merge" | "squash" | "rebase";
 
@@ -328,7 +328,20 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
   }
   async mergePr(repo: string, n: number, method: MergeMethod) {
     try { await this.gh(["pr", "merge", String(n), "-R", checkRepo(repo), `--${method}`]); }
-    catch (e: any) { throw new Error(String(e?.stderr ?? "").trim() || e.message); } // GitHub's own words, not ours
+    catch (e: any) {
+      const why = String(e?.stderr ?? "").trim() || e.message;
+      // A merge refused by a branch policy is often just "not yet" (a check re-running, a rule about to be satisfied):
+      // GitHub's auto-merge waits for it and merges without anyone watching. Enabling it is the honest answer to a
+      // refusal that may clear by itself (2026-12-06: tenferro-rs#2964 sat blocked with every check green).
+      if (/base branch policy prohibits the merge|not mergeable/i.test(why)) {
+        try {
+          await this.gh(["pr", "merge", String(n), "-R", checkRepo(repo), `--${method}`, "--auto"]);
+          return { queued: true, why };
+        } catch { /* auto-merge refused too: the refusal below is the answer */ }
+      }
+      throw new Error(why); // GitHub's own words, not ours
+    }
+    return { queued: false };
   }
 
   async prDiff(repo: string, n: number) { return this.gh(["pr", "diff", String(n), "-R", checkRepo(repo)]); }

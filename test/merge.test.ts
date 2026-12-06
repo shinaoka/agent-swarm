@@ -39,3 +39,17 @@ describe("GhCli merge (injected runner)", () => {
     await expect(refuse.mergePr("org/own", 5, "squash")).rejects.toThrow("X Pull request #5 is not mergeable: required review missing");
   });
 });
+
+describe("a merge refused by a branch policy", () => {
+  it("is queued for auto-merge, because the refusal may clear by itself", async () => {
+    const calls: string[][] = [];
+    const gh = {
+      repos: ["org/repo"],
+      defaultMergeMethod: async () => "squash" as const,
+      mergePr: async () => { calls.push(["merge"]); return { queued: true, why: "base branch policy prohibits the merge" }; },
+    };
+    const m = new OwnRepoMerger({ repos: ["org/repo"], gh: gh as any });
+    const out = await m.merge({ repo: "org/repo", pr: 7 });
+    expect(out).toContain("queued org/repo#7 for auto-merge");
+  });
+});
