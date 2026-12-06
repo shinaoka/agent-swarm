@@ -648,3 +648,22 @@ describe("a step created after its condition happened (#34)", () => {
     expect(l.step("p1.1")!.done_when).toMatchObject({ type: "pr_merged", pr: 7 });
   });
 });
+
+describe("a condition that names no PR (#46)", () => {
+  it("settles from the handle's PR, and a wrong condition can be replaced while open", async () => {
+    const gh = new FakeGh();
+    gh.prs.set(130, { number: 130, state: "merged", repo: "org/repo" } as any);
+    const l = new Ledger(tmp(), () => T0, { scope: "superagent" });
+    const world = { gh, packages: { published: async () => false }, gate: async () => 0 } as any;
+    l.createPlan({ title: "p", steps: [{ title: "the PR", kind: "job", done_when: { type: "pr_merged", repo: "org/repo", pr: 0 } }] }, "superagent");
+    l.setHandle("p1.1", { pr: 130 } as any, "superagent");
+    await settleSteps(l, world);
+    expect(l.step("p1.1")!.state).toBe("done"); // the handle's PR was used
+    // a condition that is simply wrong is repairable
+    l.createPlan({ title: "q", steps: [{ title: "wrong", kind: "job", done_when: { type: "pr_merged", repo: "org/repo", pr: 999 } }] }, "superagent");
+    const q = l.plans().find((p) => p.title === "q")!.id + ".1"; // a plan has its own id
+    l.replaceCondition(q, { type: "pr_merged", repo: "org/repo", pr: 130 } as any, "superagent");
+    await settleSteps(l, world);
+    expect(l.step(q)!.state).toBe("done");
+  });
+});

@@ -40,9 +40,12 @@ export async function checkCondition(d: DoneWhen, world: World, ledger: Ledger, 
   try {
     switch (d.type) {
       case "pr_merged": {
-        if (d.pr === undefined) return { met: false, note: "PR number not filled in yet" };
-        const pr = await world.gh.pr(d.repo, d.pr);
-        return pr.state === "merged" ? { met: true, evidence: `${d.repo}#${d.pr} merged, commit ${pr.mergeCommit ?? "unknown"}` } : { met: false, note: `PR is ${pr.state}` };
+        // `pr: 0` (or absent) is a bookkeeping slip, not a reason to wait for ever: the handle knows the PR the step is
+        // about (#46 — a merged PR left the step in `waiting` and the stall check named it every ten minutes).
+        const n = d.pr || (typeof step?.handle?.pr === "number" ? step.handle.pr : 0);
+        if (!n) return { met: false, note: "the step names no PR (done_when.pr is 0 and the handle has none): set it with task_update done_when" };
+        const pr = await world.gh.pr(d.repo, n);
+        return pr.state === "merged" ? { met: true, evidence: `${d.repo}#${n} merged, commit ${pr.mergeCommit ?? "unknown"}` } : { met: false, note: `PR is ${pr.state}` };
       }
       case "issue_closed": {
         const i = await world.gh.issue(d.repo, d.issue);

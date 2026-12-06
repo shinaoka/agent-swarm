@@ -954,6 +954,7 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
         question: opt(Type.String()), evidence: opt(Type.String()),
         kind: opt(Type.String({ description: "for a step without a kind (migrated): its kind, set once" })),
         link: opt(Type.String()), pr: opt(Type.Integer()),
+        done_when: opt(DoneWhenSchema),
         handle: opt(Type.Record(Type.String(), Type.Union([Type.String(), Type.Integer()]), { description: "set or add handle fields (checked against the kind)" })),
         artifact: opt(Type.Record(Type.String(), Type.Unknown(), { description: "an intermediate PR or output, e.g. {pr: 'org/repo#5', role: 'pin'}; it never completes a step" })),
         notes: opt(Type.String()), lane: opt(Type.String()), parent: opt(Type.String()), owner: opt(Type.String()), extra: opt(Type.Record(Type.String(), Type.Unknown())),
@@ -967,6 +968,7 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
         if (a.step) {
           if (a.link) { ledger.addLink(a.step, a.link, actor); out.push("link added"); }
           if (a.pr !== undefined) { ledger.fillCondition(a.step, { pr: a.pr }, actor); out.push("pr filled in"); }
+          if (a.done_when) { ledger.replaceCondition(a.step, a.done_when as DoneWhen, actor); out.push("condition replaced"); }
           if (a.kind) { ledger.setKind(a.step, a.kind, actor); out.push("kind set"); }
           if (a.handle) {
             const s = ledger.setHandle(a.step, a.handle, actor);

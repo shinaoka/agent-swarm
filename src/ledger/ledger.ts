@@ -548,6 +548,15 @@ export class Ledger extends LedgerView {
     this.emit({ type: "condition_updated", step: stepId, done_when: { ...s.done_when, ...patch } as DoneWhen, actor });
   }
 
+  /** Correct a step's condition while it is open: a wrong `done_when` is bookkeeping, and the model had no repair path (#46). */
+  replaceCondition(stepId: string, done_when: DoneWhen, actor: Actor): Step {
+    const s = this.step(stepId);
+    if (!s) throw new LedgerError(`no such step: ${stepId}`);
+    if (s.state === "done" || s.state === "dropped") throw new LedgerError(`${stepId} is ${s.state}: its condition is settled`);
+    this.emit({ type: "condition_updated", step: stepId, done_when, actor });
+    return this.step(stepId)!;
+  }
+
   markReady(stepId: string): void {
     this.emit({ type: "step_ready", step: stepId, actor: "program" });
   }
