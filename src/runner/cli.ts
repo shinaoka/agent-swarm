@@ -4,13 +4,14 @@ import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
 import { readFileSync } from "node:fs";
 import { loadRunnerConfig } from "./config.js";
+import { AgyAdapter } from "./agy.js";
 import { ClaudeAdapter } from "./claude.js";
 import { PiAdapter } from "./pi.js";
 import { startKeyProxy, type KeyProxy } from "./keyproxy.js";
 import type { CliAdapter } from "./adapter.js";
 import { Runner } from "./runner.js";
 
-const USAGE = `worker-runner [--config <runner.json>] [--cli claude|pi] [--command <program>] [--permission-mode <mode>]
+const USAGE = `worker-runner [--config <runner.json>] [--cli claude|pi|agy] [--command <program>] [--permission-mode <mode>]
               [--allowed-tools <rule>]... [--turn-timeout-seconds N] [--max-post-bytes N] [--no-matrix-tools] [-- <extra cli args>]
               pi only: --provider <id> --model <id> --base-url <url> --api <openai-completions|...> --api-key-env <VAR> [--agent-dir <dir>]
   --config defaults to .agent/runner.json (in the working directory, the slot). --command defaults to the cli's name.
@@ -43,7 +44,7 @@ for (let i = 0; i < args.length; i++) {
   else if (["--provider", "--model", "--base-url", "--api", "--api-key-env", "--agent-dir"].includes(a)) o.pi[a.slice(2)] = val();
   else fail(`unknown argument ${JSON.stringify(a)}`);
 }
-if (o.cli !== "claude" && o.cli !== "pi") fail(`unsupported --cli ${JSON.stringify(o.cli)} (claude or pi)`);
+if (o.cli !== "claude" && o.cli !== "pi" && o.cli !== "agy") fail(`unsupported --cli ${JSON.stringify(o.cli)} (claude, pi or agy)`);
 if (o.cli === "claude" && Object.keys(o.pi).length) fail("--provider, --model, --base-url, --api, --api-key-env and --agent-dir belong to --cli pi (for claude, pass --model after --)");
 if (!(o.timeout > 0) || (o.maxPost !== undefined && !(o.maxPost > 100))) fail("bad number");
 
@@ -82,6 +83,9 @@ if (o.cli === "pi") {
     agentDir: resolve(o.pi["agent-dir"] ?? join(dirname(resolve(o.config)), "pi")),
     extraArgs, env,
   });
+} else if (o.cli === "agy") {
+  // Antigravity: the model is agy's own name ("Gemini 4 Neon (Low)"); --model and --effort may also be passed after `--`.
+  adapter = new AgyAdapter({ command: [o.command ?? "agy"], ...(o.mode ? { mode: o.mode } : {}), extraArgs });
 } else {
   const toolsEntry = resolve(dirname(fileURLToPath(import.meta.url)), "../channel/cli.js");
   const mcpConfig = o.matrixTools ? JSON.stringify({ mcpServers: { matrix: { command: process.execPath, args: [toolsEntry, resolve(o.config)] } } }) : undefined;

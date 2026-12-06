@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { agyArgs, parseAgyLine } from "../../src/runner/agy.js";
 import { claudeArgs, ClaudeAdapter, parseClaudeLine } from "../../src/runner/claude.js";
 import { parseRunnerConfig, type RunnerConfig } from "../../src/runner/config.js";
 import { splitText } from "../../src/runner/post.js";
@@ -276,5 +277,23 @@ describe("a hung turn is visible (#32)", () => {
       expect(readFileSync(stateFile, "utf8")).toBe("hung");
       expect(logs.some((l) => l.includes("the turn looks blocked in a tool"))).toBe(true);
     } finally { process.chdir(cwd); }
+  });
+});
+
+describe("the agy adapter", () => {
+  it("reads one turn out of its stream: text, usage, and the conversation id it resumes", () => {
+    const events = [
+      '{"event":"init","conversation_id":"7f345bca-16db-4460-a5c1-1e0f0abd592e","init":{"model":"Gemini 4 Neon (Low)"}}',
+      '{"event":"step_update","step_update":{"state":"ACTIVE","step_type":"agent_response","text_delta":"OK"}}',
+      '{"event":"result","result":{"conversation_id":"7f345bca-16db-4460-a5c1-1e0f0abd592e","status":"SUCCESS","response":"OK\\n","num_turns":1,"usage":{"input_tokens":10290,"output_tokens":27,"thinking_tokens":25}}}',
+    ].flatMap(parseAgyLine);
+    expect(events.filter((e) => e.kind === "log").map((e) => (e as any).line).join("\n")).toContain("init model=Gemini 4 Neon (Low)");
+    expect(events.filter((e) => e.kind === "log").map((e) => (e as any).line).join("\n")).toContain("tokens_in=10290 tokens_out=27 thinking=25");
+    expect(events.find((e) => e.kind === "turn_end")).toMatchObject({ ok: true, text: "OK\n" });
+    // an error turn says why
+    const bad = parseAgyLine('{"event":"result","result":{"status":"ERROR","error":"invalid model selection"}}').find((e) => e.kind === "turn_end");
+    expect(bad).toMatchObject({ ok: false, text: "invalid model selection" });
+    // the flags attach the prompt to --print (agy reads a bare --print as taking the next flag as its prompt)
+    expect(agyArgs({ command: ["agy"], model: "Gemini 4 Neon (Low)" }, "hello")[0]).toBe("--print=hello");
   });
 });
