@@ -83,6 +83,8 @@ export interface WorkerRequest {
   brief: string;
   /** Where the full instructions are (a file this machine can read); the message carries only the path. */
   details?: string;
+  /** The job thread the dispatcher opened for this request, once the answer named it: the lead may write there. */
+  thread?: string;
   /** Time of the event that recorded it. */
   requested: string;
   /** Absent while open (nobody answered, or told to wait). */
@@ -124,7 +126,7 @@ export type LedgerEvent = Base &
     | { type: "review_verdict"; verdict: Verdict }
     | { type: "digest_posted" }
     | { type: "worker_requested"; request: Omit<WorkerRequest, "requested" | "outcome" | "note"> }
-    | { type: "worker_request_answered"; id: string; outcome: "started" | "refused"; note?: string }
+    | { type: "worker_request_answered"; id: string; outcome?: "started" | "refused"; note?: string; thread?: string }
   );
 
 /** An event as the caller writes it: the ledger adds `seq` and `time`. */

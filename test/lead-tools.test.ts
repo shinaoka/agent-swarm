@@ -570,3 +570,14 @@ describe("the gh actions that diagnose a blocked merge", () => {
     expect(r.rerun).toEqual(["body / body"]);
   });
 });
+
+describe("a lead may post into the job thread it was given (#53)", () => {
+  it("accepts a thread the answer named, and still refuses a stranger", async () => {
+    const ctx = leadCtx({ thread: undefined, replyRoom: undefined });
+    // the dispatcher's answer names the job thread in the work room
+    (ctx.threadLog as any).add(`room:${ctx.workRoom ?? ctx.cfg.project.matrix.ownerRoom}`, { eventId: "$ans", senderId: "@superagent:x", timestampMs: Date.now(), body: "Request $r1: worker w1 started. Its job thread is $job1 with your brief: follow it there (post into it with thread=$job1).", from: "agent" });
+    const ok = await callTool(ctx, "matrix_send", { body: "Use --force-with-lease.", mentions: [], needs: "none", thread: "$job1" });
+    expect(ok.content[0].text).toContain("sent");
+    await expect(callTool(ctx, "matrix_send", { body: "x", mentions: [], needs: "none", thread: "$stranger" })).rejects.toThrow(/no job thread you were given/);
+  });
+});

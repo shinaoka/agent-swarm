@@ -167,7 +167,11 @@ export class LedgerView {
       case "step_ready": touch(e.step, (s) => { s.ready_notified = true; }); break;
       case "review_verdict": this.verdictsL.push(e.verdict); break;
       case "worker_requested": this.requestsM.set(e.request.id, { ...e.request, requested: e.time }); break;
-      case "worker_request_answered": { const r = this.requestsM.get(e.id); if (r) this.requestsM.set(e.id, { ...r, outcome: e.outcome, note: e.note }); break; }
+      case "worker_request_answered": {
+        const r = this.requestsM.get(e.id);
+        if (r) this.requestsM.set(e.id, { ...r, ...(e.outcome ? { outcome: e.outcome, note: e.note } : {}), ...(e.thread ? { thread: e.thread } : {}) });
+        break;
+      }
       case "digest_posted": this.digestSeq = e.seq; break;
     }
   }
@@ -296,6 +300,12 @@ export class Ledger extends LedgerView {
   }
 
   /** The superagent answered: a worker was started, or the request was refused for good. A request told to wait stays open. */
+  /** Remember the job thread a request's answer named, so the lead can write into it (#53). */
+  setRequestThread(id: string, thread: string, actor: Actor): void {
+    if (this.workerRequests().some((r) => r.id === id && r.thread === thread)) return;
+    this.emit({ type: "worker_request_answered", id, outcome: "started", note: undefined, thread, actor } as any);
+  }
+
   answerWorkerRequest(id: string, outcome: "started" | "refused", note: string | undefined, actor: Actor): boolean {
     const r = this.workerRequests().find((x) => x.id === id);
     if (!r || r.outcome) return false;

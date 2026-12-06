@@ -263,7 +263,14 @@ const leadReply = (ctx: LeadContext) =>
       const asked = a.instruction ? ctx.memory.instructions().find((i) => i.event_id === a.instruction) : undefined;
       if (a.instruction && (!asked?.room || !asked.thread)) throw new Error(`no owner instruction ${a.instruction} with a known room and thread in your memory`);
       const workRoom = ctx.workRoom ?? ctx.cfg.project.matrix.ownerRoom;
-      if (a.thread && !ctx.threadLog.read(`room:${workRoom}`).some((e) => e.eventId === a.thread)) throw new Error(`refused: ${a.thread} is not a message in your work room; pass the event id of the worker's answer (or the job thread's root)`);
+      if (a.thread) {
+        // The job thread is opened by the dispatcher (as the superagent), and a lead's room log may not carry it: the answer
+        // message that names it does. A lead that filed the request may always write into that thread (2026-12-07, #53).
+        const inRoom = ctx.threadLog.read(`room:${workRoom}`).some((e) => e.eventId === a.thread);
+        const named = ctx.threadLog.read(`room:${workRoom}`, undefined, 200).some((e) => (e.body ?? "").includes(a.thread!));
+        const known = ctx.ledger.workerRequests().some((r) => r.thread === a.thread);
+        if (!inRoom && !named && !known) throw new Error(`refused: ${a.thread} is not a message in your work room and no job thread you were given has that id; pass the event id of the worker's answer or the job thread's root`);
+      }
       const reply = asked ? true : a.thread ? false : !a.report && ctx.thread && ctx.replyRoom;
       const roomId = asked ? asked.room! : a.thread ? workRoom : reply ? ctx.replyRoom! : workRoom;
       const threadRoot = asked ? asked.thread : a.thread ?? (reply ? ctx.thread : undefined);
@@ -1144,7 +1151,7 @@ export function dispatchTools(ctx: Pick<ToolContext, "cfg" | "matrix" | "threadL
     mk("dispatch_pending", "The open worker requests, most urgent first (priority, then age). Includes the ones you told to wait.", Type.Object({}),
       () => book.pending().map((r) => describeRequest(r, ctx.cfg.project.timezone)).join("\n") || "(none)"),
     mk("dispatch_answer", "Answer one worker request where it was asked (the lead's work room), in its thread, mentioning its lead. outcome `started`: give `worker` (the name worker_spawn returned). `waiting`: give `reason` and `look_again_minutes` (when you will look again; the stall check reports it if you do not). `refused`: give `reason`; the request is closed.",
-      Type.Object({ id: Type.String(), outcome: Type.Union([Type.Literal("started"), Type.Literal("waiting"), Type.Literal("refused")]), worker: opt(Type.String()), reason: opt(Type.String()), look_again_minutes: opt(Type.Integer({ minimum: 1 })) }),
+      Type.Object({ id: Type.String(), outcome: Type.Union([Type.Literal("started"), Type.Literal("waiting"), Type.Literal("refused")]), worker: opt(Type.String()), thread: opt(Type.String({ description: "started: the job thread root that worker_spawn printed, so the lead can post into it" })), reason: opt(Type.String()), look_again_minutes: opt(Type.Integer({ minimum: 1 })) }),
       async (a) => {
         const r = book.get(a.id);
         if (!r) throw new Error(`no such request: ${a.id}`);
@@ -1155,7 +1162,8 @@ export function dispatchTools(ctx: Pick<ToolContext, "cfg" | "matrix" | "threadL
         if (a.outcome === "started") {
           if (!a.worker) throw new Error("started needs the worker's name");
           if (!book.wasGranted(a.worker)) throw new Error(`${a.worker} is not a worker the dispatcher started for you: call worker_spawn and give the name it returned`);
-          msg = `Request ${r.id} (${what}): worker ${a.worker} started. Its job thread is open in your work room with your brief: follow it there.`;
+          // The thread's id goes in the answer: without it the lead has no address for the thread the dispatcher opened (#53).
+          msg = `Request ${r.id} (${what}): worker ${a.worker} started. Its job thread is ${a.thread ? a.thread : "open in your work room"} with your brief: follow it there${a.thread ? ` (post into it with thread=${a.thread})` : ""}.`;
         } else if (a.outcome === "waiting") {
           if (!a.reason || !a.look_again_minutes) throw new Error("waiting needs a reason and look_again_minutes: no request waits without a time");
           const until = new Date(now.getTime() + a.look_again_minutes * 60_000);
