@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { buildLeadTools, buildTools, readFromLeadReports, toolNames, TOOL_TABLE, workerTools } from "../src/tools/index.js";
+import { isOwnPrReviewRefusal } from "../src/subagents.js";
 import { LeadContext, NotAvailableYet, ToolContext } from "../src/tools/context.js";
 import { FakeGh, FakeMatrix, makeConfigDir, tmp } from "./helpers.js";
 import { loadConfig } from "../src/config.js";
@@ -546,5 +547,13 @@ describe("un-drafting a PR", () => {
     expect((await callTool(ctx, "gh", { action: "ready", repo: "org/repo-a", number: 50 })).content[0].text).toContain("marked ready");
     expect(gh.ready.has(50)).toBe(true);
     await expect(callTool(ctx, "gh", { action: "ready", repo: "org/up", number: 50 })).rejects.toThrow(/upstream|read-only/);
+  });
+});
+
+describe("a review GitHub refuses because the account wrote the PR (#47)", () => {
+  it("is recognised, so the verdict can go as a comment instead", () => {
+    expect(isOwnPrReviewRefusal("GraphQL: Review Can not approve your own pull request (addPullRequestReview)")).toBe(true);
+    expect(isOwnPrReviewRefusal("GraphQL: Can not request changes on your own pull request")).toBe(true);
+    expect(isOwnPrReviewRefusal("HTTP 502")).toBe(false);
   });
 });

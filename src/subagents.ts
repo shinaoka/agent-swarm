@@ -16,6 +16,12 @@ const ERRAND_DEADLINE_MS = 45 * 60_000;
  * The tools a subagent role may be given. Read-only except one review and one errand (a message to a lead and the
  * answer it waits for). No shell.
  */
+/**
+ * GitHub refuses a review on a PR the same account wrote ("Can not approve your own pull request"). Every agent here shares
+ * one account, so this is the normal case for an agent-opened PR, not an exception (#47).
+ */
+export const isOwnPrReviewRefusal = (message: string): boolean => /own pull request|Can not approve|Can not request changes/i.test(message);
+
 export const SUBAGENT_TOOL_NAMES = ["pr_read", "ci_logs", "repo_read", "review_post", "matrix_read", "matrix_send", "gh_read", "wait"];
 
 export interface SubagentDeps {
@@ -117,7 +123,19 @@ export class SubagentRunner implements SubagentStarter {
             ];
             if (said.length) throw new Error(`refused: ${a.repo}#${a.pr} already has a verdict at this head (${head.slice(0, 8)}): ${said.join(", ")}. Posting a second one confuses the merge gate and the author; if the head moved, review the new one.`);
           }
-          await reader.postReview(a.repo, a.pr, `${p.body}\n\n— AI-generated review (subagent ${id})`, p.event);
+          const body = `${p.body}\n\n— AI-generated review (subagent ${id})`;
+          try {
+            await reader.postReview(a.repo, a.pr, body, p.event);
+          } catch (e) {
+            // Every agent shares one GitHub account, and GitHub refuses a review on your own PR ("Can not approve your own
+            // pull request"): the verdict then goes as a comment, which is allowed, and is recorded in the ledger so the
+            // gate and a `review_passed` step still see it (#47).
+            if (!isOwnPrReviewRefusal((e as Error).message ?? "")) throw e;
+            if (!reader.comment) throw e;
+            await reader.comment(a.repo, a.pr, body);
+            if (head) this.d.ledger.recordVerdict({ repo: a.repo, pr: a.pr, head, verdict: p.event === "approve" ? "approve" : p.event === "request_changes" ? "reject" : "comment", by: `subagent:${id}` } as any, `subagent:${id}`);
+            return text(`posted as a comment: GitHub refuses a review on the PR's own author (one account for every agent). The verdict is recorded at ${head?.slice(0, 8) ?? "the head"}, and the merge gate reads it.`);
+          }
           // The labels follow the verdict: the request is answered either way, and only an approval marks the head done.
           try {
             const removeLabel = (this.d.gh as any).removeLabel as ((r: string, n: number, l: string) => Promise<void>) | undefined;

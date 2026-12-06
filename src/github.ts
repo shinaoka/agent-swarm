@@ -88,6 +88,8 @@ export interface GithubReader {
   ciLogs(repo: string, n: number): Promise<string>;
   repoFile(repo: string, path: string, ref: string): Promise<string>;
   postReview(repo: string, n: number, body: string, event: "approve" | "request_changes" | "comment"): Promise<void>;
+  /** A comment, for the verdict that GitHub refuses as a review on the PR's own author (#47). */
+  comment?(repo: string, n: number, body: string): Promise<void>;
 }
 
 /**
