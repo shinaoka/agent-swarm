@@ -127,8 +127,12 @@ export class AgyAdapter implements CliAdapter {
       onEvent: (cb) => { listeners.push(cb); },
       sendTurn: (text) => { run(text); },
       kill: () => {
+        // A per-turn process is often already gone when the runner stops (the turn ended, the worker was released): the
+        // `exit` promise must still resolve, or the run awaits it for ever and Node ends with "unsettled top-level await"
+        // (exit 13) — measured on primerose the first time a worker took a second turn (2026-12-07).
+        if (finished) return;
         const c = child;
-        if (!c) { if (!finished) { finished = true; resolveExit({ code: null, signal: "SIGTERM", stderrTail: [] }); } return; }
+        if (!c || c.exitCode !== null || c.signalCode !== null) { finished = true; resolveExit({ code: c?.exitCode ?? null, signal: c?.signalCode ?? "SIGTERM", stderrTail: [] }); return; }
         killed = true;
         c.kill("SIGTERM");
         const t = setTimeout(() => c.kill("SIGKILL"), this.o.killGraceMs ?? 5000);

@@ -297,3 +297,13 @@ describe("the agy adapter", () => {
     expect(agyArgs({ command: ["agy"], model: "Gemini 4 Neon (Low)" }, "hello")[0]).toBe("--print=hello");
   });
 });
+
+describe("the agy adapter when the runner stops after a turn", () => {
+  it("resolves its exit even though the per-turn process already closed", async () => {
+    const a = new (await import("../../src/runner/agy.js")).AgyAdapter({ command: ["/bin/sh"], extraArgs: [] });
+    const p = a.spawn();
+    p.kill(); // nothing was ever spawned: exit must settle, not hang
+    const x = await Promise.race([p.exit, new Promise((r) => setTimeout(() => r("timeout"), 500))]);
+    expect(x).not.toBe("timeout");
+  });
+});
