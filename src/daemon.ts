@@ -258,6 +258,14 @@ export class Daemon {
       // result or a question the owner reads in #sir: the superagent does not say it again). Both stay in the thread's log.
       // The exception is a lead's report posted at the top level of the owner's room: the superagent is woken to check it
       // before it stands (the prompt says what to compare), and says nothing when it is right.
+      // Past the daily ceiling the program answers the owner and stops starting runs for colleagues: the work they report
+      // is already on record, and the ceiling exists to stop the spend, not to decorate the log (issue #60).
+      const overCeiling = this.spend.refusal(this.cfg.project.budget.dailyCost, this.cfg.project.budget.projectDailyCost);
+      if (overCeiling && !fromOwner && !parseRequest(msg.body)?.lead) {
+        this.log(`no run for ${m.eventId}: ${overCeiling.message}; the message stays in the log`);
+        this.cursors.value.handled.push(m.eventId);
+        return this.finish(entry);
+      }
       if (!fromOwner && this.isLead(m.senderId)) {
         const report = m.roomId === matrix.ownerRoom && !m.threadRoot && leadingMentions(msg.body).includes(matrix.ownerId);
         const quiet = isAcknowledgement(msg.body) ? "an acknowledgement" : report ? "" : leadingMentions(msg.body).includes(matrix.ownerId) ? "a message to the owner" : "";

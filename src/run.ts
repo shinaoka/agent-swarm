@@ -65,6 +65,8 @@ export interface RunOptions {
   handoverFraction: number;
   /** Hard cap on assistant turns in this run; the run ends with status "limit". */
   maxTurns?: number;
+  /** The whole run is cut at this point (default twenty minutes): a call that never returns must not hold the lane. */
+  runDeadlineMs?: number;
   /** Passed to the transport as the model's thinking effort ("low", "high", "max"); absent: the endpoint's default. */
   reasoningEffort?: string;
   /**
@@ -282,8 +284,16 @@ export async function executeRun(o: RunOptions): Promise<RunOutcome> {
     },
   };
 
+  // A run that never ends is not a slow run: a rate-limited endpoint can leave a call pending for ever, and the lane then
+  // holds everything behind it (issue #61). The deadline aborts the run and the program says why.
+  const deadlineMs = o.runDeadlineMs ?? 20 * 60_000;
+  const deadline = new AbortController();
+  const deadlineTimer = setTimeout(() => deadline.abort(new Error(`the run exceeded its ${Math.round(deadlineMs / 60_000)} minute deadline`)), deadlineMs);
+  deadlineTimer.unref?.();
+  const signal = o.signal ? AbortSignal.any([o.signal, deadline.signal]) : deadline.signal;
+
   const loop = async (prompts: AgentMessage[]) => {
-    const msgs = await runAgentLoop(prompts, { systemPrompt: o.systemPrompt, messages: ctxMessages, tools: o.tools.map((t) => timed(t, o.toolTimeoutMs ?? 120_000)) }, config as any, emit, o.signal, o.streamFn);
+    const msgs = await runAgentLoop(prompts, { systemPrompt: o.systemPrompt, messages: ctxMessages, tools: o.tools.map((t) => timed(t, o.toolTimeoutMs ?? 120_000)) }, config as any, emit, signal, o.streamFn);
     ctxMessages.push(...msgs);
   };
 
@@ -310,6 +320,7 @@ export async function executeRun(o: RunOptions): Promise<RunOutcome> {
       o.onHandled?.(sent);
     }
   }
+  clearTimeout(deadlineTimer);
   out.unhandled = delivered;
   return out;
 }
