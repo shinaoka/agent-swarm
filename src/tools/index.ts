@@ -1174,6 +1174,14 @@ export function dispatchTools(ctx: Pick<ToolContext, "cfg" | "matrix" | "threadL
         } else if (a.outcome === "waiting") {
           if (!a.reason || !a.look_again_minutes) throw new Error("waiting needs a reason and look_again_minutes: no request waits without a time");
           const until = new Date(now.getTime() + a.look_again_minutes * 60_000);
+          // The same wait said again is not news: the lead wakes for it, answers, and wakes the lane again (35 waiting
+          // messages in one day, #57). Only a changed reason or a passed deadline is posted, and a wait never mentions.
+          const prior = book.get(a.id);
+          const sameWait = prior?.until && Date.parse(prior.until) > now.getTime() && prior.waitReason === a.reason;
+          if (sameWait) {
+            book.wait(a.id, until, now, a.reason);
+            return `still waiting (${a.reason}); nothing was sent: the lead sees it in the request and is not woken for the same words.`;
+          }
           msg = `Request ${r.id} (${what}): not started yet: ${a.reason}. I will look again at ${formatIn(until.getTime(), ctx.cfg.project.timezone)} (in ${a.look_again_minutes} min). (A worker that ends does not wake me yet: I look at the stated time.)`;
         } else {
           if (!a.reason) throw new Error("refused needs a reason");
@@ -1181,9 +1189,11 @@ export function dispatchTools(ctx: Pick<ToolContext, "cfg" | "matrix" | "threadL
         }
         // The answer goes where the request was asked: the lead's work room, in the request's thread.
         const room = r.room ?? ctx.cfg.project.matrix.ownerRoom;
-        const { eventId } = await ctx.matrix.send({ roomId: room, threadRoot: r.id, body: formatAnswer(r.id, a.outcome, msg), mentions: [r.sender] });
+        // A "waiting" answer does not wake the lead: it reads it with its next run, and waking it only makes it answer again.
+        const mentions = a.outcome === "waiting" ? [] : [r.sender];
+        const { eventId } = await ctx.matrix.send({ roomId: room, threadRoot: r.id, body: formatAnswer(r.id, a.outcome, msg), mentions });
         ctx.threadLog.add(r.id, { eventId, senderId: ctx.cfg.project.matrix.accountId, timestampMs: now.getTime(), body: msg, from: "agent" });
-        if (a.outcome === "waiting") book.wait(r.id, new Date(now.getTime() + a.look_again_minutes! * 60_000), now);
+        if (a.outcome === "waiting") book.wait(r.id, new Date(now.getTime() + a.look_again_minutes! * 60_000), now, a.reason);
         else book.close(r.id, a.outcome, msg, now, a.outcome === "started" ? a.worker : undefined);
         return `answered ${r.id}: ${a.outcome}`;
       }),

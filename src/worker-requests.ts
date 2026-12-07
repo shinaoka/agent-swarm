@@ -90,6 +90,8 @@ export interface QueuedRequest extends RequestFields {
   at: string;
   /** Set when a lead was told to wait: the time the superagent said it would look again. */
   until?: string;
+  /** The reason last given for the wait: the same words again are not news (#57). */
+  waitReason?: string;
   closed?: { at: string; outcome: "started" | "refused" | "cancelled"; text: string; /** the worker that started, for a `started` answer */ worker?: string };
   /** The superagent has answered at least once (started, refused, or told to wait). */
   answeredAt?: string;
@@ -153,11 +155,12 @@ export class RequestBook {
   }
 
   /** The superagent told the lead to wait, and when it will look again. */
-  wait(id: string, until: Date, now: Date): boolean {
+  wait(id: string, until: Date, now: Date, reason?: string): boolean {
     const r = this.get(id);
     if (!r || r.closed) return false;
     r.until = until.toISOString();
     r.answeredAt = now.toISOString();
+    if (reason) r.waitReason = reason;
     this.s.save();
     return true;
   }

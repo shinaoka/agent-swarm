@@ -141,7 +141,11 @@ describe("the dispatch lane", () => {
     expect(seen).toEqual(["$C", "$A", "$B"]); // priority first, then age
     const answers = matrix.sent;
     expect(answers).toHaveLength(3);
-    for (const a of answers) expect(a).toMatchObject({ roomId: "!owner:x", mentions: ["@lead-a:x"] });
+    // a `waiting` answer does not wake the lead (#57); the other two do
+    for (const a of answers) {
+      const waiting = /worker-answer \$\w+ waiting/.test(a.body);
+      expect(a).toMatchObject({ roomId: "!owner:x", mentions: waiting ? [] : ["@lead-a:x"] });
+    }
     expect(answers.map((a) => a.threadRoot)).toEqual(["$C", "$A", "$B"]);
     expect(answers[0].body).toContain("worker w1 started");
     expect(answers[0].body).toContain("claude for org/repo, step p1.3");
@@ -159,7 +163,7 @@ describe("the dispatch lane", () => {
     expect(matrix.sent).toHaveLength(1);
     expect(matrix.sent[0].body).toContain("no free machine");
     expect(matrix.sent[0].body).toContain("I will look again at 2026-03-01 10:20 +00:00");
-    expect(matrix.sent[0]).toMatchObject({ roomId: "!owner:x", threadRoot: "$A", mentions: ["@lead-a:x"] });
+    expect(matrix.sent[0]).toMatchObject({ roomId: "!owner:x", threadRoot: "$A", mentions: [] }); // it does not wake the lead (#57)
     // it stays open, with its time
     expect(d.requests.get("$A")).toMatchObject({ until: minutes(20).toISOString() });
     f.reg.unregister();
@@ -429,6 +433,25 @@ describe("a request nobody woke for (#54)", () => {
     await d.lanes.idle();
     expect(answered).toEqual(["$stuck"]);
     expect(d.requests.pending()).toEqual([]);
+    f.reg.unregister();
+  });
+});
+
+describe("the same wait said twice (#57)", () => {
+  it("is not posted again and does not wake the lead", async () => {
+    const f = faux();
+    const { d, matrix } = boot(f);
+    router(f, { parent: [
+      f.call("dispatch_answer", { id: "$A", outcome: "waiting", reason: "no claude slot free", look_again_minutes: 20 }),
+      f.call("dispatch_answer", { id: "$A", outcome: "waiting", reason: "no claude slot free", look_again_minutes: 20 }),
+      f.say("done"),
+    ] });
+    await d.handleMention(arrive(matrix, "$A", T0, 3, "job"));
+    await d.lanes.idle();
+    const before = matrix.sent.length;
+    d.wakeDispatch("the same wait again");
+    await d.lanes.idle();
+    expect(matrix.sent.length).toBe(before); // nothing new was written for the same words
     f.reg.unregister();
   });
 });
