@@ -2,7 +2,7 @@ import { readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { StreamFn } from "@mariozechner/pi-agent-core";
 import { Model } from "@mariozechner/pi-ai";
-import { resolveModel } from "./model.js";
+import { chooseCustom, resolveModel } from "./model.js";
 import { SendGuard, isAcknowledgement, leadingMentions } from "./chatter.js";
 import { CustomModel, LoadedConfig, ScheduleJob, leadUserId, loadConfig, scheduleProblems, workRoomsOf } from "./config.js";
 import { ScheduleBook } from "./agent-schedules.js";
@@ -162,7 +162,12 @@ export class Daemon {
       log: (line) => this.memory.append(`log/${dateOf(this.clock())}/scripts.md`, line + "\n"),
     });
     this.world = { gh: this.gh, packages: o.packages ?? new HttpRegistry(), gate: gateExitCode(gateRunner), ...(o.workers ? { workerAlive: workerAliveFrom(o.workers, this.clock) } : {}) };
-    const resolve = o.resolveModel ?? ((spec: string) => defaultResolveModel(spec, this.cfg.project.custom));
+    // The provider is chosen per run: the peak-price clock decides between the configured providers (2026-12-07), and a
+    // spec naming only the model is answered by whichever one is off-peak now.
+    const resolve = o.resolveModel ?? ((spec: string) => {
+      const chosen = chooseCustom(this.cfg.project.custom, this.cfg.project.alternates ?? [], this.clock());
+      return resolveModel(spec, chosen, process.env, this.cfg.project.alternates ?? []);
+    });
 
     const self = this;
     this.subagents = new SubagentRunner({

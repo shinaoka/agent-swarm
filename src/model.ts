@@ -36,10 +36,32 @@ export function customApiKey(m: Model<any>, env: NodeJS.ProcessEnv = process.env
 }
 
 /** `provider/model-id` to a Model: the custom model when the spec names it, else pi-ai's registry. */
-export function resolveModel(spec: string, custom?: CustomModel, env: NodeJS.ProcessEnv = process.env): Model<any> {
-  if (custom && spec === customSpec(custom)) return buildCustomModel(custom, env);
+export function resolveModel(spec: string, custom?: CustomModel, env: NodeJS.ProcessEnv = process.env, alternates: CustomModel[] = []): Model<any> {
+  // A spec may name the *model* only ("deepseek-v4.1-flash"), which every alternate serves: the chosen provider answers.
+  const hit = [custom, ...alternates].filter(Boolean).find((c) => spec === customSpec(c!) || spec === c!.model);
+  if (hit) return buildCustomModel(hit, env);
   const i = spec.indexOf("/");
   const m = i > 0 ? (getModel as any)(spec.slice(0, i), spec.slice(i + 1)) : undefined;
   if (!m) throw new Error(`unknown model "${spec}": use provider/model-id as pi-ai knows it, or describe it in [models.custom]`);
   return m;
+}
+
+/** UTC weekday hour bands ([[from, to), …]) that mean "this provider is at peak now". */
+export function atPeak(c: CustomModel, now: Date = new Date()): boolean {
+  if (!c.peakUtc?.length) return false;
+  const day = now.getUTCDay(); // 0 = Sunday
+  if (day === 0 || day === 6) return false; // the peak prices are weekdays only
+  const h = now.getUTCHours();
+  return c.peakUtc.some(([from, to]) => h >= from && h < to);
+}
+
+/**
+ * The provider to use now: the one that is off-peak. `primary` wins when both are (its rates are the ones the config
+ * documents), and a peak on both takes the primary as well rather than failing a run.
+ */
+export function chooseCustom(primary: CustomModel | undefined, alternates: CustomModel[] = [], now: Date = new Date()): CustomModel | undefined {
+  const all = [primary, ...alternates].filter(Boolean) as CustomModel[];
+  if (all.length < 2) return primary;
+  const off = all.find((c) => !atPeak(c, now));
+  return off ?? primary;
 }

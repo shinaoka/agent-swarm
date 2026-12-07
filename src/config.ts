@@ -22,6 +22,11 @@ export interface CustomModel {
   cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
   /** Time bands (UTC) with their own rates, e.g. an off-peak discount; outside them `cost` applies. */
   costWindows?: CostWindow[];
+  /**
+   * UTC weekday hours when this provider is at peak, as `[from, to)` pairs (`[[12,18]]`): the agent prefers a provider
+   * that is off-peak now, and both agents and workers switch between them by the clock (2026-12-07).
+   */
+  peakUtc?: Array<[number, number]>;
   /** Extra request headers the endpoint requires (a gateway's routing header, say). */
   headers?: Record<string, string>;
   /**
@@ -69,6 +74,8 @@ export interface ProjectConfig {
   /** `provider/model-id`, as known to pi's model registry. */
   model: string;
   custom?: CustomModel;
+  /** More providers serving the same model: each carries `peak_utc`, and the run takes the one that is off-peak now. */
+  alternates?: CustomModel[];
   matrix: {
     /** Which implementation of the Matrix port: the Koushi long-poll, or the project's own server as an appservice. */
     backend: "koushi" | "appservice";
@@ -206,7 +213,19 @@ function parseCustom(c: any): CustomModel {
     ...(c.headers !== undefined ? { headers: parseHeaders(c.headers) } : {}),
     ...(typeof c.thinking_format === "string" && c.thinking_format ? { thinkingFormat: c.thinking_format } : {}),
     ...(typeof c.reasoning_effort === "string" && c.reasoning_effort ? { reasoningEffort: c.reasoning_effort } : {}),
+    ...(c.peak_utc !== undefined ? { peakUtc: parsePeak(c.peak_utc) } : {}),
   };
+}
+
+/** `peak_utc = [[12, 18], [1, 4]]`: UTC weekday hours, `[from, to)`; `to` may not wrap (split it instead). */
+function parsePeak(v: unknown): Array<[number, number]> {
+  if (!Array.isArray(v) || !v.length) throw new Error("config: peak_utc must be a list of [from, to] hour pairs");
+  return v.map((pair: unknown) => {
+    if (!Array.isArray(pair) || pair.length !== 2) throw new Error("config: peak_utc entries must be [from, to]");
+    const [a, b] = pair as number[];
+    if (!Number.isInteger(a) || !Number.isInteger(b) || a < 0 || a > 23 || b < 0 || b > 24 || a >= b) throw new Error(`config: peak_utc ${JSON.stringify(pair)} is not [from, to) in 0..24`);
+    return [a, b] as [number, number];
+  });
 }
 
 /** `[models.custom.headers]`: literal request headers (string keys and values). */
@@ -326,6 +345,8 @@ export function parseProject(text: string): ProjectConfig {
   if (backend !== "koushi" && backend !== "appservice") throw new Error(`config: matrix.backend must be koushi or appservice, not ${backend}`);
   const appservice = backend === "appservice" ? parseAppservice(req(m.appservice, "[matrix.appservice]")) : undefined;
   const custom = t.models?.custom ? parseCustom(t.models.custom) : undefined;
+  // Alternate providers of the same model: the agents pick whichever is off-peak at the time of the run (2026-12-07).
+  const alternates = Array.isArray(t.models?.alternate) ? t.models.alternate.map((a: any) => parseCustom(a)) : [];
   return {
     name: req(t.name, "name"),
     purpose: t.purpose ?? "",
@@ -334,6 +355,7 @@ export function parseProject(text: string): ProjectConfig {
     ...(Array.isArray(t.issue_repos) && t.issue_repos.length ? { issueRepos: t.issue_repos.map((r: unknown) => { if (typeof r !== "string" || !/^[\w.-]+\/[\w.-]+$/.test(r)) throw new Error(`config: issue_repos entries must be owner/name, not ${JSON.stringify(r)}`); return r; }) } : {}),
     model: req(t.models?.superagent ?? t.model ?? (custom && `${custom.provider}/${custom.model}`), "models.superagent"),
     ...(custom ? { custom } : {}),
+    ...(alternates.length ? { alternates } : {}),
     matrix: {
       backend,
       command: m.command ?? "koushi",
