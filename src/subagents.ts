@@ -3,6 +3,7 @@ import { Model, Type } from "@mariozechner/pi-ai";
 import { LoadedConfig, SubagentRole } from "./config.js";
 import { GithubApi, GithubReader } from "./github.js";
 import { Ledger } from "./ledger/ledger.js";
+import { verdictAtHead } from "./verdicts.js";
 import { Memory } from "./memory.js";
 import { Spend } from "./spend.js";
 import { InboundItem, executeRun } from "./run.js";
@@ -116,12 +117,10 @@ export class SubagentRunner implements SubagentStarter {
             const comments: Array<{ author: string; body: string }> = await this.d.gh.issueComments?.(a.repo, a.pr).catch(() => []) ?? [];
             const recVerdicts = (this.d.gh as any).verdicts as ((r: string, n: number) => Promise<Array<{ head: string; by: string }>>) | undefined;
             const verdicts: Array<{ head: string; by: string }> = await recVerdicts?.(a.repo, a.pr).catch(() => []) ?? [];
-            const said = [
-              ...comments.filter((c) => new RegExp(`${head.slice(0, 8)}`).test(c.body) && /\b(VERDICT|approve|approv|reject|blocking)/i.test(c.body)).map((c) => `${c.author} commented`),
-              ...((pr?.reviews ?? []).filter((r) => r.commit === head).map((r) => `${r.author} reviewed`)),
-              ...verdicts.filter((v: { head: string }) => v.head === head).map((v: { by: string }) => `${v.by} recorded a verdict`),
-            ];
-            if (said.length) throw new Error(`refused: ${a.repo}#${a.pr} already has a verdict at this head (${head.slice(0, 8)}): ${said.join(", ")}. Posting a second one confuses the merge gate and the author; if the head moved, review the new one.`);
+            // The shared predicate: a comment counts only with both lines (Verdict + Head reviewed), so a status report
+            // that mentions the head and the word "approve" no longer blocks the real verdict (#72).
+            const at = verdictAtHead(head, { comments, reviews: (pr?.reviews ?? []) as any, recorded: verdicts as any });
+            if (at) throw new Error(`refused: ${a.repo}#${a.pr} already has a verdict at this head (${head.slice(0, 8)}): ${at.by} (${at.source}, ${at.kind}). Posting a second one confuses the merge gate and the author; if the head moved, review the new one.`);
           }
           const body = `${p.body}\n\n— AI-generated review (subagent ${id})`;
           try {

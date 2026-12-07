@@ -116,5 +116,7 @@ export interface ToolContext extends SharedContext {
   requests?: RequestBook;
   /** Wakes the dispatch lane now (the lane, not this run, starts and answers workers). */
   wakeDispatch?: (reason: string) => string;
+  /** When the dispatch lane last ran, and how many requests wait: so "wake queued" is distinguishable from "lane ran". */
+  dispatchState?: () => { lastRunAt?: string; pending: number };
   scratchDir: string;
 }

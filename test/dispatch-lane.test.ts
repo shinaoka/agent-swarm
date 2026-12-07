@@ -455,3 +455,14 @@ describe("the same wait said twice (#57)", () => {
     f.reg.unregister();
   });
 });
+
+describe("a wake says whether the lane ran (#71)", () => {
+  it("distinguishes 'started' from 'queued' and reports the last run", async () => {
+    const f = faux();
+    const { d } = boot(f);
+    d.requests.add({ id: "$r1", lead: "lead-a", kind: "claude", repo: "org/repo", priority: 5, brief: "b", sender: "@lead-a:x", at: minutes(0).toISOString() });
+    expect(d.dispatchState()).toMatchObject({ pending: 1 });
+    expect(d.wakeDispatch("test")).toBe("started");
+    expect(d.dispatchState().lastRunAt).toBeTruthy();
+  });
+});

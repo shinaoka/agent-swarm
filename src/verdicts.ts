@@ -1,0 +1,63 @@
+/**
+ * "Is there a verdict at this head?" — one answer for the three places that ask it (`review_post`, the review-worker
+ * duplicate check, and the merge gate). The loose version counted any comment that mentioned the head and the word
+ * "approve", so a status report ("waiting for the approve at 49ab34af") blocked the real verdict (issue #72).
+ *
+ * A comment is a verdict only when it carries both lines the project's reviewers are told to write:
+ *   Verdict: APPROVE | REJECT | CHANGES_REQUESTED
+ *   Head reviewed: <sha>      (or "Head: <sha>")
+ * and that sha is the head being asked about. A GitHub review counts when its commit is the head. A recorded verdict
+ * counts when its head is the head.
+ */
+export type VerdictKind = "approve" | "reject" | "changes_requested" | "comment";
+
+const VERDICT_LINE = /^[ \t>*_#-]*Verdict[ \t]*:[ \t]*(APPROVE|REJECT|CHANGES[ _]REQUESTED)\b/im;
+const HEAD_LINE = /^[ \t>*_#-]*Head(?:[ \t]+reviewed)?[ \t]*:[ \t]*`?([0-9a-f]{7,40})`?/im;
+
+export const verdictKind = (body: string): VerdictKind | undefined => {
+  const m = VERDICT_LINE.exec(body ?? "");
+  if (!m) return undefined;
+  const k = m[1].toUpperCase().replace(/[ _]/g, "_");
+  return k === "APPROVE" ? "approve" : k === "REJECT" ? "reject" : "changes_requested";
+};
+
+/** The head a verdict comment says it read, or undefined when it names none. */
+export const verdictHead = (body: string): string | undefined => {
+  const m = HEAD_LINE.exec(body ?? "");
+  return m ? m[1].toLowerCase() : undefined;
+};
+
+const sameHead = (a: string, b: string) => a === b || (a.length >= 7 && b.startsWith(a)) || (b.length >= 7 && a.startsWith(b));
+
+export interface VerdictAtHead {
+  kind: VerdictKind;
+  by: string;
+  /** `comment`, `review` or `ledger`: where it was found. */
+  source: "comment" | "review" | "ledger";
+}
+
+/**
+ * The verdict at `head`, if any. Comments must name the head; a review counts by its commit; a recorded verdict by its
+ * head. Nothing else counts — a body that mentions the head and the word "approve" is a report, not an approval.
+ */
+export function verdictAtHead(
+  head: string,
+  d: {
+    comments?: Array<{ author: string; body: string }>;
+    reviews?: Array<{ author: string; commit: string; state?: string; body?: string }>;
+    recorded?: Array<{ head: string; by: string; verdict: string }>;
+  },
+): VerdictAtHead | undefined {
+  for (const c of d.comments ?? []) {
+    const kind = verdictKind(c.body);
+    const named = verdictHead(c.body);
+    if (kind && named && sameHead(named, head)) return { kind, by: c.author, source: "comment" };
+  }
+  for (const r of d.reviews ?? []) {
+    if (!r.commit || !sameHead(r.commit.toLowerCase(), head)) continue;
+    const kind = verdictKind(r.body ?? "") ?? (r.state === "APPROVED" ? "approve" : r.state === "CHANGES_REQUESTED" ? "changes_requested" : undefined);
+    if (kind) return { kind, by: r.author, source: "review" };
+  }
+  for (const v of d.recorded ?? []) if (v.head && sameHead(v.head.toLowerCase(), head)) return { kind: v.verdict as VerdictKind, by: v.by, source: "ledger" };
+  return undefined;
+}

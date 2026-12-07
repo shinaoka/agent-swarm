@@ -112,6 +112,8 @@ export class Daemon {
   readonly book: ScheduleBook;
   private cursors;
   private threadLog: ThreadLog;
+  /** The last time the dispatch lane was given a run: `dispatch_pending` reports it, so a lane that never runs is visible. */
+  private lastDispatchRunAt?: string;
   private gh: GithubApi & GithubReader;
   private world: World;
   private ownerEventIds = new Set<string>();
@@ -174,7 +176,7 @@ export class Daemon {
     });
     const deps: SessionDeps = {
       getConfig: () => this.cfg, memory: this.memory, ledger: this.ledger, gh: this.gh, matrix: o.matrix, threadLog: this.threadLog,
-      cursors: this.cursors, subagents: this.subagents, schedules: this.book, guard: new SendGuard({ clock: this.clock }), workers: o.workers && this.recordGrants(o.workers), requests: this.requests, wakeDispatch: (reason) => this.wakeDispatch(reason), stateDir: o.stateDir, clock: this.clock, spend: this.spend,
+      cursors: this.cursors, subagents: this.subagents, schedules: this.book, guard: new SendGuard({ clock: this.clock }), workers: o.workers && this.recordGrants(o.workers), requests: this.requests, wakeDispatch: (reason) => this.wakeDispatch(reason), dispatchState: () => this.dispatchState(), stateDir: o.stateDir, clock: this.clock, spend: this.spend,
       resolveModel: resolve, streamFn: o.streamFn, log: this.log,
       // The portfolio is the leads' ledgers: a superagent that sees only its own queue can only relay.
       portfolio: () => this.ledger.peers(), onHandled: (items) => { this.settleWake(items); this.markHandled(items); }, onFailed: (items, error) => { this.settleWake(items); this.markFailed(items, error); }, signal: this.abort.signal,
@@ -435,6 +437,11 @@ export class Daemon {
    * Wake the dispatch lane. One wake at a time: while a wake is with the lane and has not been answered, another adds
    * nothing (the run takes every pending request at once and reads the queue again with `dispatch_pending`).
    */
+  /** When the dispatch lane last started a run, and how many requests it left behind: what "stuck" looks like from outside. */
+  dispatchState(): { lastRunAt?: string; pending: number } {
+    return { ...(this.lastDispatchRunAt ? { lastRunAt: this.lastDispatchRunAt } : {}), pending: this.requests.pending().length };
+  }
+
   wakeDispatch(reason: string): Dispatch | "coalesced" | "idle" {
     if (!this.requests.pending().length) return "idle";
     // A run that has been holding the lane while a request waits is not a reason to stay silent: the oldest unanswered
@@ -445,6 +452,7 @@ export class Daemon {
     if (this.dispatchWake && this.lanes.isBusy(DISPATCH_LANE) && !stale) return "coalesced";
     this.dispatchWake = true;
     this.dispatchSeen = new Set(this.requests.pending().map((r) => r.id));
+    this.lastDispatchRunAt = this.clock().toISOString();
     return this.lanes.dispatch(DISPATCH_LANE, { kind: "dispatch", text: `Worker requests are waiting (${reason}). Take them all at once, most urgent first, and answer every one.\n${this.requests.pending().map((r) => describeRequest(r, this.cfg.project.timezone)).join("\n")}` });
   }
 

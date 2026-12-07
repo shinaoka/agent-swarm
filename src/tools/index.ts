@@ -15,6 +15,7 @@ import { DEFAULT_PRIORITY, describeRequest, formatAnswer, formatCancel, formatRe
 import { formatIn } from "../time.js";
 import { RequestBook } from "../worker-requests.js";
 import { LeadContext, SubagentStarter, NotAvailableYet, SharedContext, ToolContext, WorkerPort } from "./context.js";
+import { verdictAtHead } from "../verdicts.js";
 
 function mk<T extends TSchema>(name: string, description: string, parameters: T, run: (a: Static<T>) => Promise<string> | string): AgentTool<T> {
   return {
@@ -629,19 +630,21 @@ const prMerge = (ctx: LeadContext) =>
       // The project's verdict is a comment ("Verdict: APPROVE / Blocking items: 0 / Head reviewed: <sha>"), and a review
       // still running cannot post one: requiring it closes the hole that merged tenferro-rs#2912 four minutes before its
       // review returned CHANGES REQUESTED (#36).
-      const verdicts = await ctx.gh.issueComments?.(a.repo, a.number).catch(() => []) ?? [];
-      // The verdict may live in the lead's own ledger rather than as a PR comment (a reviewer that reports in the work
-      // room): `review_passed` already reads it there, and the merge gate reads the same record (#39).
-      const ledgerVerdict = ctx.ledger.verdicts(a.repo, a.number).some((v) => v.head === pr.headSha && v.verdict === "approve" && !v.by.startsWith("lead:"));
-      // A verdict may also be a **review** at the head (GitHub's native way: `gh pr review`), not a comment (#44).
-      const reviewVerdict = (pr.reviews ?? []).some((r) => r.commit === pr.headSha && /^\s*VERDICT:\s*APPROVE/i.test(r.body ?? ""));
-      const approvedAtHead = verdicts.some((c) => /\bapprove\b/i.test(c.body) && c.at >= (lastPush || "") && (!lastPush || c.at >= lastPush));
+      const verdictComments = await ctx.gh.issueComments?.(a.repo, a.number).catch(() => []) ?? [];
+      // One predicate for "is there a verdict at this head" (#72): a comment must carry both lines of the format and name
+      // the head, a review counts by its commit, and the lead's own ledger counts as a record (#39). A status report that
+      // happens to say "waiting for the approve at 49ab34af" is not a verdict any more.
+      const recorded = ctx.ledger.verdicts(a.repo, a.number) as Array<{ head: string; by: string; verdict: string }>;
+      const atHead = verdictAtHead(pr.headSha, { comments: verdictComments as any, reviews: (pr.reviews ?? []) as any, recorded });
+      const ledgerVerdict = recorded.some((v) => v.head === pr.headSha && v.verdict === "approve" && !v.by.startsWith("lead:"));
+      const reviewVerdict = atHead?.kind === "approve" && atHead.source === "review";
+      const approvedAtHead = atHead?.kind === "approve";
       // A label is not a verdict — the merge gate is the verdict comment at the head, and only that (#36: the label was
       // fresh and self-applied, the review landed four minutes after the merge and asked for changes). The label stays as
       // a hint; `labelStanding` is still computed for the message below.
       if (!approvedAtHead && !reviewVerdict && !ledgerVerdict && !a.why) {
         const reviews = pr.reviews?.length ?? 0;
-        throw new Error(`refused: ${a.repo}#${a.number} has no APPROVE verdict at its current head (${pr.headSha.slice(0, 8)}): ${verdicts.length} comment(s) and ${reviews} review(s) read, none of them an APPROVE at this head, and no verdict in your ledger for it. A review that is still running has not judged this head — wait for its verdict, or pass "why" when the owner has said to merge anyway.`);
+        throw new Error(`refused: ${a.repo}#${a.number} has no APPROVE verdict at its current head (${pr.headSha.slice(0, 8)}): ${verdictComments.length} comment(s) and ${reviews} review(s) read, none of them an APPROVE at this head, and no verdict in your ledger for it. A review that is still running has not judged this head — wait for its verdict, or pass "why" when the owner has said to merge anyway.`);
       }
       }
       return ctx.merges.merge({ repo: a.repo, pr: a.number });
@@ -779,9 +782,16 @@ export const workerReportTool = (ctx: Pick<ToolContext, "cfg" | "matrix" | "work
     });
 
 /** Any superagent run can wake the dispatch lane; starting and answering stays there (this run keeps its answer). */
-export const dispatchWakeTool = (ctx: Pick<ToolContext, "wakeDispatch">) =>
-  mk("dispatch_wake", "Wake the dispatch lane now: it takes every pending worker request and answers it. Use it when a request is waiting and the lane looks idle (after a restart, say). Nothing is started from this run: the lane does that.",
-    Type.Object({}), () => Promise.resolve(ctx.wakeDispatch ? ctx.wakeDispatch("the superagent asked") : "not available: no dispatcher"));
+export const dispatchWakeTool = (ctx: Pick<ToolContext, "wakeDispatch" | "dispatchState">) =>
+  mk("dispatch_wake", "Wake the dispatch lane now: it takes every pending worker request and answers it. Use it when a request is waiting and the lane looks idle (after a restart, say). Nothing is started from this run: the lane does that. The answer says whether a run actually started, and when the lane last ran.",
+    Type.Object({}), () => {
+      if (!ctx.wakeDispatch) return Promise.resolve("not available: no dispatcher");
+      const r = ctx.wakeDispatch("the superagent asked");
+      const st = ctx.dispatchState?.();
+      // "queued" alone is not evidence the lane ran (#71): say which it was, and when it last did.
+      const what = r === "started" ? "started a dispatch run now" : r === "queued" ? "the lane was busy: the wake joined its inbox" : r === "idle" ? "nothing is pending" : r === "coalesced" ? "a wake was already with the lane" : String(r);
+      return Promise.resolve(`${what}${st?.lastRunAt ? `; the lane last started at ${st.lastRunAt}` : ""}${st ? `; ${st.pending} request(s) pending` : ""}`);
+    });
 
 export function buildTools(ctx: ToolContext): AgentTool<any>[] {
   let tools = Object.values(TOOL_TABLE).flatMap((e) => (e.superagent ? [e.superagent(ctx)] : []));
@@ -1163,9 +1173,8 @@ export function workerTools(w: WorkerPort & { ledger?: { workerRequests(): Array
           const pr = await gh.pr(a.repos[0], a.pr).catch(() => undefined);
           if (pr) {
             const comments: Array<{ author: string; body: string }> = await gh.issueComments?.(a.repos[0], a.pr).catch(() => []) ?? [];
-            const atHead = comments.some((c: { body: string }) => /\bVERDICT:\s*(APPROVE|REJECT|CHANGES_REQUESTED)\b/i.test(c.body) && (c.body ?? "").includes(pr.headSha.slice(0, 8)));
-            const reviewAt = (pr.reviews ?? []).some((r: { commit: string }) => r.commit === pr.headSha);
-            if (atHead || reviewAt) throw new Error(`refused: ${a.repos[0]}#${a.pr} already has a verdict at head ${pr.headSha.slice(0, 8)}: do not start another review worker (its verdict would be a duplicate). Read it with gh action=comments.`);
+            const at = verdictAtHead(pr.headSha, { comments, reviews: (pr.reviews ?? []) as any });
+            if (at) throw new Error(`refused: ${a.repos[0]}#${a.pr} already has a verdict at head ${pr.headSha.slice(0, 8)}: ${at.by} (${at.source}, ${at.kind}). Do not start another review worker; read it with gh action=comments.`);
           }
         }
         // The long instructions travel file → dispatcher, not through the model: the request message carried the path
@@ -1206,10 +1215,15 @@ export function workerTools(w: WorkerPort & { ledger?: { workerRequests(): Array
  * the program, in the room and thread of the request, mentioning the lead: the model chooses the outcome and the
  * words of the reason, not where it is said or whom it wakes.
  */
-export function dispatchTools(ctx: Pick<ToolContext, "cfg" | "matrix" | "threadLog" | "clock">, book: RequestBook): AgentTool<any>[] {
+export function dispatchTools(ctx: Pick<ToolContext, "cfg" | "matrix" | "threadLog" | "clock" | "dispatchState">, book: RequestBook): AgentTool<any>[] {
   return [
-    mk("dispatch_pending", "The open worker requests, most urgent first (priority, then age). Includes the ones you told to wait.", Type.Object({}),
-      () => book.pending().map((r) => describeRequest(r, ctx.cfg.project.timezone)).join("\n") || "(none)"),
+    mk("dispatch_pending", "The open worker requests, most urgent first (priority, then age). Includes the ones you told to wait. The first line says when the dispatch lane last ran, so a lane that is not running is visible.", Type.Object({}),
+      () => {
+        const st = ctx.dispatchState?.();
+        const head = st ? `lane last started: ${st.lastRunAt ?? "(never)"}; pending: ${st.pending}` : "";
+        const rows = book.pending().map((r) => describeRequest(r, ctx.cfg.project.timezone)).join("\n") || "(none)";
+        return head ? `${head}\n${rows}` : rows;
+      }),
     mk("dispatch_answer", "Answer one worker request where it was asked (the lead's work room), in its thread, mentioning its lead. outcome `started`: give `worker` (the name worker_spawn returned). `waiting`: give `reason` and `look_again_minutes` (when you will look again; the stall check reports it if you do not). `refused`: give `reason`; the request is closed.",
       Type.Object({ id: Type.String(), outcome: Type.Union([Type.Literal("started"), Type.Literal("waiting"), Type.Literal("refused")]), worker: opt(Type.String()), thread: opt(Type.String({ description: "started: the job thread root that worker_spawn printed, so the lead can post into it" })), reason: opt(Type.String()), look_again_minutes: opt(Type.Integer({ minimum: 1 })) }),
       async (a) => {
