@@ -58,9 +58,11 @@ export class FakeAgentd implements AgentdPort {
     if (a.runner !== undefined) this.runnerConfigs.push(a.runner);
     return { slot: a.slot, dir: `/w/${a.slot}`, job: a.job ?? "unknown", ...(this.archive ? { archived: this.archive } : {}), clones: a.repos.map((repo) => ({ repo, sha: "a".repeat(40) })), factsDir: a.facts ? `/w/${a.slot}/.agent/facts` : null, env: { CARGO_TARGET_DIR: `/w/.cache/${a.slot}/target` } };
   }
+  /** States to report for a name, when a test needs one that is not `running` (a `hung` worker, an `exited` one). */
+  states = new Map<string, string>();
   async list(machine: string): Promise<AgentdEntry[]> {
     if (this.listFails) throw new Error("ssh: timeout");
-    return [...this.running].filter(([, v]) => v.machine === machine).map(([name, v]) => ({ name, kind: v.kind, state: "running" }));
+    return [...this.running].filter(([, v]) => v.machine === machine).map(([name, v]) => ({ name, kind: v.kind, state: this.states.get(name) ?? "running" }));
   }
   async tail(_m: string, name: string) { return `screen of ${name}`; }
   async send(_m: string, name: string, text: string) { this.sent.push([name, text]); }

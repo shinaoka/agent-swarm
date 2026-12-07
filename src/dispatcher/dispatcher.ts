@@ -95,7 +95,10 @@ export class Dispatcher {
     for (const [machine, ws] of byMachine) {
       let live: Set<string>;
       try {
-        live = new Set((await this.d.agentd.list(machine)).filter((e) => e.state === "running").map((e) => e.name));
+        // Everything whose pane still exists is live, including `hung`: a worker that stopped printing for ten minutes is
+        // often just building, and treating it as gone made reconcile respawn (which fails, the session is there) and then
+        // revoke its token — the worker died with M_UNKNOWN_TOKEN in the middle of its work (issue #70).
+        live = new Set((await this.d.agentd.list(machine)).filter((e) => !/^exited/.test(e.state)).map((e) => e.name));
       } catch (e) {
         // "Cannot be asked" is also what a dead tmux server looks like (its socket is gone): nothing is running there.
         // Try the respawn path for each worker; one that cannot be reached either keeps its record untouched.
@@ -121,6 +124,12 @@ export class Dispatcher {
             this.d.log?.(`respawned ${w.name} on ${machine}: its session was gone although the worker had not ended`);
             continue;
           } catch (e) {
+            // A spawn that fails because the session already exists means the worker is alive: its pane is not in the
+            // list we were given (a `hung` state older than this list, a race), and it must not be ended or revoked.
+            if (/duplicate session|already (exists|running)|session .*exists/i.test(errText(e))) {
+              this.d.log?.(`${w.name} on ${machine} still has its session although the list did not show it as live: kept`);
+              continue;
+            }
             this.d.log?.(`could not respawn ${w.name} on ${machine} (${errText(e)}); marking it ended`);
           }
         }

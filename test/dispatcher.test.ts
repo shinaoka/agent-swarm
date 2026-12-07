@@ -12,7 +12,7 @@ import { FakeAgentd, FakeOwner } from "./dispatcher-fakes.js";
 import { DISPATCH_BASE as BASE, tmp } from "./helpers.js";
 
 const HOME = "/home/o";
-let owner: FakeOwner, agentd: FakeAgentd, d: Dispatcher, stateDir: string, approvals: Approvals;
+let owner: FakeOwner, agentd: FakeAgentd, d: Dispatcher, stateDir: string, approvals: Approvals, book: WorkerBook;
 const cfg = () => parseDispatch(BASE, { home: HOME });
 const spawn = (a: object) => d.handle("superagent", "worker_spawn", { kind: "claude", slot: "w1", ...a });
 
@@ -23,7 +23,8 @@ beforeEach(() => {
   agentd = new FakeAgentd();
   stateDir = tmp();
   approvals = new Approvals(stateDir);
-  d = new Dispatcher({ cfg: cfg(), owner, agentd, book: new WorkerBook(stateDir), approvals, home: HOME });
+  book = new WorkerBook(stateDir);
+  d = new Dispatcher({ cfg: cfg(), owner, agentd, book, approvals, home: HOME });
 });
 
 describe("worker_spawn: the rules", () => {
@@ -340,5 +341,25 @@ describe("the lead's full instructions in a one-line brief (#49)", () => {
     expect(withLeadDetails(withDetails, dir, "p1.1")).toBe(withDetails);
     expect(withLeadDetails("do the thing", dir, "p9.9")).toBe("do the thing");
     expect(withLeadDetails("do the thing", undefined, "p1.1")).toBe("do the thing");
+  });
+});
+
+describe("a worker that stopped printing (#70)", () => {
+  it("is not ended and its token is not revoked", async () => {
+    const v = await spawn({});
+    expect(v.outcome).toBe("granted");
+    agentd.states.set("w1", "hung"); // the runner said it is stuck, the pane is alive
+    await d.reconcile();
+    expect(book.list().find((w) => w.name === "w1")?.endedAt).toBeUndefined();
+    expect(owner.revoked ?? []).toEqual([]);
+  });
+
+  it("is kept when the respawn finds its session still there", async () => {
+    await spawn({});
+    agentd.running.delete("w1"); // the list does not show it, but tmux still has the session
+    agentd.fail = new Error("tmux: duplicate session: w1");
+    await d.reconcile();
+    expect(book.list().find((w) => w.name === "w1")?.endedAt).toBeUndefined();
+    expect(owner.revoked ?? []).toEqual([]);
   });
 });
