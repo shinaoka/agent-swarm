@@ -101,8 +101,30 @@ upstream = ["org/up"]
     expect(no).toMatchObject({ ok: false, reason: "repo_not_allowed" });
     expect(no.message).toContain("org/other");
     expect(ask({ lead: "lead-a", repos: ["org/a", "other/org/a"] })).toMatchObject({ reason: "repo_not_allowed" });
-    expect(ask({ repos: ["org/a"] })).toMatchObject({ reason: "repo_not_allowed" }); // no lead, no repository
-    expect(ask({ lead: "lead-z", repos: ["org/a"] })).toMatchObject({ reason: "repo_not_allowed" });
+    expect(ask({ repos: ["org/a"] })).toMatchObject({ reason: "unknown_lead" }); // no lead, no repository
+    expect(ask({ lead: "lead-z", repos: ["org/a"] })).toMatchObject({ reason: "unknown_lead" });
     expect(ask({ lead: "lead-z" })).toMatchObject({ reason: "unknown_lead" });
+  });
+});
+
+describe("the lead's name (#75)", () => {
+  it("accepts lead-<name> for [lead.<name>], and an unknown lead is unknown_lead, never repo_not_allowed", () => {
+    const cfg = parseDispatch(`${BASE}
+[lead.a]
+repos = ["org/a", "org/a2"]
+upstream = ["org/up"]
+`, { home: HOME });
+    const ask = (o: object) => checkSpawn(cfg, "superagent", { kind: "claude", slot: "w1", repos: [], approved: false, ...o }, []);
+    // the spelling every other place uses (Matrix user, memory dir, caller) resolves to the same lead
+    expect(ask({ lead: "lead-a", repos: ["org/a"] })).toMatchObject({ ok: true, readOnly: [] });
+    expect(ask({ lead: "lead-a", repos: ["org/a2"] })).toMatchObject({ ok: true });
+    // a repository outside that lead's list is a repository problem
+    expect(ask({ lead: "lead-a", repos: ["org/other"] })).toMatchObject({ ok: false, reason: "repo_not_allowed" });
+    // an unknown lead names the leads it knows, and is not a repository problem
+    const no: any = ask({ lead: "lead-z", repos: ["org/a"] });
+    expect(no).toMatchObject({ ok: false, reason: "unknown_lead" });
+    expect(no.message).toContain("the leads are: a");
+    // no lead at all, with repositories, is the same class
+    expect(ask({ repos: ["org/a"] })).toMatchObject({ ok: false, reason: "unknown_lead" });
   });
 });

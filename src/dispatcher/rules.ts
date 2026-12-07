@@ -1,4 +1,4 @@
-import { DispatchConfig } from "./config.js";
+import { DispatchConfig, type LeadRules } from "./config.js";
 
 /** A refusal: a stable token for programs and a sentence for the superagent. Never carries a secret. */
 export interface Refusal {
@@ -84,13 +84,13 @@ export function checkSpawn(cfg: DispatchConfig, caller: string, req: SpawnReques
   if (!Array.isArray(req.repos) || req.repos.some((r) => typeof r !== "string")) return refuse("bad_request", "repos must be a list of owner/name");
   let readOnly: string[] = [];
   if (req.repos.length) {
-    const lead = typeof req.lead === "string" ? cfg.leads[req.lead] : undefined;
-    if (!lead) return refuse("repo_not_allowed", req.lead === undefined ? "repositories are cloned only for a lead's worker: name the lead" : `no [lead.${String(req.lead)}] in dispatch.toml`);
+    const lead = leadOf(cfg, req.lead);
+    if (!lead) return refuse("unknown_lead", req.lead === undefined ? "repositories are cloned only for a lead's worker: name the lead" : `no lead named ${JSON.stringify(String(req.lead))}; the leads are: ${Object.keys(cfg.leads).join(", ") || "(none configured)"}`);
     for (const r of req.repos) {
       if (!lead.repos.includes(r) && !lead.upstream.includes(r)) return refuse("repo_not_allowed", `${r} is not one of lead ${lead.name}'s repositories (${[...lead.repos, ...lead.upstream].join(", ")}); upstream may be cloned for reading only`);
     }
     readOnly = req.repos.filter((r) => lead.upstream.includes(r));
-  } else if (req.lead !== undefined && !cfg.leads[String(req.lead)]) return refuse("unknown_lead", `no [lead.${String(req.lead)}] in dispatch.toml: workers are started only for a lead the rules know`);
+  } else if (req.lead !== undefined && !leadOf(cfg, req.lead)) return refuse("unknown_lead", `no lead named ${JSON.stringify(String(req.lead))}: workers are started only for a lead the rules know (${Object.keys(cfg.leads).join(", ") || "none configured"})`);
 
   const mine = running.filter((w) => !w.endedAt && w.caller === caller && w.kind === req.kind).length;
   const max = rules.maxConcurrent[req.kind];
@@ -99,6 +99,18 @@ export function checkSpawn(cfg: DispatchConfig, caller: string, req: SpawnReques
   const needsOwner = rules.needsOwner.includes(req.kind);
   if (needsOwner && !req.approved) return refuse("needs_owner", `starting a ${req.kind} needs the owner's approval token (the owner issues one for this kind and slot)`);
   return { ok: true, account: kind.slots.find((s) => slotName(s) === req.slot)!, needsOwner, readOnly };
+}
+
+/**
+ * The configured lead a name refers to. The same agent is `lead-<name>` everywhere else (its Matrix user, its memory
+ * directory, its caller id) and `<name>` in `[lead.<name>]`; accepting both is what stops a correct request from being
+ * refused as a repository problem (issue #75: 51 spawns refused as `repo_not_allowed` for a repository the lead had).
+ */
+export function leadOf(cfg: DispatchConfig, name: string | undefined): LeadRules | undefined {
+  if (typeof name !== "string" || !name) return undefined;
+  // The exact key first (a configuration may name the table either way), then the other spelling of the same agent.
+  const bare = name.startsWith("lead-") ? name.slice(5) : name;
+  return cfg.leads[name] ?? cfg.leads[bare] ?? cfg.leads[`lead-${bare}`];
 }
 
 /** Whether `caller` may act on a worker it did not start: it may not. */

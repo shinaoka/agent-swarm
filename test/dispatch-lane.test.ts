@@ -386,7 +386,7 @@ describe("[lead.<name>] repos", () => {
 
   it("refuses a lead the rules do not know", async () => {
     expect(await spawn({ lead: "lead-z", repos: [] })).toMatchObject({ outcome: "refused", reason: "unknown_lead" });
-    expect(await spawn({ lead: "lead-z" })).toMatchObject({ outcome: "refused", reason: "repo_not_allowed" });
+    expect(await spawn({ lead: "lead-z" })).toMatchObject({ outcome: "refused", reason: "unknown_lead" }); // no repositories, an unknown lead: the lead is the problem, not a repo
   });
 
   it("the worker's directory is its slot's, whatever it asks: there is no path rule to cross", async () => {

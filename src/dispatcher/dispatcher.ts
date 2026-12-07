@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { DispatchConfig } from "./config.js";
 import { AgentdPort, PrepareReport } from "./agentd.js";
 import { OwnerPort, OwnerSurfaceError } from "./koushi-owner.js";
-import { checkOwnership, checkSpawn, refuse, Refusal, WorkerRecord } from "./rules.js";
+import { checkOwnership, checkSpawn, leadOf, refuse, Refusal, WorkerRecord } from "./rules.js";
 import { Verdict } from "./server.js";
 import { Approvals, WorkerBook } from "./state.js";
 import { Clock, systemClock } from "../util.js";
@@ -159,7 +159,7 @@ export class Dispatcher {
     let brief = (a.brief as string | undefined) ?? "";
     // The lead's full instructions, when the spawn carries only its one-line brief: the details file is in the lead's memory
     // and this program runs where it is. A brief that already quotes the file is left alone (2026-12-07, #49).
-    brief = withLeadDetails(brief, this.d.cfg.leads[lead ?? ""]?.memory, step);
+    brief = withLeadDetails(brief, leadOf(this.d.cfg, lead)?.memory, step);
     const approved = approval !== undefined && this.d.approvals.valid(approval, kind, slot);
     const check = () => checkSpawn(this.d.cfg, caller, { kind, slot, lead, repos, approved }, this.d.book.list());
     // A refusal by rule must not touch Koushi (prepare() lists, and may revoke, there). Only a verdict that depends on
@@ -200,7 +200,7 @@ export class Dispatcher {
 
     // A lead's worker is invited to the lead's work room and may be woken by the lead as well as by the kind's senders
     // (the superagent). Koushi's wake filter makes this hard; the lead's own instructions are the soft side.
-    const leadRules = lead ? this.d.cfg.leads[lead] : undefined;
+    const leadRules = leadOf(this.d.cfg, lead);
     const rooms = leadRules?.room && !k.rooms.includes(leadRules.room) ? [...k.rooms, leadRules.room] : k.rooms;
     const senders = leadRules?.user && !k.senders.includes(leadRules.user) ? [...k.senders, leadRules.user] : k.senders;
 
@@ -254,7 +254,7 @@ export class Dispatcher {
     }
 
     // Half two: the agent. The record is written first, so a crash after the start leaves a book that knows it.
-    const rec: WorkerRecord = { name, kind, caller, ...(lead ? { lead } : {}), ...(threadRoot ? { thread: threadRoot } : {}), machine: k.machine, cwd, ...(repos.length ? { repos, readOnly: decision.readOnly, repo: repos[0] } : {}), profileId, slot: decision.account, startedAt: this.clock().toISOString(), ...(step ? { step } : {}), ...(prepared ? { clones: prepared.clones, factsDir: prepared.factsDir, job } : {}) };
+    const rec: WorkerRecord = { name, kind, caller, ...(leadRules ? { lead: leadRules.name } : {}), ...(threadRoot ? { thread: threadRoot } : {}), machine: k.machine, cwd, ...(repos.length ? { repos, readOnly: decision.readOnly, repo: repos[0] } : {}), profileId, slot: decision.account, startedAt: this.clock().toISOString(), ...(step ? { step } : {}), ...(prepared ? { clones: prepared.clones, factsDir: prepared.factsDir, job } : {}) };
     try {
       this.d.book.remove(name); // a slot is reused: the record of its previous (ended) worker gives way
       this.d.book.add(rec);
