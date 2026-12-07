@@ -158,10 +158,10 @@ export function checkRepo(repo: string): string {
 }
 
 /** Run `gh`; killed after `timeoutMs`, so a hung call fails instead of holding a thread's lane. */
-export type GhRunner = (args: string[], timeoutMs: number) => Promise<string>;
-export const ghRun: GhRunner = async (args, timeoutMs) => {
+export type GhRunner = (args: string[], timeoutMs: number, env?: NodeJS.ProcessEnv) => Promise<string>;
+export const ghRun: GhRunner = async (args, timeoutMs, env) => {
   try {
-    const { stdout } = await run("gh", args, { maxBuffer: 32 * 1024 * 1024, timeout: timeoutMs, killSignal: "SIGKILL" });
+    const { stdout } = await run("gh", args, { maxBuffer: 32 * 1024 * 1024, timeout: timeoutMs, killSignal: "SIGKILL", env: env ?? process.env });
     return stdout;
   } catch (e: any) {
     if (e.killed) throw new Error(`gh ${args.slice(0, 2).join(" ")} timed out after ${Math.round(timeoutMs / 1000)}s`);
@@ -215,7 +215,21 @@ const toIssue = (repo: string, j: any): IssueMeta => ({
 export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerger {
   /** `runner` is injected by tests; it replaces the real `gh`. */
   constructor(private timeoutMs = 60_000, private runner: GhRunner = ghRun) {}
-  private gh = (args: string[]) => this.runner(args, this.timeoutMs);
+  /**
+   * Some organisations refuse the account's classic token (`AtelierArith` does, since 2026-12-07: a 403 that says "forbids
+   * access via a personal access token (classic)"). A fine-grained token for that organisation, in `secrets.env` as
+   * `GH_TOKEN_<OWNER>` (upper case, punctuation to `_`), is used for its repositories and for nothing else.
+   */
+  private tokenEnv(args: string[]): NodeJS.ProcessEnv | undefined {
+    const text = args.join(" ");
+    const m = /(?:-R[ =]|repos\/|orgs\/)([A-Za-z0-9_.-]+)\//.exec(text) ?? /(?:-R[ =]|repos\/)([A-Za-z0-9_.-]+)$/.exec(text);
+    const owner = m?.[1];
+    if (!owner) return undefined;
+    const key = `GH_TOKEN_${owner.toUpperCase().replace(/[^A-Z0-9]/g, "_")}`;
+    const token = process.env[key];
+    return token ? { ...process.env, GH_TOKEN: token, GITHUB_TOKEN: token } : undefined;
+  }
+  private gh = (args: string[]) => this.runner(args, this.timeoutMs, this.tokenEnv(args));
   /**
    * `gh`'s JSON, tolerantly: some builds and wrappers print a second line after the document (a notice, a second record),
    * and a strict `JSON.parse` then fails on a perfectly good answer (issues #41/#42). The first complete value is parsed;

@@ -148,3 +148,17 @@ describe("contributorClass (#64)", () => {
     expect(await gh.isOutsideContributor("tensor4all/tenferro-rs", "lingrui96")).toBe(false);
   });
 });
+
+describe("an organisation that refuses the classic token", () => {
+  it("gets a fine-grained token from GH_TOKEN_<OWNER> and the rest keep the default", async () => {
+    const seen: Array<NodeJS.ProcessEnv | undefined> = [];
+    const gh = new GhCli(1000, async (a, _t, env) => { seen.push(env); return JSON.stringify({ number: 1, labels: [], reviews: [] }); });
+    process.env.GH_TOKEN_ATELIERARITH = "github_pat_test";
+    try {
+      await gh.pr("AtelierArith/mvmc-rs", 1);
+      await gh.pr("tensor4all/tenferro-rs", 1);
+      expect(seen[0]?.GH_TOKEN).toBe("github_pat_test");
+      expect(seen[1]?.GH_TOKEN).toBeUndefined();
+    } finally { delete process.env.GH_TOKEN_ATELIERARITH; }
+  });
+});
