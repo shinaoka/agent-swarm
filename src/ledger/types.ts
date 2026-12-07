@@ -7,7 +7,8 @@ export type DoneWhen =
   | { type: "issue_closed"; repo: string; issue: number }
   | { type: "tag_exists"; repo: string; tag: string }
   | { type: "release_published"; repo: string; tag: string }
-  | { type: "package_published"; registry: string; name: string; version: string }
+  /** `repo` is where the tag must be: a published crate whose tag is missing (or points elsewhere) is not released (#76). */
+  | { type: "package_published"; registry: string; name: string; version: string; repo?: string }
   | { type: "ci_green"; repo: string; ref: string; workflow: string }
   | { type: "review_passed"; repo: string; pr?: number }
   | { type: "gate"; script: string }

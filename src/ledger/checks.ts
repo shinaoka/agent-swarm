@@ -55,8 +55,16 @@ export async function checkCondition(d: DoneWhen, world: World, ledger: Ledger, 
         return (await world.gh.tagExists(d.repo, d.tag)) ? { met: true, evidence: `tag ${d.tag} exists in ${d.repo}` } : { met: false };
       case "release_published":
         return (await world.gh.releasePublished(d.repo, d.tag)) ? { met: true, evidence: `release ${d.tag} published in ${d.repo}` } : { met: false };
-      case "package_published":
-        return (await world.packages.published(d.registry, d.name, d.version)) ? { met: true, evidence: `${d.name} ${d.version} on ${d.registry}` } : { met: false };
+      case "package_published": {
+        if (!(await world.packages.published(d.registry, d.name, d.version))) return { met: false };
+        // Published is not released: the rule is tag first, publish from the tag. The artifact says which commit it was
+        // built from (`.cargo_vcs_info.json`), and no tag at that commit means the step is not done (issue #76).
+        const sha = await world.packages.vcsCommit?.(d.registry, d.name, d.version);
+        if (!sha || !d.repo || !world.gh.tagAt) return { met: true, evidence: `${d.name} ${d.version} on ${d.registry}${sha ? ` (built from ${sha.slice(0, 10)}; no repository to check the tag in)` : ""}` };
+        const tag = await world.gh.tagAt(d.repo, sha);
+        if (!tag) return { met: false, note: `${d.name} ${d.version} is on ${d.registry}, but no tag in ${d.repo} points at ${sha.slice(0, 10)}, the commit the crate was built from: tag first, then publish` };
+        return { met: true, evidence: `${d.name} ${d.version} on ${d.registry}, tag ${tag.tag} at ${sha.slice(0, 10)}` };
+      }
       case "ci_green": {
         const r = await world.gh.latestRun(d.repo, d.ref, d.workflow);
         return r?.conclusion === "success" ? { met: true, evidence: `latest ${d.workflow} run on ${d.ref} passed: ${r.url}` } : { met: false, note: r ? `latest run: ${r.conclusion || "running"}` : "no run" };

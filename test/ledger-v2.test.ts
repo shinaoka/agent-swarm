@@ -667,3 +667,30 @@ describe("a condition that names no PR (#46)", () => {
     expect(l.step(q)!.state).toBe("done");
   });
 });
+
+describe("a published crate with no tag at its commit (#76)", () => {
+  // `commit` is what the artifact says it was built from; `taggedAt` is the commit the repository's tag points at.
+  const world = (o: { commit?: string; taggedAt?: string } = {}) => ({
+    gh: { ...new FakeGh(), tagAt: async (_repo: string, sha: string) => (o.taggedAt && o.taggedAt === sha ? { tag: "v0.18.0" } : undefined) },
+    packages: { published: async () => true, vcsCommit: async () => o.commit ?? "abc1234def" },
+    gate: async () => 0,
+  } as any);
+
+  it("is not done, and is done once a tag points at the built commit", async () => {
+    const l = new Ledger(tmp(), () => T0, { scope: "superagent" });
+    l.createPlan({ title: "p", steps: [{ title: "publish", kind: "release", done_when: { type: "package_published", registry: "crates", name: "tcontract", version: "0.18.0", repo: "tensor4all/tcontract-rs" } }] }, "superagent");
+    await settleSteps(l, world()); // registry says yes, no tag → not done
+    expect(l.step("p1.1")!.state).not.toBe("done");
+    l.replaceCondition("p1.1", { type: "package_published", registry: "crates", name: "tcontract", version: "0.18.0", repo: "tensor4all/tcontract-rs" } as any, "superagent");
+    await settleSteps(l, world({ taggedAt: "abc1234def" })); // a tag at the built commit
+    expect(l.step("p1.1")!.state).toBe("done");
+  });
+
+  it("is not done when the tag points at another commit", async () => {
+    const l = new Ledger(tmp(), () => T0, { scope: "superagent" });
+    l.createPlan({ title: "q", steps: [{ title: "publish", kind: "release", done_when: { type: "package_published", registry: "crates", name: "tlinalg", version: "0.14.0", repo: "tensor4all/tlinalg-rs" } }] }, "superagent");
+    await settleSteps(l, world({ commit: "abc1234def", taggedAt: "ffeeee" })); // the tag exists, at a different commit
+    const q = l.plans().find((p) => p.title === "q")!.id + ".1";
+    expect(l.step(q)!.state).not.toBe("done");
+  });
+});

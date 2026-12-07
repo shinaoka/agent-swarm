@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { gunzipSync } from "node:zlib";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
@@ -57,6 +58,8 @@ export interface GithubApi {
    * (a student, a colleague) is an insider and a lead may merge after the review.
    */
   isOutsideContributor?(repo: string, login: string): Promise<boolean>;
+  /** Whether a tag points at this commit (see `GhCli.tagAt`). */
+  tagAt?(repo: string, sha: string): Promise<{ tag: string } | undefined>;
   /** The same judgement, with its evidence (see `GhCli.contributorClass`). */
   contributorClass?(repo: string, login: string, extraMembers?: string[]): Promise<ContributorClass>;
   /** Approve a workflow run a fork's first-time contributor started (`POST /actions/runs/{id}/approve`). */
@@ -140,6 +143,12 @@ export interface GithubWriter {
 
 export interface PackageRegistry {
   published(registry: string, name: string, version: string): Promise<boolean>;
+  /**
+   * The commit the published artifact was built from: `.cargo_vcs_info.json` → `git.sha1` inside the `.crate` (a crate is
+   * built from a tag, and the tag has to point at that commit — issue #76). Undefined when the registry or the artifact
+   * does not say.
+   */
+  vcsCommit?(registry: string, name: string, version: string): Promise<string | undefined>;
 }
 
 const REPO_RE = /^(?!\.+\/)[\w.-]+\/(?!\.+$)[\w.-]+$/;
@@ -295,6 +304,24 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
   async isOutsideContributor(repo: string, login: string) {
     return (await this.contributorClass(repo, login)).class === "outside";
   }
+  /** Whether any tag in the repository points at `sha` (annotated tags resolved to their commit), by the API alone. */
+  async tagAt(repo: string, sha: string): Promise<{ tag: string } | undefined> {
+    const r = checkRepo(repo);
+    const refs = (await this.ghJson(["api", `repos/${r}/git/refs/tags?per_page=100`]).catch(() => [])) as any[];
+    const want = sha.toLowerCase();
+    for (const ref of Array.isArray(refs) ? refs : [refs]) {
+      const obj = ref?.object;
+      if (!obj?.sha) continue;
+      let commit = String(obj.sha).toLowerCase();
+      if (obj.type === "tag") {
+        const t = await this.ghJson(["api", `repos/${r}/git/tags/${obj.sha}`]).catch(() => undefined);
+        commit = String(t?.object?.sha ?? "").toLowerCase();
+      }
+      if (commit === want) return { tag: String(ref.ref ?? "").replace(/^refs\/tags\//, "") };
+    }
+    return undefined;
+  }
+
   async tagExists(repo: string, tag: string) {
     try { await this.gh(["api", `repos/${checkRepo(repo)}/git/ref/tags/${encodeURIComponent(tag)}`, "--silent"]); return true; } catch { return false; }
   }
@@ -525,6 +552,30 @@ export function parseFirstJson(text: string, what = "output"): any {
 
 /** crates.io, npm and PyPI, by their public JSON endpoints. */
 export class HttpRegistry implements PackageRegistry {
+  /**
+   * The commit a published crate was built from, read from `.cargo_vcs_info.json` inside the `.crate` tarball (a gzip'd
+   * tar whose first members are small): the tag has to point at that commit, not merely exist (issue #76).
+   */
+  async vcsCommit(registry: string, name: string, version: string): Promise<string | undefined> {
+    const r = registry.toLowerCase().trim();
+    if (!["crates", "crates.io", "cargo", "rust"].includes(r)) return undefined;
+    const url = `https://static.crates.io/crates/${encodeURIComponent(name)}/${encodeURIComponent(name)}-${encodeURIComponent(version)}.crate`;
+    const res = await fetch(url, { headers: { "user-agent": "agent-swarm" } }).catch(() => undefined);
+    if (!res?.ok) return undefined;
+    const tar = gunzipSync(Buffer.from(await res.arrayBuffer()));
+    // Walk the tar headers until the vcs info file: 512-byte blocks, name at 0, size octal at 124.
+    for (let off = 0; off + 512 <= tar.length;) {
+      const nameBlock = tar.subarray(off, off + 100).toString("utf8").replace(/\0.*$/, "");
+      if (!nameBlock) break;
+      const size = parseInt(tar.subarray(off + 124, off + 136).toString("utf8").replace(/\0.*$/, "").trim() || "0", 8) || 0;
+      if (nameBlock.endsWith(".cargo_vcs_info.json")) {
+        try { return String(JSON.parse(tar.subarray(off + 512, off + 512 + size).toString("utf8"))?.git?.sha1 ?? "").toLowerCase() || undefined; } catch { return undefined; }
+      }
+      off += 512 + Math.ceil(size / 512) * 512;
+    }
+    return undefined;
+  }
+
   async published(registry: string, name: string, version: string): Promise<boolean> {
     // The same registry has several names in the wild: an agent that writes "crates.io" (as the site is called) meant
     // crates, and the lookup used to fail silently for six steps on 2026-12-04 (#37).
