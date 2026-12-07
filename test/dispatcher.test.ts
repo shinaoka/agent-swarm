@@ -351,7 +351,7 @@ describe("a worker that stopped printing (#70)", () => {
     agentd.states.set("w1", "hung"); // the runner said it is stuck, the pane is alive
     await d.reconcile();
     expect(book.list().find((w) => w.name === "w1")?.endedAt).toBeUndefined();
-    expect(owner.revoked ?? []).toEqual([]);
+    expect(owner.revokes).toEqual([]);
   });
 
   it("is kept when the respawn finds its session still there", async () => {
@@ -360,6 +360,6 @@ describe("a worker that stopped printing (#70)", () => {
     agentd.fail = new Error("tmux: duplicate session: w1");
     await d.reconcile();
     expect(book.list().find((w) => w.name === "w1")?.endedAt).toBeUndefined();
-    expect(owner.revoked ?? []).toEqual([]);
+    expect(owner.revokes).toEqual([]);
   });
 });

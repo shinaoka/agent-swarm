@@ -376,7 +376,10 @@ const leadGh = (ctx: LeadContext) =>
             const pr = a.number !== undefined ? await ctx.gh.pr(repo, a.number).catch(() => undefined) : undefined;
             return text({ repo, ref, checks: pr?.checks ?? "unknown", note: "the check runs could not be read: this is the word the PR view carries, nothing more" });
           }
-          return text({ repo, ref, total: runs.length, failing: runs.filter((r) => r.bucket === "fail").map((r) => r.name), checks: runs });
+          // A required context with no run on the head is neither pending nor red, and reads as green: name it (#67).
+          const prot = await (ctx.gh as any).protection?.(repo).catch(() => undefined);
+          const absent = ((prot?.requiredChecks ?? []) as string[]).filter((c) => !runs.some((r) => r.name === c));
+          return text({ repo, ref, total: runs.length, failing: runs.filter((r) => r.bucket === "fail").map((r) => r.name), ...(absent.length ? { absent, note: "required contexts with no run on this head: they are not green, they are missing" } : {}), checks: runs });
         }
         case "comments": {
           const cs = (await ctx.gh.issueComments?.(leadRepo(ctx, a.repo, "read", true), need()).catch(() => [])) ?? [];

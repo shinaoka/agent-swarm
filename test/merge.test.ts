@@ -65,3 +65,17 @@ describe("a head the default merge method cannot take (#50, #51)", () => {
     expect(await m.merge({ repo: "org/repo", pr: 9 })).toContain("merged org/repo#9 by squash");
   });
 });
+
+describe("a policy refusal (#68)", () => {
+  it("names the required context that blocks", async () => {
+    const gh = {
+      defaultMergeMethod: async () => "squash" as const,
+      mergePr: async () => { throw new Error("X Pull request is not mergeable: the base branch policy prohibits the merge."); },
+      protection: async () => ({ requiredChecks: ["rustfmt", "verdict at head"], requiredApprovals: 0, conversationResolution: false }),
+      pr: async () => ({ headSha: "abcdef1234" }),
+      prChecks: async () => [{ name: "rustfmt", bucket: "pass" }, { name: "CI GPU gate", bucket: "pending" }],
+    };
+    const m = new OwnRepoMerger({ repos: ["org/repo"], gh: gh as any });
+    await expect(m.merge({ repo: "org/repo", pr: 9 })).rejects.toThrow(/rustfmt: success[\s\S]*verdict at head: absent/);
+  });
+});

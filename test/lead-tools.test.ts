@@ -612,3 +612,14 @@ describe("a review spawn whose head already has a verdict (#58)", () => {
     await expect(tool.execute("c1", { kind: "agy-evo", slot: "evo-w1", repos: ["org/repo"], pr: 70, brief: "review it" } as any)).rejects.toThrow(/already has a verdict at head abcdef12/);
   });
 });
+
+describe("the checks action and an absent required context (#67)", () => {
+  it("names a required context that has no run on the head", async () => {
+    const ctx = leadCtx();
+    const gh = ctx.gh as unknown as FakeGh;
+    (gh as any).protection = async () => ({ requiredChecks: ["rustfmt", "verdict at head"], requiredApprovals: 0, conversationResolution: false });
+    (gh as any).prChecks = async () => [{ name: "rustfmt", bucket: "pass", state: "SUCCESS", link: "" }];
+    const out = JSON.parse((await callTool(ctx, "gh", { action: "checks", repo: "org/repo-a", ref: "abc123" })).content[0].text);
+    expect(out.absent).toEqual(["verdict at head"]);
+  });
+});
