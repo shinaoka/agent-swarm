@@ -775,12 +775,27 @@ export const dispatchWakeTool = (ctx: Pick<ToolContext, "wakeDispatch">) =>
 export function buildTools(ctx: ToolContext): AgentTool<any>[] {
   let tools = Object.values(TOOL_TABLE).flatMap((e) => (e.superagent ? [e.superagent(ctx)] : []));
   if (ctx.workers) tools.push(workerReportTool(ctx), ...workerTools({ ...ctx.workers, ledger: ctx.ledger }, dirname(dirname(ctx.memory.path("reports")))));
-  tools.push(dispatchWakeTool(ctx));
+  tools.push(dispatchWakeTool(ctx), contributorTool(ctx));
   if (ctx.requests) tools.push(...dispatchTools(ctx, ctx.requests));
   // Starting a worker, killing one and answering a request belong to the dispatch lane: in a run woken by the owner (or a
   // report) those tools are absent, so the run answers instead of disappearing into dispatch work.
   if (ctx.lane !== DISPATCH_LANE) tools = tools.filter((t) => !["worker_spawn", "worker_kill", "dispatch_answer"].includes(t.name));
   return tools;
+}
+
+/**
+ * `contributor_class repo login`: who that login is to the repository, with the evidence, decided by the same function
+ * `pr_merge` and the patrol use. An agent asks this before it tells the owner "an outside contributor's first PR" (#64).
+ */
+function contributorTool(ctx: ToolContext): AgentTool<any> {
+  return mk("contributor_class", "Where a GitHub login stands to a repository: owner, member (an org member or listed in [github] members), prior-contributor (a merged PR there before) or outside. Call it before you treat a PR as an outside contributor's and before you ask the owner to merge one: a fork is not an outside contributor, and an org member never is.",
+    Type.Object({ repo: Type.String({ description: "owner/name" }), login: Type.String({ description: "the GitHub login of the author" }) }),
+    async (a) => {
+      const f = (ctx.gh as any).contributorClass as ((repo: string, login: string, extra?: string[]) => Promise<unknown>) | undefined;
+      if (!f) throw new NotAvailableYet("contributor_class", "this program cannot ask GitHub");
+      const r = await f(a.repo, a.login, ctx.cfg.project.github.members ?? []);
+      return text(r);
+    });
 }
 
 function matrixAndGh(ctx: ToolContext): AgentTool<any>[] {

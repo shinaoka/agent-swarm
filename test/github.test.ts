@@ -127,3 +127,24 @@ describe("gh JSON with something after it", () => {
     expect(await (gh as any).ghJson(["x"])).toEqual({ ok: true });
   });
 });
+
+describe("contributorClass (#64)", () => {
+  it("says member for an org member, and outside only for neither", async () => {
+    const seen: string[] = [];
+    const gh = new GhCli(1000, async (a) => {
+      seen.push(a.join(" "));
+      if (a[0] === "api" && a[1].startsWith("orgs/tensor4all/members/lingrui96")) return ""; // 204
+      if (a[0] === "api" && a[1].startsWith("orgs/tensor4all/members/")) throw Object.assign(new Error("Not Found"), { stderr: "HTTP 404" });
+      if (a[0] === "api" && a[1].startsWith("search/issues")) return JSON.stringify({ total_count: 0 });
+      return "";
+    });
+    expect(await gh.contributorClass("tensor4all/tenferro-rs", "lingrui96")).toMatchObject({ class: "member" });
+    expect(await gh.contributorClass("tensor4all/tenferro-rs", "bschindler37")).toMatchObject({ class: "outside" });
+    expect(await gh.contributorClass("tensor4all/tenferro-rs", "tensor4all")).toMatchObject({ class: "owner" }); // the repository's owner
+    // the project's own owner account is an insider: the caller passes it with the members
+    expect(await gh.contributorClass("tensor4all/tenferro-rs", "shinaoka", ["shinaoka"])).toMatchObject({ class: "member" });
+    // the configured list is additive, not a replacement
+    expect(await gh.contributorClass("tensor4all/tenferro-rs", "someone", ["someone"])).toMatchObject({ class: "member" });
+    expect(await gh.isOutsideContributor("tensor4all/tenferro-rs", "lingrui96")).toBe(false);
+  });
+});

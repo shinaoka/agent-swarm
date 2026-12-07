@@ -81,7 +81,7 @@ describe("the lead's tool list", () => {
       gh: {} as any, subagents: {} as any, onOwnerReply: () => {},
     };
     expect(buildTools(ctx).map((t) => t.name).sort()).toEqual(
-      ["config_read", "dispatch_wake", "gh", "matrix_read", "matrix_send", "memory_read", "memory_search", "memory_write", "owner_confirm", "schedule_add", "schedule_list", "schedule_remove", "scratch_read", "scratch_write", "script_write", "subagent_start", "task_add", "task_plan", "task_query", "task_update"],
+      ["config_read", "contributor_class", "dispatch_wake", "gh", "matrix_read", "matrix_send", "memory_read", "memory_search", "memory_write", "owner_confirm", "schedule_add", "schedule_list", "schedule_remove", "scratch_read", "scratch_write", "script_write", "subagent_start", "task_add", "task_plan", "task_query", "task_update"],
     );
   });
 });

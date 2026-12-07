@@ -55,6 +55,8 @@ export interface GithubApi {
    * (a student, a colleague) is an insider and a lead may merge after the review.
    */
   isOutsideContributor?(repo: string, login: string): Promise<boolean>;
+  /** The same judgement, with its evidence (see `GhCli.contributorClass`). */
+  contributorClass?(repo: string, login: string, extraMembers?: string[]): Promise<ContributorClass>;
   /** Approve a workflow run a fork's first-time contributor started (`POST /actions/runs/{id}/approve`). */
   approveRun?(repo: string, runId: string): Promise<void>;
   /**
@@ -110,6 +112,15 @@ export interface GithubMerger {
   mergePr(repo: string, n: number, method: MergeMethod): Promise<{ queued: boolean; why?: string } | void>;
 }
 export type MergeMethod = "merge" | "squash" | "rebase";
+
+/** Where a login stands relative to a repository; `outside` is the only class that asks the owner (issue #64). */
+export interface ContributorClass {
+  class: "owner" | "member" | "prior-contributor" | "outside";
+  login: string;
+  repo: string;
+  /** What decided it: the API that answered, in words the agent can repeat. */
+  evidence: string;
+}
 
 export interface GithubWriter {
   createIssue(repo: string, a: { title: string; body: string; labels?: string[] }): Promise<string>;
@@ -239,14 +250,30 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
     if (!/^\d+$/.test(runId)) throw new Error(`not a run id: ${runId}`);
     await this.gh(["api", "-X", "POST", `repos/${checkRepo(repo)}/actions/runs/${runId}/approve`, "--silent"]);
   }
-  async isOutsideContributor(repo: string, login: string) {
-    const org = checkRepo(repo).split("/")[0];
-    try { await this.gh(["api", `orgs/${org}/members/${encodeURIComponent(login)}`, "--silent"]); return false; } catch { /* not a public member: ask about the history */ }
+  /**
+   * Where a login stands relative to a repository, decided once and mechanically — the patrol used to answer `external`
+   * for every human because it only compared against a configured list that was empty (issue #64), while `pr_merge` asked
+   * the org. The evidence comes back with the class, so an agent can show why before it asks the owner anything.
+   */
+  async contributorClass(repo: string, login: string, extraMembers: string[] = []): Promise<ContributorClass> {
+    const [org, name] = checkRepo(repo).split("/");
+    const who = login.toLowerCase();
+    if (extraMembers.some((m) => m.toLowerCase() === who)) return { class: "member", login, repo, evidence: "listed in [github] members" };
+    if (who === org.toLowerCase() || who === name.toLowerCase()) return { class: "owner", login, repo, evidence: "the repository's owner" };
     try {
-      const q = encodeURIComponent(`org:${org} author:${login} type:pr is:merged`);
-      const r = await this.ghJson(["api", `search/issues?q=${q}&per_page=1`]);
-      return !((r?.total_count ?? 0) > 0);
-    } catch { return true; } // the history cannot be read: treat as outside, which asks the owner
+      await this.gh(["api", `orgs/${org}/members/${encodeURIComponent(login)}`, "--silent"]);
+      return { class: "member", login, repo, evidence: `orgs/${org}/members/${login} answered 204` };
+    } catch { /* not a member, or the org cannot be read: ask the history */ }
+    try {
+      const r = await this.ghJson(["api", `search/issues?q=${encodeURIComponent(`org:${org} author:${login} type:pr is:merged`)}&per_page=1`]);
+      const merged = Number(r?.total_count ?? 0);
+      if (merged > 0) return { class: "prior-contributor", login, repo, evidence: `${merged} merged PR(s) in ${org}` };
+    } catch { /* the search failed: fall through to outside */ }
+    return { class: "outside", login, repo, evidence: `not a member of ${org} and no merged PR there` };
+  }
+
+  async isOutsideContributor(repo: string, login: string) {
+    return (await this.contributorClass(repo, login)).class === "outside";
   }
   async tagExists(repo: string, tag: string) {
     try { await this.gh(["api", `repos/${checkRepo(repo)}/git/ref/tags/${encodeURIComponent(tag)}`, "--silent"]); return true; } catch { return false; }
