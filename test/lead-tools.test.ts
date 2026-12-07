@@ -624,3 +624,24 @@ describe("the checks action and an absent required context (#67)", () => {
     expect(out.absent).toEqual(["verdict at head"]);
   });
 });
+
+describe("a merge with a required context red and no branch protection (#73)", () => {
+  it("is refused unless the three override traces exist", async () => {
+    const ctx = leadCtx({ merges: { merge: async () => "merged" } });
+    const gh = ctx.gh as unknown as FakeGh;
+    gh.prs.set(80, { number: 80, author: "shinaoka", labels: ["xreview:done"], headSha: "abcdef1", reviewHeads: ["abcdef1"] } as any);
+    gh.comments.set(80, [{ author: "reviewer", at: "2026-12-07T10:00:00Z", body: "Verdict: APPROVE\nHead reviewed: abcdef1" }]);
+    (gh as any).protection = async () => ({ requiredChecks: [], requiredApprovals: 0, conversationResolution: false });
+    (gh as any).prChecks = async () => [{ name: "gpt review gate", bucket: "fail", state: "FAILURE", link: "" }];
+    (gh as any).commitStatuses = async () => [{ name: "gpt review gate", bucket: "fail", state: "FAILURE", link: "" }];
+    // no protection → every reported context counts, and one is red
+    await expect(callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 80 })).rejects.toThrow(/gpt review gate \(FAILURE\)/);
+    // the traces make it an override
+    gh.prs.set(80, { number: 80, author: "shinaoka", labels: ["xreview:done", "ci-override"], headSha: "abcdef1", reviewHeads: ["abcdef1"], body: "ci-override: gpt review gate is red because the repo has no token for it" } as any);
+    gh.comments.set(80, [
+      { author: "reviewer", at: "2026-12-07T10:00:00Z", body: "Verdict: APPROVE\nHead reviewed: abcdef1" },
+      { author: "shinaoka", at: "2026-12-07T10:05:00Z", body: "ci-override: gpt review gate is red because there is no reviewer token in this repository yet." },
+    ]);
+    expect((await callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 80 })).content[0].text).toBe("merged");
+  });
+});

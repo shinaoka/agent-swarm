@@ -597,6 +597,32 @@ const prMerge = (ctx: LeadContext) =>
       const pr = await ctx.gh.pr(a.repo, a.number).catch(() => undefined);
       if (pr) {
       const labels = new Set(pr.labels.map((l) => l.toLowerCase()));
+      // A required context that is red, pending or absent blocks the merge unless the three traces exist — and this is
+      // checked **here**, not left to GitHub: a repository with no branch protection (t4a-cuda-kernels before 2026-12-07)
+      // accepts any merge, and the override gate used to run the wrong way round, so a merge without the label skipped it
+      // entirely (issue #73). Required contexts come from the protection when there is one; otherwise every context
+      // reported on the head counts, which is what "no protection" means in practice.
+      const checkRuns = await ctx.gh.prChecks?.(a.repo, pr.headSha).catch(() => []) ?? [];
+      const statuses = await (ctx.gh as any).commitStatuses?.(a.repo, pr.headSha).catch(() => []) ?? [];
+      const reported = [...checkRuns, ...statuses];
+      const required: string[] = ((await (ctx.gh as any).protection?.(a.repo).catch(() => undefined))?.requiredChecks ?? []).length
+        ? (await (ctx.gh as any).protection(a.repo)).requiredChecks
+        : reported.map((r: { name: string }) => r.name);
+      const stateOf = (name: string) => {
+        const r = reported.find((x: { name: string }) => x.name === name);
+        if (!r) return "absent";
+        return r.bucket === "pass" ? "success" : r.bucket === "fail" ? "FAILURE" : "pending";
+      };
+      const blocking = [...new Set(required.filter((name) => stateOf(name) !== "success"))];
+      if (blocking.length && !a.why) {
+        const said = await ctx.gh.issueComments?.(a.repo, a.number).catch(() => []) ?? [];
+        const traces = labels.has("ci-override") && said.some((c) => /ci-override/i.test(c.body) && blocking.some((b) => c.body.includes(b)) && /\b(because|since|reason|why)\b/i.test(c.body));
+        // The body is the trace that survives the squash: it is read from the PR, not from this call's arguments.
+        const bodyLine = /ci-override/i.test(String(pr.body ?? ""));
+        if (!traces || !bodyLine) {
+          throw new Error(`refused: ${a.repo}#${a.number} has a required context that is not green at ${pr.headSha.slice(0, 8)}: ${blocking.map((b) => `${b} (${stateOf(b)})`).join(", ")}. Merging anyway is an override and needs all three traces: a comment naming the red context and the reason, the ci-override label, and a line in the PR body.`);
+        }
+      }
       // An override is a label plus a record: the label alone is not evidence of anything, and GitHub records no branch-
       // protection bypass on the PR (issue #55). The comment must name the check that is red and why it may proceed.
       if (labels.has("ci-override")) {

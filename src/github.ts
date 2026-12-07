@@ -17,6 +17,8 @@ export interface PrMeta {
   reviewHeads?: string[];
   /** Each review with its author, verdict and the head it was written against: a label can lie, a review carries who. */
   reviews?: Array<{ author: string; state: string; commit: string; at: string; body?: string }>;
+  /** The PR's own text: the line an override leaves there survives the squash (#73). */
+  body?: string;
   /** Issues GitHub will close when the PR merges, as `owner/name#n`. Absent when the source does not say. */
   closes?: string[];
 }
@@ -173,7 +175,7 @@ function rollup(items: any[] | undefined): PrMeta["checks"] {
   return pending ? "pending" : "success";
 }
 
-const PR_FIELDS = "number,title,url,state,isDraft,headRefOid,mergeCommit,author,labels,reviewDecision,statusCheckRollup,comments,updatedAt,closingIssuesReferences,mergedBy,mergedAt,reviews";
+const PR_FIELDS = "number,title,url,state,isDraft,headRefOid,mergeCommit,author,labels,reviewDecision,statusCheckRollup,comments,updatedAt,closingIssuesReferences,mergedBy,mergedAt,reviews,body";
 const ISSUE_FIELDS = "number,title,url,state,stateReason,author,labels,comments,updatedAt,body,assignees";
 
 export const toPr = (repo: string, j: any): PrMeta => ({
@@ -187,6 +189,7 @@ export const toPr = (repo: string, j: any): PrMeta => ({
   ...(Array.isArray(j.reviews) && j.reviews.length ? { reviewHeads: j.reviews.map((r: any) => r?.commit?.oid).filter((x: unknown): x is string => typeof x === "string") } : {}),
   // The body is kept: a project that posts its verdict as a review (`VERDICT: APPROVE`) must not be asked for a second copy
   // as a comment (#44).
+  ...(typeof j.body === "string" ? { body: j.body } : {}),
   ...(Array.isArray(j.reviews) && j.reviews.length ? { reviews: j.reviews.map((r: any) => ({ author: r?.author?.login ?? "", state: String(r?.state ?? ""), commit: r?.commit?.oid ?? "", at: String(r?.submittedAt ?? ""), body: String(r?.body ?? "") })) } : {}),
   closes: Array.isArray(j.closingIssuesReferences) ? j.closingIssuesReferences.map((c: any) => `${c.repository?.nameWithOwner ?? repo}#${c.number}`) : undefined,
 });
@@ -241,6 +244,23 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
     };
     return runs.map((r) => ({ name: String(r?.name ?? ""), state: String(r?.conclusion ?? r?.status ?? "unknown").toUpperCase(), bucket: bucket(r), link: String(r?.details_url ?? r?.html_url ?? "") }));
   }
+  /**
+   * The **commit statuses** on a head (the old API: a bot like `gpt review gate` posts one, not a check-run). A required
+   * context can be either kind, and a merge gate that reads only check-runs sees half the picture (issue #73).
+   */
+  async commitStatuses(repo: string, ref: string) {
+    if (!/^[0-9a-zA-Z._/-]{1,100}$/.test(ref)) throw new Error(`not a ref: ${ref}`);
+    const raw = await this.ghJson(["api", `repos/${checkRepo(repo)}/commits/${encodeURIComponent(ref)}/status`]);
+    const list = (Array.isArray(raw?.statuses) ? raw.statuses : []) as any[];
+    const bucket = (st: string): string => {
+      const x = st.toLowerCase();
+      if (x === "success") return "pass";
+      if (["failure", "error"].includes(x)) return "fail";
+      return "pending";
+    };
+    return list.map((x) => ({ name: String(x?.context ?? ""), state: String(x?.state ?? "unknown").toUpperCase(), bucket: bucket(String(x?.state ?? "")), link: String(x?.target_url ?? "") }));
+  }
+
   async commitDate(repo: string, sha: string) {
     if (!/^[0-9a-f]{7,40}$/i.test(sha)) throw new Error(`not a commit: ${sha}`);
     const j = await this.ghJson(["api", `repos/${checkRepo(repo)}/commits/${sha}`]);
