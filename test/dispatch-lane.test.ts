@@ -412,3 +412,23 @@ describe("[lead.<name>] repos", () => {
     expect(() => parseDispatch(`${DISPATCH_BASE}\n[lead.x]\ncwd_under = "/x/"\nrepos = ["o/r"]\n`, { home: HOME })).toThrow(/unknown key "cwd_under"/);
   });
 });
+
+describe("a request nobody woke for (#54)", () => {
+  it("is picked up by the two-minute sweep when the lane is idle", async () => {
+    const f = faux();
+    const clock = { t: minutes(0) };
+    const { d } = boot(f, () => clock.t);
+    const answered: string[] = [];
+    router(f, { parent: [
+      () => { const id = d.requests.pending().find((r) => !r.answeredAt)?.id; if (!id) return f.say("done"); answered.push(id); return f.call("dispatch_answer", { id, outcome: "refused", reason: "no" }); },
+      () => f.say("done"),
+    ] });
+    // a request that arrived without a wake (the failure the issue reports): older than two minutes, lane idle
+    d.requests.add({ id: "$stuck", lead: "lead-a", kind: "claude", repo: "org/repo", priority: 5, brief: "stuck", sender: "@lead-a:x", at: new Date(clock.t.getTime() - 3 * 60_000).toISOString() });
+    await d.tickSafe();
+    await d.lanes.idle();
+    expect(answered).toEqual(["$stuck"]);
+    expect(d.requests.pending()).toEqual([]);
+    f.reg.unregister();
+  });
+});

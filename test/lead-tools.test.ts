@@ -581,3 +581,16 @@ describe("a lead may post into the job thread it was given (#53)", () => {
     await expect(callTool(ctx, "matrix_send", { body: "x", mentions: [], needs: "none", thread: "$stranger" })).rejects.toThrow(/no job thread you were given/);
   });
 });
+
+describe("an override needs its record (#55)", () => {
+  it("refuses a ci-override label without a comment that names the check and the reason", async () => {
+    const ctx = leadCtx({ merges: { merge: async () => "merged" } });
+    const gh = ctx.gh as unknown as FakeGh;
+    gh.prs.set(60, { number: 60, author: "shinaoka", labels: ["ci-override", "xreview:done"], headSha: "h1", reviewHeads: ["h1"] } as any);
+    gh.comments.set(60, [{ author: "reviewer", at: "2026-12-06T10:00:00Z", body: "VERDICT: APPROVE" }]);
+    await expect(callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 60 })).rejects.toThrow(/ci-override without a comment/);
+    gh.comments.set(60, [{ author: "reviewer", at: "2026-12-06T10:00:00Z", body: "VERDICT: APPROVE" },
+      { author: "shinaoka", at: "2026-12-06T10:05:00Z", body: "ci-override: the required check `body / body` is red because the workflow is being repaired in this PR; the reason is the repair itself." }]);
+    expect((await callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 60 })).content[0].text).toBe("merged");
+  });
+});

@@ -451,9 +451,10 @@ export class Daemon {
   }
 
   private settleWake(items: InboundItem[]): void {
-    if (!items.some((i) => i.kind === "dispatch")) return;
+    // The flag is cleared whenever a run ends, whatever kind it was: a wake that was coalesced into another lane's run
+    // used to leave it set, and then no later wake could ever reach the lane (issue #54).
     this.dispatchWake = false;
-    // A request that came in while the run was going was not in its inbox: wake again for it. Only a request the last
+    // A request that came in while a run was going was not in its inbox: wake again for it. Only a request the last
     // wake did not list counts, so a run that fails to answer cannot start itself again and again.
     if (this.requests.pending().some((r) => !r.answeredAt && !this.dispatchSeen.has(r.id))) this.wakeDispatch("a worker request arrived during the last run");
   }
@@ -594,6 +595,13 @@ export class Daemon {
     try {
       this.reloadConfig();
       await this.scheduler.tick();
+      // A request nobody picked up is woken here, whatever path missed it: the lane is idle and a request has waited more
+      // than two minutes (issue #54 — a coalesced wake could leave the queue looking stuck until someone called dispatch_wake).
+      const waiting = this.requests.pending().filter((r) => !r.answeredAt && this.clock().getTime() - Date.parse(r.at || "") > 2 * 60_000);
+      if (waiting.length && !this.lanes.isBusy(DISPATCH_LANE)) {
+        this.dispatchWake = false; // the sweep is authoritative: an old flag must not swallow the wake
+        this.wakeDispatch(`${waiting.length} worker request(s) waited more than two minutes`);
+      }
     } catch (e) {
       this.log(`tick: ${(e as Error).message}`);
     } finally {

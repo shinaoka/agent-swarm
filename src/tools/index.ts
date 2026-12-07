@@ -585,6 +585,13 @@ const prMerge = (ctx: LeadContext) =>
       const pr = await ctx.gh.pr(a.repo, a.number).catch(() => undefined);
       if (pr) {
       const labels = new Set(pr.labels.map((l) => l.toLowerCase()));
+      // An override is a label plus a record: the label alone is not evidence of anything, and GitHub records no branch-
+      // protection bypass on the PR (issue #55). The comment must name the check that is red and why it may proceed.
+      if (labels.has("ci-override")) {
+        const comments = await ctx.gh.issueComments?.(a.repo, a.number).catch(() => []) ?? [];
+        const record = comments.find((c) => /ci-override/i.test(c.body) && /\b(missing|red|required|failing|check)\b/i.test(c.body) && /\b(because|since|reason|why)\b/i.test(c.body));
+        if (!record) throw new Error(`refused: ${a.repo}#${a.number} carries ci-override without a comment that names the missing required check and the reason. One comment, then merge: the label alone leaves no audit trail.`);
+      }
       if (labels.has("xreview:requested") && !labels.has("xreview:done")) {
         throw new Error(`refused: ${a.repo}#${a.number} still carries xreview:requested: the cross-provider review is not done. Ask for it, then merge after the verdict.`);
       }
