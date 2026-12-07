@@ -7,6 +7,7 @@ import { SendGuard, isAcknowledgement, leadingMentions } from "./chatter.js";
 import { CustomModel, LoadedConfig, ScheduleJob, leadUserId, loadConfig, scheduleProblems, workRoomsOf } from "./config.js";
 import { ScheduleBook } from "./agent-schedules.js";
 import { GateRunner, gateExitCode, makeGateRunner } from "./gates/run.js";
+import { primeAppTokens } from "./gh-app-prime.js";
 import { GhCli, GithubApi, GithubReader, HttpRegistry, PackageRegistry } from "./github.js";
 import { Dispatch, Lanes } from "./lanes.js";
 import { World, workerAliveFrom } from "./ledger/checks.js";
@@ -602,6 +603,11 @@ export class Daemon {
 
   async start(): Promise<void> {
     this.log(`serving "${this.cfg.project.name}", rules ${this.cfg.rulesHash.slice(0, 12)}`);
+    // A GitHub App's installation token, for the organisations that allow no personal token (2026-12-08): primed at
+    // startup and refreshed while the program runs.
+    const owners = [...new Set(this.cfg.project.repositories.map((r) => r.split("/")[0]))];
+    const stop = await primeAppTokens(owners, { log: (m) => this.log(m) }).catch((e) => { this.log(`GitHub App: ${(e as Error).message}`); return () => {}; });
+    this.stopAppTokens = stop;
     const missed = await this.scheduler.catchUp();
     if (missed.length) this.log(`caught up jobs: ${missed.join(", ")}`);
     this.stopTicks = (this.o.interval ?? ((fn, ms) => { const t = setInterval(fn, ms); return () => clearInterval(t); }))(() => { void this.tickSafe(); }, 30_000);
@@ -632,7 +638,11 @@ export class Daemon {
     }
   }
 
+  /** Stop the App-token refresher (the daemon's stop path). */
+  private stopAppTokens?: () => void;
+
   async stop(): Promise<void> {
+    this.stopAppTokens?.();
     this.abort.abort();
     this.stopTicks?.();
     await this.lanes.idle();

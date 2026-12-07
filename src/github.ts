@@ -169,6 +169,10 @@ export const ghRun: GhRunner = async (args, timeoutMs, env) => {
   }
 };
 
+/** Installation tokens minted for an App, by owner (see `src/gh-app.ts`): read synchronously per call, by the owner. */
+const appTokens = new Map<string, string>();
+export const setOwnerToken = (owner: string, token: string): void => { appTokens.set(owner.toLowerCase(), token); };
+
 /** A tag or ref name that cannot be read as an option and carries no whitespace. */
 const TAG_RE = /^(?!-)[\w.\-/]+$/;
 export function checkTag(tag: string): string {
@@ -226,7 +230,9 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
     const owner = m?.[1];
     if (!owner) return undefined;
     const key = `GH_TOKEN_${owner.toUpperCase().replace(/[^A-Z0-9]/g, "_")}`;
-    const token = process.env[key];
+    // A fixed token from the environment, or the App's installation token that the program primed at startup (an
+    // organisation that allows no personal token at all needs the second: issue #76 note, 2026-12-08).
+    const token = process.env[key] ?? appTokens.get(owner.toLowerCase());
     return token ? { ...process.env, GH_TOKEN: token, GITHUB_TOKEN: token } : undefined;
   }
   private gh = (args: string[]) => this.runner(args, this.timeoutMs, this.tokenEnv(args));
