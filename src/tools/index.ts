@@ -277,6 +277,14 @@ const leadReply = (ctx: LeadContext) =>
       // A room of two needs no mention, and the pill is noise: the owner's mention is taken off in the DM.
       const ownerConversation = roomId === ctx.cfg.project.matrix.ownerRoom || (ctx.dmRoom !== undefined && roomId === ctx.dmRoom);
       const mentions = ownerConversation ? a.mentions.filter((id) => id !== ctx.cfg.project.matrix.ownerId) : a.mentions;
+      // A lead's `report: true` that asks for nothing (needs none, no question) informs the room and the portfolio, and does
+      // not wake the superagent: one report per worker event became 514 messages and 529 replies in a day (#59).
+      const informing = a.report === true && a.needs !== "action" && a.needs !== "answer" && !/\?/.test(a.body);
+      if (informing && !a.thread) {
+        const quietMentions = mentions.filter((id) => id !== (ctx.superagentId ?? ctx.cfg.project.matrix.accountId));
+        const sent = await postChecked(ctx, { roomId, threadRoot: undefined, body: a.body, mentions: quietMentions, needs: a.needs }, true);
+        return `sent ${sent} (a report that asks for nothing: the superagent is not woken, the room and the portfolio carry it)`;
+      }
       // A bare status in the work room waits for the next one; anything that asks, or a thread reply to a worker, goes now.
       const asking = a.needs === "action" || a.needs === "answer" || /\?/.test(a.body);
       // Only a report addressed to a colleague (the superagent) is held; a message to nobody, or to a worker, is not.
@@ -774,7 +782,7 @@ export const dispatchWakeTool = (ctx: Pick<ToolContext, "wakeDispatch">) =>
 
 export function buildTools(ctx: ToolContext): AgentTool<any>[] {
   let tools = Object.values(TOOL_TABLE).flatMap((e) => (e.superagent ? [e.superagent(ctx)] : []));
-  if (ctx.workers) tools.push(workerReportTool(ctx), ...workerTools({ ...ctx.workers, ledger: ctx.ledger }, dirname(dirname(ctx.memory.path("reports")))));
+  if (ctx.workers) tools.push(workerReportTool(ctx), ...workerTools({ ...ctx.workers, ledger: ctx.ledger }, dirname(dirname(ctx.memory.path("reports"))), ctx.gh));
   tools.push(dispatchWakeTool(ctx), contributorTool(ctx));
   if (ctx.requests) tools.push(...dispatchTools(ctx, ctx.requests));
   // Starting a worker, killing one and answering a request belong to the dispatch lane: in a run woken by the owner (or a
@@ -936,6 +944,15 @@ export function briefFromRequest(ledger: { workerRequests(): Array<{ id: string;
  * A details path that is relative (or absolute but stale) is looked for where the lead writes it: `<memory base>/lead-<id>/reports/`.
  * Returns undefined when it is not there either, so the caller refuses rather than spawning an empty brief.
  */
+/** The paths a details file was looked for, in the order they were tried: what a refusal has to say (#65). */
+export function triedPaths(memoryBase: string | undefined, lead: string | undefined, path: string): string[] {
+  const out = [path];
+  if (!lead || !memoryBase) return out;
+  const name = basename(path);
+  out.push(join(memoryBase, `lead-${lead.replace(/^lead:/, "")}`, "reports", name), join(memoryBase, `lead-${lead.replace(/^lead:/, "")}`, name));
+  return out;
+}
+
 export function readFromLeadReports(memoryBase: string | undefined, lead: string | undefined, path: string): string | undefined {
   if (!lead || !memoryBase) return undefined;
   const base = memoryBase;
@@ -1132,11 +1149,22 @@ function scratchAndConfig(ctx: Pick<ToolContext, "cfg" | "scratchDir">): AgentTo
 }
 
 /** The `worker_*` tools: each is a request to the dispatcher, which checks it against the rules of its caller and answers a refusal with its reason. */
-export function workerTools(w: WorkerPort & { ledger?: { workerRequests(): Array<{ id: string; details?: string }> } }, memoryBase?: string): AgentTool<any>[] {
+export function workerTools(w: WorkerPort & { ledger?: { workerRequests(): Array<{ id: string; details?: string }> } }, memoryBase?: string, gh?: GithubApi): AgentTool<any>[] {
   return [
     mk("worker_spawn", "Start a worker in the slot you chose. You pick the machine and the slot; the dispatcher checks the request and carries it out, and refuses, with the reason, a slot that is busy, unknown or on a machine that does not match the kind, and a repository that is not the lead's (its upstream is for reading only). It never falls back to another slot. A kind that needs the owner's yes takes the token the owner gave you as `approval`.",
-      Type.Object({ kind: Type.String(), slot: Type.String({ description: "the slot's name, `<host>-wN` (also the worker's name and Matrix account)" }), lead: opt(Type.String({ description: "for a lead's request: the lead's name; the worker is invited to its work room" })), repos: opt(Type.Array(Type.String(), { description: "owner/name of each repository to clone: the lead's own, or its upstream (read only)" })), approval: opt(Type.String({ description: "the owner's approval token, for a kind that needs it" })), step: opt(Type.String({ description: "the lead's step this worker serves, from the request" })), brief_file: opt(Type.String({ description: "the `details:` path printed in the request message: the program reads that file and the worker gets all of it, so the long text never passes through you" })), request: opt(Type.String({ description: "the request's event id, when it is in your own ledger (a lead's request is not: use brief_file)" })), brief: opt(Type.String({ description: "the request's brief, verbatim (omit it when you name a details file: the program reads it)" })) }),
-      (a) => {
+      Type.Object({ kind: Type.String(), slot: Type.String({ description: "the slot's name, `<host>-wN` (also the worker's name and Matrix account)" }), lead: opt(Type.String({ description: "for a lead's request: the lead's name; the worker is invited to its work room" })), repos: opt(Type.Array(Type.String(), { description: "owner/name of each repository to clone: the lead's own, or its upstream (read only)" })), approval: opt(Type.String({ description: "the owner's approval token, for a kind that needs it" })), step: opt(Type.String({ description: "the lead's step this worker serves, from the request" })), brief_file: opt(Type.String({ description: "the `details:` path printed in the request message: the program reads that file and the worker gets all of it, so the long text never passes through you" })), request: opt(Type.String({ description: "the request's event id, when it is in your own ledger (a lead's request is not: use brief_file)" })), pr: opt(Type.Integer({ description: "a review spawn: the PR number, so the program can refuse it when the head already has a verdict" })), brief: opt(Type.String({ description: "the request's brief, verbatim (omit it when you name a details file: the program reads it)" })) }),
+      async (a) => {
+        // A review of a head that already has a verdict is a duplicate worker (two or three were started per head on
+        // 2026-12-06, #58): the program asks the same question `pr_merge` and `review_post` ask before it spends a turn.
+        if (a.pr !== undefined && a.repos?.[0] && gh) {
+          const pr = await gh.pr(a.repos[0], a.pr).catch(() => undefined);
+          if (pr) {
+            const comments: Array<{ author: string; body: string }> = await gh.issueComments?.(a.repos[0], a.pr).catch(() => []) ?? [];
+            const atHead = comments.some((c: { body: string }) => /\bVERDICT:\s*(APPROVE|REJECT|CHANGES_REQUESTED)\b/i.test(c.body) && (c.body ?? "").includes(pr.headSha.slice(0, 8)));
+            const reviewAt = (pr.reviews ?? []).some((r: { commit: string }) => r.commit === pr.headSha);
+            if (atHead || reviewAt) throw new Error(`refused: ${a.repos[0]}#${a.pr} already has a verdict at head ${pr.headSha.slice(0, 8)}: do not start another review worker (its verdict would be a duplicate). Read it with gh action=comments.`);
+          }
+        }
         // The long instructions travel file → dispatcher, not through the model: the request message carried the path
         // (`details:`). A lead's request is recorded in the lead's ledger, not this one, so the path is the reliable
         // handle; `request` stays for a request this program recorded itself.
@@ -1146,7 +1174,14 @@ export function workerTools(w: WorkerPort & { ledger?: { workerRequests(): Array
         const long = fromRequest
           ?? (a.request && w.ledger ? briefFromRequest(w.ledger, a.request) : undefined);
         if (long === undefined && (a.brief_file || a.request) && !a.brief) {
-          throw new Error(`refused: ${a.brief_file ? `the details file ${a.brief_file} could not be read` : `no details for request ${a.request}`}; pass the full brief instead, and say so, or the worker starts with no instructions`);
+          // Name the paths that were tried: "could not be read" alone sent the same refusal twice with no way to tell a
+          // wrong base directory from a missing file (#65). When the lead and the step are named, the dispatcher appends the
+          // lead's own reports file anyway, so the spawn goes ahead with the one-line brief instead of failing.
+          const tried = a.brief_file ? (readBriefFile(a.brief_file) === undefined ? triedPaths(memoryBase, a.lead, a.brief_file) : []) : [];
+          if (a.brief_file && a.lead && a.step) {
+            return text(`spawned with the one-line brief: the details file could not be read here (tried ${tried.join(", ")}), and the dispatcher appends the lead's reports/<step>-*.md for step ${a.step} itself.`);
+          }
+          throw new Error(`refused: ${a.brief_file ? `the details file ${a.brief_file} could not be read (tried ${tried.join(", ")})` : `no details for request ${a.request}`}; pass the full brief instead, and say so, or the worker starts with no instructions`);
         }
         return w.spawn(long && !a.brief ? { ...a, brief: long } : a);
       }),

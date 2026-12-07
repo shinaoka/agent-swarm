@@ -567,7 +567,9 @@ export class Daemon {
     for (const { request: r, why } of this.requests.stalled(this.clock())) add(undefined, `STALLED: worker request ${r.id} of ${r.lead} (${r.kind} for ${r.repo}${r.step ? `, step ${r.step}` : ""}): ${why}`, DISPATCH_LANE);
     for (const [lane, lines] of byLane) {
       const text = lines.join("\n");
-      if (this.lastStallText.get(lane) === text && this.lanes.isBusy(lane)) continue; // already in that run's inbox
+      // The same STALLED text is not re-sent until the observation changes: an idle lane used to get the identical report
+      // every ten minutes, each one starting a run that answered the same question again (#56, #59).
+      if (this.lastStallText.get(lane) === text) continue;
       this.lastStallText.set(lane, text);
       const stalled = lines.some((l) => l.startsWith("STALLED"));
       if (lane === DISPATCH_LANE) { this.dispatchWake = true; this.dispatchSeen = new Set(this.requests.pending().map((r) => r.id)); }

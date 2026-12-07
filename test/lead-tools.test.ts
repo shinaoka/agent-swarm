@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { buildLeadTools, buildTools, readFromLeadReports, toolNames, TOOL_TABLE, workerTools } from "../src/tools/index.js";
 import { isOwnPrReviewRefusal } from "../src/subagents.js";
+import { DISPATCH_LANE } from "../src/session.js";
 import { LeadContext, NotAvailableYet, ToolContext } from "../src/tools/context.js";
 import { FakeGh, FakeMatrix, makeConfigDir, tmp } from "./helpers.js";
 import { loadConfig } from "../src/config.js";
@@ -592,5 +593,22 @@ describe("an override needs its record (#55)", () => {
     gh.comments.set(60, [{ author: "reviewer", at: "2026-12-06T10:00:00Z", body: "VERDICT: APPROVE" },
       { author: "shinaoka", at: "2026-12-06T10:05:00Z", body: "ci-override: the required check `body / body` is red because the workflow is being repaired in this PR; the reason is the repair itself." }]);
     expect((await callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 60 })).content[0].text).toBe("merged");
+  });
+});
+
+describe("a review spawn whose head already has a verdict (#58)", () => {
+  it("is refused with the evidence", async () => {
+    const cfg = loadConfig(makeConfigDir());
+    const root = tmp(); const memory = new Memory(root); memory.init();
+    const gh = new FakeGh();
+    gh.prs.set(70, { number: 70, author: "shinaoka", labels: [], headSha: "abcdef1234", reviewHeads: [] } as any);
+    gh.comments.set(70, [{ author: "reviewer", at: "2026-12-06T10:00:00Z", body: "VERDICT: APPROVE at abcdef12" }]);
+    const ctx: ToolContext = {
+      cfg, memory, ledger: new Ledger(root), matrix: new FakeMatrix(), threadLog: new ThreadLog(tmp()), clock: systemClock, runId: "r", scratchDir: tmp(), lane: DISPATCH_LANE,
+      gh: gh as any, subagents: {} as any, onOwnerReply: () => {},
+      workers: { list: async () => "", spawn: async () => "started", tail: async () => "", send: async () => "", kill: async () => "", status: async () => ({}) } as any,
+    };
+    const tool = buildTools(ctx).find((t) => t.name === "worker_spawn")!;
+    await expect(tool.execute("c1", { kind: "agy-evo", slot: "evo-w1", repos: ["org/repo"], pr: 70, brief: "review it" } as any)).rejects.toThrow(/already has a verdict at head abcdef12/);
   });
 });
