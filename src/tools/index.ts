@@ -672,6 +672,10 @@ const prMerge = (ctx: LeadContext) =>
       // The repository's own check wins where it runs: it is the policy the branch enforces, and consulting two predicates
       // is how a merge got refused while GitHub said "verdict at head: SUCCESS" (tenferro-rs#2996, #81).
       const approvedAtHead = vCheck ? vCheck.state === "pass" : atHead?.kind === "approve";
+      // A PR the owner's own account authored cannot carry an approving review from anyone: every agent authenticates as
+      // that login, and GitHub refuses an approval on your own PR. The verdict comment at the head carries the approval
+      // there, and a refusal says so instead of asking for something no agent can produce (#80).
+      const ownerAuthored = !!ctx.cfg.project.github.owner && pr.author?.toLowerCase() === ctx.cfg.project.github.owner.toLowerCase();
       // A label is not a verdict — the merge gate is the verdict comment at the head, and only that (#36: the label was
       // fresh and self-applied, the review landed four minutes after the merge and asked for changes). The label stays as
       // a hint; `labelStanding` is still computed for the message below.
@@ -680,6 +684,7 @@ const prMerge = (ctx: LeadContext) =>
         // which is not a requirement here, and the agent then asked the owner for one (#81).
         const reqApprovals = prot?.requiredApprovals ?? 0;
         const said = [
+          ownerAuthored ? "the author is the project's owner account, which no agent can approve (GitHub refuses a review on your own PR): a Verdict: APPROVE comment naming this head is the approval here" : "the PR is not the owner's own, so an APPROVE at the head is expected",
           vCheck ? `the verdict at head check is ${vCheck.state}` : `no verdict at head check runs here`,
           `${verdictComments.length} comment(s) read, ${atHead ? `one is a verdict (${atHead.by}, ${atHead.kind})` : "none is a verdict naming this head"}`,
           reqApprovals > 0 ? `${reqApprovals} approving review(s) required, ${pr.reviews?.length ?? 0} review(s) present` : "no approving review is required",

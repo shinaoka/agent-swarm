@@ -154,7 +154,16 @@ export async function observeSteps(ledger: Ledger, world: World, kinds: Kinds, n
       if (observe.includes("pr") && typeof h.pr === "number") {
         try {
           const p = await world.gh.pr(h.repo, h.pr);
-          o.pr = { state: p.state, draft: p.draft, checks: p.checks, reviewDecision: p.reviewDecision, closes: p.closes };
+          // The required contexts decide whether the PR is blocked, not the rollup: a non-required check that fails on
+          // every PR of the repository made a correctly waiting step read as "CI is red" (#80).
+          const required = await (world.gh as any).protection?.(h.repo).then((x: any) => x?.requiredChecks ?? []).catch(() => undefined);
+          let detail: { requiredRed?: string[]; requiredGreen?: string[]; requiredChecks?: string[] } = {};
+          if (Array.isArray(required) && required.length && (world.gh as any).prChecks) {
+            const runs = await (world.gh as any).prChecks(h.repo, p.headSha).catch(() => []);
+            const red = required.filter((name: string) => runs.find((r: any) => r.name === name)?.bucket !== "pass");
+            detail = { requiredChecks: required, requiredRed: red, requiredGreen: required.filter((name: string) => !red.includes(name)) };
+          }
+          o.pr = { state: p.state, draft: p.draft, checks: p.checks, reviewDecision: p.reviewDecision, closes: p.closes, ...detail };
         } catch { /* keep the last look */ }
       }
       if (observe.includes("issue") && typeof h.issue === "number") {

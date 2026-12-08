@@ -3,7 +3,14 @@ import { Step } from "./types.js";
 /** What the program last saw in the world for one step: written by the check, never by a model. */
 export interface Observation {
   at: string;
-  pr?: { state: "open" | "closed" | "merged"; draft: boolean; checks: "success" | "failure" | "pending" | "none"; reviewDecision: string; closes?: string[] };
+  pr?: {
+    state: "open" | "closed" | "merged"; draft: boolean; checks: "success" | "failure" | "pending" | "none"; reviewDecision: string; closes?: string[];
+    /** The required contexts that are not green, and the required ones that are: a red **non-required** check is not a
+     * stall, and a step waiting on a decision was reported as stalled for one (issue #80). */
+    requiredRed?: string[]; requiredGreen?: string[];
+    /** The base branch's required contexts, as observed; absent when the branch protects nothing. */
+    requiredChecks?: string[];
+  };
   issue?: { state: "open" | "closed"; completed: boolean };
   /** Whether the step's worker still runs. Absent: nobody can tell, and the worker is taken to run. */
   workerAlive?: boolean;

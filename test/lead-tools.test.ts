@@ -678,3 +678,22 @@ describe("the merge gate reads the repository's verdict check (#81)", () => {
     expect(String(bad)).not.toMatch(/0 review\(s\) read/);
   });
 });
+
+describe("an owner-authored PR (#80)", () => {
+  it("takes the verdict comment at the head plus xreview:done as the approval no agent can give", async () => {
+    const ctx = leadCtx({ merges: { merge: async () => "merged" } });
+    const gh = ctx.gh as unknown as FakeGh;
+    gh.prs.set(91, { number: 91, author: "shinaoka", labels: ["xreview:done"], headSha: "abcdef1", reviewHeads: ["abcdef1"], reviews: [] } as any);
+    gh.comments.set(91, [{ author: "reviewer", at: "2026-12-08T04:28:00Z", body: "Verdict: APPROVE\nBlocking: 0\nHead reviewed: abcdef1" }]);
+    (gh as any).prChecks = async () => [{ name: "CI gate", bucket: "pass", state: "SUCCESS", link: "" }];
+    (gh as any).protection = async () => ({ requiredChecks: ["CI gate"], requiredApprovals: 0, conversationResolution: false });
+    (gh as any).issueKind = async () => "pr";
+    expect((await callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 91 })).content[0].text).toBe("merged");
+    // without the label it is still refused, and the refusal says why an agent cannot approve it
+    // a second PR with no verdict at all: the refusal names why an agent cannot supply one
+    gh.prs.set(92, { number: 92, author: "shinaoka", labels: [], headSha: "abcdef1", reviewHeads: ["abcdef1"], reviews: [] } as any);
+    gh.comments.set(92, []);
+    const refused = await callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 92 }).catch((e: Error) => e.message);
+    expect(String(refused)).toMatch(/which no agent can approve/);
+  });
+});

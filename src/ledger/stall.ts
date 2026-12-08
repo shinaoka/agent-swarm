@@ -52,7 +52,10 @@ export async function stallCheck(
     // A stored wait, park or question hides nothing: a PR that is red or has changes requested is reported whatever the step says.
     if (open && (s.state === "waiting" || s.state === "parked" || s.state === "needs_owner")) {
       const p = ledger.observed.get(s.id)?.pr;
-      if (p?.state === "open" && p.checks === "failure") stalled.push({ kind: "ci_red", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: CI of its PR is red although the step is ${s.state}; ${ledger.derive(s).why}` });
+      // "Red" means a **required** context is not green; the rollup alone counts checks the branch does not require, and a
+      // step waiting on the owner was then reported as stalled every cycle (#80).
+      const red = p?.requiredRed ?? (p?.checks === "failure" ? ["(the rollup)"] : []);
+      if (p?.state === "open" && red.length) stalled.push({ kind: "ci_red", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: a required context of its PR is not green (${red.join(", ")}) although the step is ${s.state}; ${ledger.derive(s).why}` });
       else if (p?.state === "open" && p.reviewDecision === "CHANGES_REQUESTED") stalled.push({ kind: "changes_requested", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: changes were requested on its PR although the step is ${s.state}; ${ledger.derive(s).why}` });
     }
     if (s.state === "parked" && s.parked && Date.parse(s.parked.review_at) <= t) {
