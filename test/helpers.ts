@@ -86,6 +86,7 @@ export class FakeGh implements GithubApi, GithubReader, GithubWriter, GithubMerg
   async createPr(r: string, a: { title: string; head: string }) { this.posted.push(`create-pr ${r}: ${a.title} from ${a.head}`); return `https://example.test/${r}/pull/1`; }
   async edit(r: string, k: string, n: number, a: { title?: string }) { this.posted.push(`edit-${k} ${r}#${n}: ${a.title ?? "(body)"}`); }
   async close(r: string, k: string, n: number, a: { reason?: string }) { this.posted.push(`close-${k} ${r}#${n}: ${a.reason ?? ""}`); }
+  async reopen(r: string, k: string, n: number) { this.posted.push(`reopen-${k} ${r}#${n}`); }
   async removeLabel(r: string, n: number, l: string) { this.posted.push(`unlabel ${r}#${n}: ${l}`); }
   async createTag(r: string, t: string, sha: string) { this.posted.push(`tag ${r} ${t} ${sha}`); }
   async createRelease(r: string, t: string) { this.posted.push(`release ${r} ${t}`); return `https://example.test/${r}/releases/${t}`; }

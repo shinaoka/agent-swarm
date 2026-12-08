@@ -697,3 +697,19 @@ describe("an owner-authored PR (#80)", () => {
     expect(String(refused)).toMatch(/which no agent can approve/);
   });
 });
+
+describe("a PR close can be undone by the lead that made it (#82)", () => {
+  it("reopens its own recent close and refuses anyone else's", async () => {
+    const ctx = leadCtx();
+    const gh = ctx.gh as unknown as FakeGh;
+    gh.prs.set(70, { number: 70, author: "shinaoka", labels: [], headSha: "abcdef1", reviewHeads: [], reviews: [] } as any);
+    // a close the lead did not make
+    await expect(callTool(ctx, "gh", { action: "reopen", repo: "org/repo-a", number: 70, kind: "pr" })).rejects.toThrow(/not a pull request this lead closed/);
+    // its own close, then the undo
+    await callTool(ctx, "gh", { action: "close", repo: "org/repo-a", number: 70, kind: "pr" });
+    const r = await callTool(ctx, "gh", { action: "reopen", repo: "org/repo-a", number: 70, kind: "pr" });
+    expect(r.content[0].text).toContain("reopened");
+    // an issue is still not reopened: a new issue says what changed
+    await expect(callTool(ctx, "gh", { action: "reopen", repo: "org/repo-a", number: 5, kind: "issue" })).rejects.toThrow(/an issue is not reopened/);
+  });
+});

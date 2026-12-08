@@ -618,6 +618,8 @@ export class LeadDaemon {
         rerunFailed: (r: string, n: number) => this.gh.rerunFailed ? this.gh.rerunFailed(r, n) : Promise.reject(new Error("this program cannot re-run checks")),
         assign: (r: string, n: number, l: string) => this.gh.assign ? this.gh.assign(r, n, l) : Promise.reject(new Error("this program cannot assign issues")),
         edit: (r, k, n, a) => this.gh.edit(r, k, n, a), close: (r, k, n, a) => this.gh.close(r, k, n, a), createTag: (r, t, s) => this.gh.createTag(r, t, s), createRelease: (r, t, a) => this.gh.createRelease(r, t, a),
+        // The undo of a close, and nothing else: the tool checks that this lead made the close (#82).
+        reopen: (r, k, n) => this.gh.reopen(r, k, n),
         // Read-only, and about the author rather than the PR: the merge gate asks whether the author is an insider.
         isOutsideContributor: (r, l) => this.gh.isOutsideContributor?.(r, l) ?? Promise.resolve(false),
         approveRun: (r, id) => this.gh.approveRun?.(r, id) ?? Promise.reject(new Error("this program cannot approve runs")),

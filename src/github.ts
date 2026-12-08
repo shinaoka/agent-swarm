@@ -138,6 +138,8 @@ export interface GithubWriter {
   createPr(repo: string, a: { title: string; body: string; head: string; base: string; draft?: boolean }): Promise<string>;
   edit(repo: string, kind: "issue" | "pr", n: number, a: { title?: string; body?: string }): Promise<void>;
   close(repo: string, kind: "issue" | "pr", n: number, a: { reason?: string; comment?: string }): Promise<void>;
+  /** Reopen a PR: the undo of the lead's own close, and nothing else (issue #82). */
+  reopen(repo: string, kind: "issue" | "pr", n: number): Promise<void>;
   removeLabel(repo: string, n: number, label: string): Promise<void>;
   /** A lightweight tag at a commit. */
   createTag(repo: string, tag: string, sha: string): Promise<void>;
@@ -436,6 +438,10 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
   async close(repo: string, kind: "issue" | "pr", n: number, a: { reason?: string; comment?: string }) {
     const reason = kind === "issue" && a.reason ? ["--reason", a.reason] : [];
     await this.gh([kind, "close", String(n), "-R", checkRepo(repo), ...reason, ...(a.comment ? ["--comment", a.comment] : [])]);
+  }
+  /** Reopen an issue or a PR: the call that undoes a close, since a close cannot be edited back (issue #82). */
+  async reopen(repo: string, kind: "issue" | "pr", n: number) {
+    await this.gh([kind, "reopen", String(n), "-R", checkRepo(repo)]);
   }
   async removeLabel(repo: string, n: number, label: string) { await this.gh(["issue", "edit", String(n), "-R", checkRepo(repo), "--remove-label", label]); }
   async createTag(repo: string, tag: string, sha: string) {
