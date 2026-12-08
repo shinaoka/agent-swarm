@@ -12,7 +12,7 @@
 export type VerdictKind = "approve" | "reject" | "changes_requested" | "comment";
 
 const VERDICT_LINE = /^[ \t>*_#-]*Verdict[ \t]*:[ \t]*(APPROVE|REJECT|CHANGES[ _]REQUESTED)\b/im;
-const HEAD_LINE = /^[ \t>*_#-]*Head(?:[ \t]+reviewed)?[ \t]*:[ \t]*`?([0-9a-f]{7,40})`?/im;
+const HEAD_LINE = /^[ \t>*_#-]*(?:Head(?:[ \t]+reviewed)?|Reviewed[ \t]+head)[ \t]*:[ \t]*`?([0-9a-f]{7,40})`?/im;
 
 export const verdictKind = (body: string): VerdictKind | undefined => {
   const m = VERDICT_LINE.exec(body ?? "");
@@ -61,3 +61,16 @@ export function verdictAtHead(
   for (const v of d.recorded ?? []) if (v.head && sameHead(v.head.toLowerCase(), head)) return { kind: v.verdict as VerdictKind, by: v.by, source: "ledger" };
   return undefined;
 }
+
+/**
+ * The repository's own `verdict at head` check, when it runs (the shared `xreview-labels.yml` in `tensor4all/.github`).
+ * GitHub is then the authority on "is there a verdict at this head": the check passes only when the verdict comment names
+ * the head, which is exactly the predicate below, and it is the one the merge gate must agree with (#81).
+ */
+export const VERDICT_CHECK = /verdict[ _-]*(at[ _-]*head|check)/i;
+
+export const verdictCheck = (runs: Array<{ name: string; bucket: string }> | undefined): { state: "pass" | "fail" | "pending" } | undefined => {
+  const r = (runs ?? []).find((x) => VERDICT_CHECK.test(x.name));
+  if (!r) return undefined;
+  return { state: r.bucket === "pass" ? "pass" : r.bucket === "fail" ? "fail" : "pending" };
+};

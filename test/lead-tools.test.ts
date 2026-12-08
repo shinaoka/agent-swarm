@@ -658,3 +658,23 @@ describe("a typed condition must name the right artifact (#78)", () => {
     expect(ok.content[0].text).toContain("p1");
   });
 });
+
+describe("the merge gate reads the repository's verdict check (#81)", () => {
+  it("merges when verdict at head passes, refuses when it fails, and says what it read", async () => {
+    const ctx = leadCtx({ merges: { merge: async () => "merged" } });
+    const gh = ctx.gh as unknown as FakeGh;
+    gh.prs.set(90, { number: 90, author: "shinaoka", labels: [], headSha: "abcdef1", reviewHeads: [], reviews: [] } as any);
+    let runs: any[] = [{ name: "verdict at head", bucket: "pass", state: "SUCCESS", link: "" }];
+    (gh as any).prChecks = async () => [...runs, { name: "other", bucket: "pass", state: "SUCCESS", link: "" }];
+    (gh as any).protection = async () => ({ requiredChecks: ["other"], requiredApprovals: 0, conversationResolution: false });
+    (gh as any).issueKind = async () => "pr";
+    // the check passes, there is no comment of ours: the gate agrees with GitHub
+    expect((await callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 90 })).content[0].text).toBe("merged");
+    // the check fails: the refusal names the check, the comments and the real review requirement
+    runs = [{ name: "verdict at head", bucket: "fail", state: "FAILURE", link: "" }];
+    const bad: any = await callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 90 }).catch((e) => e.message);
+    expect(String(bad)).toMatch(/verdict at head check is fail/);
+    expect(String(bad)).toMatch(/no approving review is required/);
+    expect(String(bad)).not.toMatch(/0 review\(s\) read/);
+  });
+});

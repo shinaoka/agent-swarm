@@ -10,6 +10,7 @@ import type { Step } from "./ledger/types.js";
 import { MatrixPort } from "./matrix/types.js";
 import { ThreadLog } from "./matrix/threadlog.js";
 import { Memory } from "./memory.js";
+import { writeCutOffHandoff } from "./handoff.js";
 import { ScheduleBook } from "./agent-schedules.js";
 import { SendGuard } from "./chatter.js";
 import { Refusal, Spend } from "./spend.js";
@@ -228,6 +229,9 @@ export function makeRunFn(d: SessionDeps): (lane: string, first: InboundItem[], 
     });
     const over = d.spend.refusal(dailyCost, projectDailyCost);
     if (outcome.status === "limit" && outcome.limit && over) await noticeCeiling(d, over);
+    // A run cut by a cap ends mid-thought, and the next run starts from the ledger without the question it was about to
+    // ask: write that down here, so the next run reads it instead of re-deriving it and asking again (issue #81).
+    if (outcome.status === "limit") writeCutOffHandoff(d.memory, outcome.limit ?? "a cap", outcome.finalText ?? "", d.clock().toISOString(), (m) => d.log(m));
     if ((outcome.status === "error" || outcome.status === "limit") && outcome.unhandled.length) d.onFailed(outcome.unhandled, outcome.error ?? outcome.limit ?? "run failed");
     const counts = new Map<string, number>();
     for (const t of outcome.tools) counts.set(t.name, (counts.get(t.name) ?? 0) + 1);

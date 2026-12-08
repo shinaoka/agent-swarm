@@ -15,7 +15,7 @@ import { DEFAULT_PRIORITY, describeRequest, formatAnswer, formatCancel, formatRe
 import { formatIn } from "../time.js";
 import { RequestBook } from "../worker-requests.js";
 import { LeadContext, SubagentStarter, NotAvailableYet, SharedContext, ToolContext, WorkerPort } from "./context.js";
-import { verdictAtHead } from "../verdicts.js";
+import { verdictAtHead, verdictCheck } from "../verdicts.js";
 
 function mk<T extends TSchema>(name: string, description: string, parameters: T, run: (a: Static<T>) => Promise<string> | string): AgentTool<T> {
   return {
@@ -662,15 +662,29 @@ const prMerge = (ctx: LeadContext) =>
       // happens to say "waiting for the approve at 49ab34af" is not a verdict any more.
       const recorded = ctx.ledger.verdicts(a.repo, a.number) as Array<{ head: string; by: string; verdict: string }>;
       const atHead = verdictAtHead(pr.headSha, { comments: verdictComments as any, reviews: (pr.reviews ?? []) as any, recorded });
+      // Where the repository runs the shared `verdict at head` check, GitHub has already run this predicate over the same
+      // comment, and its answer is the one the branch policy uses: read it first and agree with it (#81).
+      const prot = await (ctx.gh as any).protection?.(a.repo).catch(() => undefined);
+      const vRuns = await ctx.gh.prChecks?.(a.repo, pr.headSha).catch(() => []) ?? [];
+      const vCheck = verdictCheck(vRuns as any);
       const ledgerVerdict = recorded.some((v) => v.head === pr.headSha && v.verdict === "approve" && !v.by.startsWith("lead:"));
       const reviewVerdict = atHead?.kind === "approve" && atHead.source === "review";
-      const approvedAtHead = atHead?.kind === "approve";
+      // The repository's own check wins where it runs: it is the policy the branch enforces, and consulting two predicates
+      // is how a merge got refused while GitHub said "verdict at head: SUCCESS" (tenferro-rs#2996, #81).
+      const approvedAtHead = vCheck ? vCheck.state === "pass" : atHead?.kind === "approve";
       // A label is not a verdict — the merge gate is the verdict comment at the head, and only that (#36: the label was
       // fresh and self-applied, the review landed four minutes after the merge and asked for changes). The label stays as
       // a hint; `labelStanding` is still computed for the message below.
       if (!approvedAtHead && !reviewVerdict && !ledgerVerdict && !a.why) {
-        const reviews = pr.reviews?.length ?? 0;
-        throw new Error(`refused: ${a.repo}#${a.number} has no APPROVE verdict at its current head (${pr.headSha.slice(0, 8)}): ${verdictComments.length} comment(s) and ${reviews} review(s) read, none of them an APPROVE at this head, and no verdict in your ledger for it. A review that is still running has not judged this head — wait for its verdict, or pass "why" when the owner has said to merge anyway.`);
+        // Say what was actually read, and what the policy actually requires: a bare "0 review(s)" reads as "add a review",
+        // which is not a requirement here, and the agent then asked the owner for one (#81).
+        const reqApprovals = prot?.requiredApprovals ?? 0;
+        const said = [
+          vCheck ? `the verdict at head check is ${vCheck.state}` : `no verdict at head check runs here`,
+          `${verdictComments.length} comment(s) read, ${atHead ? `one is a verdict (${atHead.by}, ${atHead.kind})` : "none is a verdict naming this head"}`,
+          reqApprovals > 0 ? `${reqApprovals} approving review(s) required, ${pr.reviews?.length ?? 0} review(s) present` : "no approving review is required",
+        ];
+        throw new Error(`refused: ${a.repo}#${a.number} has no APPROVE verdict at its current head (${pr.headSha.slice(0, 8)}): ${said.join("; ")}. The verdict is a comment with "Verdict: APPROVE" and the head it reviewed, or the repository's verdict check passing. A review that is still running has not judged this head — wait for its verdict, or pass "why" when the owner has said to merge anyway.`);
       }
       }
       return ctx.merges.merge({ repo: a.repo, pr: a.number });

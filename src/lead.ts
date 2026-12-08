@@ -19,6 +19,7 @@ import { MatrixPort, Mention } from "./matrix/types.js";
 import { agentKind } from "./matrix/wake.js";
 import { ThreadLog } from "./matrix/threadlog.js";
 import { Memory } from "./memory.js";
+import { writeCutOffHandoff } from "./handoff.js";
 import { defaultResolveModel } from "./daemon.js";
 import { leadPrompt } from "./prompt.js";
 import { InboundItem, executeRun, mentionToRun } from "./run.js";
@@ -654,6 +655,9 @@ export class LeadDaemon {
     });
     const over = this.spend.refusal(dailyCost, projectDailyCost);
     if (outcome.status === "limit" && outcome.limit && over) await (over.scope === "project" ? this.noticeProjectCeiling(over.message) : this.noticeAgentCeiling(over.message));
+    // Same as the superagent's run: a cap cuts the run mid-thought, and the next one must not re-ask what this one was
+    // about to say (#81).
+    if (outcome.status === "limit") writeCutOffHandoff(this.memory, outcome.limit ?? "a cap", outcome.finalText ?? "", this.clock().toISOString(), (m) => this.log(m));
     if ((outcome.status === "error" || outcome.status === "limit") && outcome.unhandled.length) this.markFailed(outcome.unhandled, outcome.error ?? outcome.limit ?? "run failed");
     const counts = new Map<string, number>();
     for (const t of outcome.tools) counts.set(t.name, (counts.get(t.name) ?? 0) + 1);

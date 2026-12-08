@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { verdictAtHead, verdictKind } from "../src/verdicts.js";
+import { verdictAtHead, verdictCheck, verdictKind } from "../src/verdicts.js";
 
 const HEAD = "49ab34afea12bcdef0123456789abcdef01234567";
 
@@ -16,5 +16,28 @@ describe("what counts as a verdict (#72)", () => {
     expect(verdictAtHead(HEAD, { reviews: [{ author: "rev", commit: "0123456", state: "APPROVED" }] })).toBeUndefined();
     expect(verdictAtHead(HEAD, { recorded: [{ head: HEAD, by: "worker:x", verdict: "approve" }] })).toMatchObject({ source: "ledger" });
     expect(verdictKind("## Verdict: CHANGES_REQUESTED\nHead reviewed: x")).toBe("changes_requested");
+  });
+});
+
+describe("the formats the shared workflow and the reviewers write (#81)", () => {
+  const HEAD = "8e317f7f00000000000000000000000000000000";
+  it("reads Reviewed head, Head reviewed and Head", () => {
+    for (const label of ["Head reviewed:", "Reviewed head:", "Head:"]) {
+      expect(verdictAtHead(HEAD, { comments: [{ author: "rev", body: `VERDICT: APPROVE\n${label} ${HEAD}` }] })).toMatchObject({ kind: "approve" });
+    }
+  });
+
+  it("the shared xreview-labels.yml fixtures and verdicts.ts agree", () => {
+    // the two bodies the workflow counts (VERDICT: APPROVE + a head mention) must both be verdicts here too
+    expect(verdictAtHead(HEAD, { comments: [{ author: "a", body: "VERDICT: APPROVE\n\nReviewed head: 8e317f7f" }] })).toMatchObject({ kind: "approve" });
+    expect(verdictAtHead(HEAD, { comments: [{ author: "a", body: "Verdict: APPROVE\nHead reviewed: 8e317f7f" }] })).toMatchObject({ kind: "approve" });
+    // a status report still is not one
+    expect(verdictAtHead(HEAD, { comments: [{ author: "a", body: "waiting for the approve at 8e317f7f" }] })).toBeUndefined();
+  });
+
+  it("a passing verdict-at-head check is reported as such", () => {
+    expect(verdictCheck([{ name: "verdict at head", bucket: "pass" }])).toEqual({ state: "pass" });
+    expect(verdictCheck([{ name: "verdict at head", bucket: "fail" }])).toEqual({ state: "fail" });
+    expect(verdictCheck([{ name: "other", bucket: "pass" }])).toBeUndefined();
   });
 });

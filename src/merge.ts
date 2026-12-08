@@ -46,6 +46,8 @@ export class OwnRepoMerger implements MergePort {
     const lines = p.requiredChecks.map((c: string) => `- ${c}: ${state(c)}`);
     if (p.requiredApprovals > 0) lines.push(`- an approving review: required (${p.requiredApprovals})`);
     if (p.conversationResolution) lines.push("- every review conversation resolved: required");
+    const unmet = p.requiredChecks.filter((c: string) => state(c) !== "success");
+    if (!unmet.length) lines.push("- every required context is green and no review requirement is unmet: the cause of GitHub's refusal is not among them, and it is not identified here");
     return lines.join("\n");
   }
 }
