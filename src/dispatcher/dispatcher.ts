@@ -375,7 +375,21 @@ export class Dispatcher {
 
   private async tail(caller: string, a: Record<string, unknown>): Promise<Verdict> {
     const w = this.owned(caller, a);
-    if ("outcome" in w) return w;
+    if ("outcome" in w) {
+      // The record may be gone (a prune after the worker ended) while its log is still on the machine: a tail is a read,
+      // and refusing it with "unknown worker" when the log exists is the inconsistency reported in #79.
+      const name = str(a.name);
+      if (name && (w as Verdict).reason === "unknown_worker") {
+        const lines = a.lines === undefined ? undefined : a.lines;
+        for (const machine of Object.keys(this.d.cfg.machines)) {
+          try {
+            const text = await this.d.agentd.tail(machine, name, lines as number | undefined);
+            if (text && !/no such worker/.test(text)) return granted(text);
+          } catch { /* that machine does not have it */ }
+        }
+      }
+      return w;
+    }
     const lines = a.lines === undefined ? undefined : a.lines;
     if (lines !== undefined && (typeof lines !== "number" || !Number.isInteger(lines) || lines < 1 || lines > 5000)) return asVerdict(refuse("bad_request", "lines is a whole number from 1 to 5000"));
     try { return granted(await this.d.agentd.tail(w.machine, w.name, lines as number | undefined)); } catch (e) { return asVerdict(refuse("agentd_failed", errText(e)), "failed"); }

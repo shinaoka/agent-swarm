@@ -64,7 +64,11 @@ export class FakeAgentd implements AgentdPort {
     if (this.listFails) throw new Error("ssh: timeout");
     return [...this.running].filter(([, v]) => v.machine === machine).map(([name, v]) => ({ name, kind: v.kind, state: this.states.get(name) ?? "running" }));
   }
-  async tail(_m: string, name: string) { return `screen of ${name}`; }
+  async tail(_m: string, name: string) {
+    // the real agentd refuses a name it does not know; the dispatcher's fallback for a pruned record depends on it
+    if (!this.running.has(name) && !this.states.has(name)) throw new Error(`agentd: no such worker ${name}`);
+    return `screen of ${name}`;
+  }
   async send(_m: string, name: string, text: string) { this.sent.push([name, text]); }
   async kill(_m: string, name: string) { this.killed.push(name); this.running.delete(name); }
 }

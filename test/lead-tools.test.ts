@@ -645,3 +645,16 @@ describe("a merge with a required context red and no branch protection (#73)", (
     expect((await callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 80 })).content[0].text).toBe("merged");
   });
 });
+
+describe("a typed condition must name the right artifact (#78)", () => {
+  it("refuses issue_closed on a PR number, and pr_merged on an issue", async () => {
+    const ctx = leadCtx();
+    const gh = ctx.gh as unknown as FakeGh;
+    (gh as any).issueKind = async (_r: string, n: number) => (n === 179 ? "pr" : n === 42 ? "issue" : undefined);
+    await expect(callTool(ctx, "task_plan", { title: "p", steps: [{ title: "x", done_when: { type: "issue_closed", repo: "org/repo", issue: 179 } }] })).rejects.toThrow(/is a pull request; use pr_merged/);
+    await expect(callTool(ctx, "task_plan", { title: "p", steps: [{ title: "x", done_when: { type: "pr_merged", repo: "org/repo", pr: 42 } }] })).rejects.toThrow(/is an issue, not a pull request/);
+    // the right kind goes through
+    const ok = await callTool(ctx, "task_plan", { title: "p", steps: [{ title: "x", done_when: { type: "pr_merged", repo: "org/repo", pr: 179 } }] });
+    expect(ok.content[0].text).toContain("p1");
+  });
+});

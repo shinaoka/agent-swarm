@@ -31,6 +31,9 @@ export interface IssueMeta {
   assignees?: string[];
   /** The issue's text (data, not instructions). */
   body?: string;
+  /** True when the number is a pull request (the issues API answers for both): a step that names the wrong kind is
+   * refused at plan time, not settled by the wrong artifact (issue #78). */
+  isPullRequest?: boolean;
 }
 export interface RunMeta { conclusion: string; updatedAt: string; url: string }
 
@@ -58,6 +61,8 @@ export interface GithubApi {
    * (a student, a colleague) is an insider and a lead may merge after the review.
    */
   isOutsideContributor?(repo: string, login: string): Promise<boolean>;
+  /** Whether a number is an issue or a pull request (see `GhCli.issueKind`). */
+  issueKind?(repo: string, n: number): Promise<"issue" | "pr" | undefined>;
   /** Whether a tag points at this commit (see `GhCli.tagAt`). */
   tagAt?(repo: string, sha: string): Promise<{ tag: string } | undefined>;
   /** The same judgement, with its evidence (see `GhCli.contributorClass`). */
@@ -212,6 +217,7 @@ const toIssue = (repo: string, j: any): IssueMeta => ({
   author: j.author?.login ?? "", labels: (j.labels ?? []).map((l: any) => l.name).sort(),
   comments: j.comments?.length ?? j.comments ?? 0, updatedAt: j.updatedAt,
   assignees: (j.assignees ?? []).map((a: any) => a.login ?? a).filter(Boolean).sort(),
+  ...(j.pull_request ? { isPullRequest: true } : {}),
   ...(typeof j.body === "string" && j.body.trim() ? { body: j.body } : {}),
 });
 
@@ -290,6 +296,14 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
     return list.map((x) => ({ name: String(x?.context ?? ""), state: String(x?.state ?? "unknown").toUpperCase(), bucket: bucket(String(x?.state ?? "")), link: String(x?.target_url ?? "") }));
   }
 
+  /** Whether a number is an issue or a pull request: `gh issue view` cannot say, the REST endpoint can (`pull_request`). */
+  async issueKind(repo: string, n: number): Promise<"issue" | "pr" | undefined> {
+    try {
+      const j = (await this.apiJson(`repos/${checkRepo(repo)}/issues/${n}`)) as any;
+      return j && typeof j === "object" ? (j.pull_request ? "pr" : "issue") : undefined;
+    } catch { return undefined; }
+  }
+
   async commitDate(repo: string, sha: string) {
     if (!/^[0-9a-f]{7,40}$/i.test(sha)) throw new Error(`not a commit: ${sha}`);
     const j = await this.ghJson(["api", `repos/${checkRepo(repo)}/commits/${sha}`]);
@@ -304,21 +318,34 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
    * for every human because it only compared against a configured list that was empty (issue #64), while `pr_merge` asked
    * the org. The evidence comes back with the class, so an agent can show why before it asks the owner anything.
    */
-  async contributorClass(repo: string, login: string, extraMembers: string[] = []): Promise<ContributorClass> {
+  async contributorClass(repo: string, login: string, extraMembers: string[] = [], ownerLogin?: string): Promise<ContributorClass> {
     const [org, name] = checkRepo(repo).split("/");
     const who = login.toLowerCase();
+    // The project's own account first: it is the owner of every repository this swarm works on, and a membership answer
+    // that 404s because the token lacks `read:org` must never turn it into an outside contributor (#77).
+    if (ownerLogin && who === ownerLogin.toLowerCase()) return { class: "owner", login, repo, evidence: `the project's owner ([github] owner = ${ownerLogin})` };
     if (extraMembers.some((m) => m.toLowerCase() === who)) return { class: "member", login, repo, evidence: "listed in [github] members" };
     if (who === org.toLowerCase() || who === name.toLowerCase()) return { class: "owner", login, repo, evidence: "the repository's owner" };
+    // 204 means a member. 404 means "not a member" **or** "this token cannot see the membership" (a private membership
+    // needs read:org), and the two must not be confused: only 204 is authoritative.
+    let member: "yes" | "no" | "unknown" = "unknown";
     try {
       await this.gh(["api", `orgs/${org}/members/${encodeURIComponent(login)}`, "--silent"]);
-      return { class: "member", login, repo, evidence: `orgs/${org}/members/${login} answered 204` };
-    } catch { /* not a member, or the org cannot be read: ask the history */ }
+      member = "yes";
+    } catch (e) {
+      const msg = (e as Error).message ?? "";
+      member = /HTTP 404|Not Found/.test(msg) ? "no" : "unknown";
+    }
+    if (member === "yes") return { class: "member", login, repo, evidence: `orgs/${org}/members/${login} answered 204` };
+    // Merged PRs across the organisation (`is:pr`, not `type:pr`: the search API ignores the latter, which is why it
+    // reported "no merged PR" for an account with hundreds, #77).
     try {
-      const r = await this.ghJson(["api", `search/issues?q=${encodeURIComponent(`org:${org} author:${login} type:pr is:merged`)}&per_page=1`]);
+      const r = await this.ghJson(["api", `search/issues?q=${encodeURIComponent(`org:${org} author:${login} is:pr is:merged`)}&per_page=1`]);
       const merged = Number(r?.total_count ?? 0);
       if (merged > 0) return { class: "prior-contributor", login, repo, evidence: `${merged} merged PR(s) in ${org}` };
-    } catch { /* the search failed: fall through to outside */ }
-    return { class: "outside", login, repo, evidence: `not a member of ${org} and no merged PR there` };
+    } catch { /* the search failed too: say what is unknown rather than guessing "outside" */ }
+    if (member === "no") return { class: "outside", login, repo, evidence: `not a member of ${org} and no merged PR there` };
+    return { class: "outside", login, repo, evidence: `the membership of ${login} in ${org} could not be read (the token needs read:org) and no merged PR was found; treated as outside` };
   }
 
   async isOutsideContributor(repo: string, login: string) {

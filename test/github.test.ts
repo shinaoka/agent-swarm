@@ -162,3 +162,19 @@ describe("an organisation that refuses the classic token", () => {
     } finally { delete process.env.GH_TOKEN_ATELIERARITH; }
   });
 });
+
+describe("contributorClass and the project's own account (#77)", () => {
+  it("is the owner without asking, and a membership 404 is unknown rather than 'outside' by itself", async () => {
+    const seen: string[] = [];
+    const gh = new GhCli(1000, async (a) => {
+      seen.push(a.join(" "));
+      if (a[0] === "api" && a[1].startsWith("orgs/")) throw Object.assign(new Error("Not Found"), { stderr: "HTTP 404" });
+      if (a[0] === "api" && a[1].startsWith("search/issues")) return JSON.stringify({ total_count: 3 });
+      return "";
+    });
+    expect(await gh.contributorClass("tensor4all/tenferro-rs", "shinaoka", [], "shinaoka")).toMatchObject({ class: "owner" });
+    // not the owner, membership unreadable, but merged PRs exist → prior-contributor, never outside
+    expect(await gh.contributorClass("tensor4all/tenferro-rs", "someone", [], "shinaoka")).toMatchObject({ class: "prior-contributor" });
+    expect(seen.some((s) => /is%3Apr(%20|\+)is%3Amerged|is:pr is:merged/.test(s))).toBe(true); // the query qualifier that works
+  });
+});

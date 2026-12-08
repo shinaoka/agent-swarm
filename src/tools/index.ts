@@ -838,9 +838,9 @@ function contributorTool(ctx: ToolContext): AgentTool<any> {
   return mk("contributor_class", "Where a GitHub login stands to a repository: owner, member (an org member or listed in [github] members), prior-contributor (a merged PR there before) or outside. Call it before you treat a PR as an outside contributor's and before you ask the owner to merge one: a fork is not an outside contributor, and an org member never is.",
     Type.Object({ repo: Type.String({ description: "owner/name" }), login: Type.String({ description: "the GitHub login of the author" }) }),
     async (a) => {
-      const f = (ctx.gh as any).contributorClass as ((repo: string, login: string, extra?: string[]) => Promise<unknown>) | undefined;
+      const f = (ctx.gh as any).contributorClass as ((repo: string, login: string, extra?: string[], owner?: string) => Promise<unknown>) | undefined;
       if (!f) throw new NotAvailableYet("contributor_class", "this program cannot ask GitHub");
-      const r = await f(a.repo, a.login, ctx.cfg.project.github.members ?? []);
+      const r = await f(a.repo, a.login, ctx.cfg.project.github.members ?? [], ctx.cfg.project.github.owner);
       return text(r);
     });
 }
@@ -1019,7 +1019,7 @@ function subagentTool(ctx: Shared, starter: SubagentStarter, allowRepo: (repo: s
 }
 
 /** The task tools on one ledger. `actor` is who the ledger records: `superagent` or `lead:<name>`; new steps are its own unless said otherwise. */
-function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "thread"> & { gh: Pick<GithubApi, "pr"> }, actor: string): AgentTool<any>[] {
+function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "thread"> & { gh: Pick<GithubApi, "pr" | "issue"> & Partial<Pick<GithubApi, "issueKind">>; log?: (m: string) => void }, actor: string): AgentTool<any>[] {
   const { ledger, memory } = ctx;
   const tools: AgentTool<any>[] = [];
   const ownedBy = (s: any) => ({ ...s, owner: s.owner ?? s.owner_of_step ?? actor });
@@ -1042,7 +1042,7 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
         declined: opt(Type.String({ description: "reason, when the instruction is declined" })),
         answered_only: opt(Type.Boolean({ description: "the message was a question, not an instruction" })),
       }),
-      (a) => {
+      async (a) => {
         knownInstruction(a.instruction);
         if (a.declined || a.answered_only) {
           if (!a.instruction) throw new LedgerError("say which instruction");
@@ -1050,6 +1050,7 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
           return a.declined ? "recorded as declined" : "recorded as answered";
         }
         if (!a.title || !a.steps?.length) throw new LedgerError("title and steps are required");
+        for (const st of a.steps) await checkDoneWhenKind(ctx.gh, (st as any)?.done_when, (m) => ctx.log?.(m));
         const hand = delegation(a.instruction);
         const { plan, steps } = ledger.createPlan({ title: a.title, thread: ctx.thread, ...(hand ? { delegated_by: { from: hand.from, event: hand.event_id } } : { instruction: a.instruction }), steps: a.steps.map((s: any) => ownedBy(s)) }, actor);
         if (a.instruction) setInstruction(a.instruction, "planned", { plan: plan.id });
@@ -1057,7 +1058,10 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
       }),
     mk("task_add", "Add a step to an existing plan.",
       Type.Object({ plan: Type.String(), ...StepSchema.properties }),
-      (a) => text(ledger.addStep(a.plan, ownedBy(a) as any, actor))),
+      async (a) => {
+        await checkDoneWhenKind(ctx.gh, (a as any)?.done_when, (m) => ctx.log?.(m));
+        return text(ledger.addStep(a.plan, ownedBy(a) as any, actor));
+      }),
     mk("task_update", "Change the ledger. Step: `step` with `to` (active | waiting | parked | needs_owner | dropped; todo steps start with active), or with handle, artifact, link, pr, notes, lane, parent, owner, extra. `done` is never yours: the program sets it after checking the world, or (owner_confirm) after the owner said so. `kind` gives a step that has none its kind, once. Plan: `plan` with clear_flag and owner_event.",
       Type.Object({
         step: opt(Type.String()), to: opt(Type.String({ description: "active | waiting | parked | needs_owner | dropped" })),
@@ -1080,7 +1084,7 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
         if (a.step) {
           if (a.link) { ledger.addLink(a.step, a.link, actor); out.push("link added"); }
           if (a.pr !== undefined) { ledger.fillCondition(a.step, { pr: a.pr }, actor); out.push("pr filled in"); }
-          if (a.done_when) { ledger.replaceCondition(a.step, a.done_when as DoneWhen, actor); out.push("condition replaced"); }
+          if (a.done_when) { await checkDoneWhenKind(ctx.gh, a.done_when as DoneWhen, (m) => ctx.log?.(m)); ledger.replaceCondition(a.step, a.done_when as DoneWhen, actor); out.push("condition replaced"); }
           if (a.kind) { ledger.setKind(a.step, a.kind, actor); out.push("kind set"); }
           if (a.handle) {
             const s = ledger.setHandle(a.step, a.handle, actor);
@@ -1163,6 +1167,27 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
 }
 
 /** Drafts in this run's scratch directory (nothing there can be run) and the read-only project configuration. */
+/**
+ * A typed condition that names a number must name an artifact of the right kind, and one that exists. `issue_closed` on a
+ * PR number settles on that PR's close (the issues API returns PRs), and a number that does not exist yet silently starts
+ * checking the artifact that later takes it — both were measured on 2026-12-08 (#78). A network failure warns instead of
+ * refusing, because a planning run must not depend on the API being up.
+ */
+async function checkDoneWhenKind(gh: { issueKind?(repo: string, n: number): Promise<"issue" | "pr" | undefined> }, d: DoneWhen | undefined, warn: (m: string) => void): Promise<void> {
+  if (!d || (d.type !== "issue_closed" && d.type !== "pr_merged")) return;
+  const repo = (d as any).repo as string | undefined;
+  const n = d.type === "issue_closed" ? (d as any).issue : (d as any).pr;
+  if (!repo || typeof n !== "number" || n <= 0) return;
+  const kind = await (gh as any).issueKind?.(repo, n).catch(() => undefined);
+  if (!kind) {
+    warn(`${repo}#${n} could not be read: the condition is stored as written, and a number that does not exist yet will settle on whatever artifact later takes it`);
+    return;
+  }
+  const isPr = kind === "pr";
+  if (d.type === "issue_closed" && isPr) throw new LedgerError(`${repo}#${n} is a pull request; use pr_merged (an issue_closed step would settle when the PR closes)`);
+  if (d.type === "pr_merged" && !isPr) throw new LedgerError(`${repo}#${n} is an issue, not a pull request; use issue_closed`);
+}
+
 function scratchAndConfig(ctx: Pick<ToolContext, "cfg" | "scratchDir">): AgentTool<any>[] {
   const tools: AgentTool<any>[] = [];
   tools.push(

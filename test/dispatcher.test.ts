@@ -363,3 +363,12 @@ describe("a worker that stopped printing (#70)", () => {
     expect(owner.revokes).toEqual([]);
   });
 });
+
+describe("a tail for a slot whose record is gone (#79)", () => {
+  it("reads the machine's log instead of refusing", async () => {
+    // the log exists on the host but the book has no record: a read must still work
+    agentd.running.set("ghost-w1", { machine: "evo", kind: "claude" });
+    const v = await d.handle("superagent", "worker_tail", { name: "ghost-w1", lines: 30 });
+    expect(v).toMatchObject({ outcome: "granted", result: "screen of ghost-w1" });
+  });
+});
