@@ -369,6 +369,8 @@ export function parseProject(text: string): ProjectConfig {
       toolCallsPerMessage: t.budget?.tool_calls_per_message ?? 20,
       toolSecondsPerMessage: t.budget?.tool_seconds_per_message ?? 120,
       turnsPerRun: t.budget?.turns_per_run ?? 40,
+      // 0 (or a negative) means no ceiling: the owner removed it on 2026-12-09 after the superagent spent its 5 USD cap
+      // before noon and answered nothing for the rest of the day.
       dailyCost: t.budget?.daily_cost ?? 20,
       subagentsPerThreadPerDay: t.budget?.subagents_per_thread_per_day ?? 5,
       ...(t.budget?.project_daily_cost !== undefined ? { projectDailyCost: budgetNumber(t.budget.project_daily_cost, "budget.project_daily_cost") } : {}),

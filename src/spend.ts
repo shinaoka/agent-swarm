@@ -67,7 +67,8 @@ export class Spend {
   }
 
   /** True once today's cost has reached `limit`. */
-  reached(limit: number): boolean { return this.cost >= limit; }
+  /** A limit of 0 means no ceiling: the owner removed it (2026-12-09), and `cost >= 0` would otherwise block every run. */
+  reached(limit: number): boolean { return limit > 0 && this.cost >= limit; }
 
   /**
    * The budget that forbids a new model run, or undefined. `projectLimit` absent means no project ceiling (not zero).
@@ -75,7 +76,7 @@ export class Spend {
    */
   refusal(limit: number, projectLimit?: number): Refusal | undefined {
     if (this.reached(limit)) return { scope: "agent", message: `${this.who} reached its daily cost limit (${limit})` };
-    if (projectLimit !== undefined && this.projectCost >= projectLimit) return { scope: "project", message: `the project's daily cost ceiling (${projectLimit}) is reached` };
+    if (projectLimit !== undefined && projectLimit > 0 && this.projectCost >= projectLimit) return { scope: "project", message: `the project's daily cost ceiling (${projectLimit}) is reached` };
     return undefined;
   }
 
