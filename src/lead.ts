@@ -562,7 +562,9 @@ export class LeadDaemon {
       if (!this.spend.firstProjectNotice()) return;
       taken = true;
       const m = this.cfg.project.matrix;
-      await this.o.matrix.send({ roomId: m.ownerRoom, body: `${message[0].toUpperCase()}${message.slice(1)} (spent ${this.spend.projectCost.toFixed(2)}). This is a warning: the runs continue; nothing stops.`, mentions: [m.ownerId] });
+      // A lead is not a member of the owner's room: speaking there fails with M_FORBIDDEN and the owner hears nothing
+      // (measured on lead-tensor4all-core, 2026-12-09). Its own work room is where it may speak; the owner is mentioned.
+      await this.o.matrix.send({ roomId: m.workRoom ?? m.ownerRoom, body: `${message[0].toUpperCase()}${message.slice(1)} (spent ${this.spend.projectCost.toFixed(2)}). This is a warning: the runs continue; nothing stops.`, mentions: [m.ownerId] });
     } catch (e) {
       this.log(`could not tell the owner about the project ceiling: ${e}`);
       // Not told: give the notice back so the next refusal tries again.
@@ -577,7 +579,7 @@ export class LeadDaemon {
       if (!this.spend.firstNotice()) return;
       taken = true;
       const m = this.cfg.project.matrix;
-      await this.o.matrix.send({ roomId: m.ownerRoom, body: `${message[0].toUpperCase()}${message.slice(1)} (spent ${this.spend.cost.toFixed(2)}). This is a warning: the runs continue; nothing stops.`, mentions: [m.ownerId] });
+      await this.o.matrix.send({ roomId: m.workRoom ?? m.ownerRoom, body: `${message[0].toUpperCase()}${message.slice(1)} (spent ${this.spend.cost.toFixed(2)}). This is a warning: the runs continue; nothing stops.`, mentions: [m.ownerId] });
     } catch (e) {
       this.log(`could not tell the owner about the cost ceiling: ${e}`);
       if (taken) { try { this.spend.releaseNotice(); } catch (e2) { this.log(`could not release the notice: ${e2}`); } }
