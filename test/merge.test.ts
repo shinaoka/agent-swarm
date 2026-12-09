@@ -95,3 +95,19 @@ describe("a policy refusal when every listed requirement is met (#81)", () => {
     await expect(m.merge({ repo: "org/repo", pr: 9 })).rejects.toThrow(/not identified here/);
   });
 });
+
+describe("a refusal that names nothing (#83)", () => {
+  it("adds GitHub's REST answer, which says what it refused", async () => {
+    const gh = {
+      defaultMergeMethod: async () => "squash" as const,
+      mergePr: async () => { throw new Error("X Pull request is not mergeable: the base branch policy prohibits the merge."); },
+      protection: async () => ({ requiredChecks: ["rustfmt"], requiredApprovals: 0, conversationResolution: false }),
+      pr: async () => ({ headSha: "abcdef1234" }),
+      prChecks: async () => [{ name: "rustfmt", bucket: "pass" }],
+      commitStatuses: async () => [],
+    };
+    const m = new OwnRepoMerger({ repos: ["org/repo"], gh: gh as any });
+    await expect(m.merge({ repo: "org/repo", pr: 9 })).rejects.toThrow(/base branch policy prohibits/);
+    await expect(m.merge({ repo: "org/repo", pr: 9 })).rejects.toThrow(/every required context is green/);
+  });
+});

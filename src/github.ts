@@ -259,7 +259,9 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
     ]);
     return { prs: prs.map((j: any) => toPr(repo, j)), issues: issues.map((j: any) => toIssue(repo, j)) };
   }
-  async apiJson(path: string) { return this.ghJson(["api", path]); }
+  async apiJson(path: string, o: { method?: string; body?: Record<string, unknown> } = {}) {
+    return this.ghJson(["api", ...(o.method ? ["-X", o.method] : []), path, ...Object.entries(o.body ?? {}).flatMap(([k, v]) => ["-f", `${k}=${String(v)}`])]);
+  }
   async issueComments(repo: string, n: number, limit = 50) {
     const raw = await this.ghJson(["api", `repos/${checkRepo(repo)}/issues/${n}/comments?per_page=${Math.min(Math.max(limit, 1), 100)}`]);
     const list = (Array.isArray(raw) ? raw : []) as any[];
@@ -481,7 +483,18 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
           return { queued: true, why };
         } catch { /* auto-merge refused too: the refusal below is the answer */ }
       }
-      throw new Error(why); // GitHub's own words, not ours
+      // GitHub's own words, and then GitHub's REST words: `gh pr merge` prints one generic sentence for every policy it
+      // refuses, while the REST merge endpoint answers with the reason it actually applied (#83: two PRs refused with
+      // "the base branch policy prohibits the merge" and nothing named, all listed requirements met).
+      let detail = "";
+      try {
+        const j = (await this.apiJson(`repos/${checkRepo(repo)}/pulls/${n}/merge`, { method: "PUT", body: { merge_method: method } })) as any;
+        if (j && typeof j === "object" && !j.merged) detail = String(j.message ?? "");
+      } catch (e2: any) {
+        const m = String(e2?.stderr ?? e2?.message ?? "").trim();
+        if (m) detail = m;
+      }
+      throw new Error(detail && !why.includes(detail) ? `${why}\n\nGitHub's REST answer: ${detail}` : why); // GitHub's own words, not ours
     }
     return { queued: false };
   }

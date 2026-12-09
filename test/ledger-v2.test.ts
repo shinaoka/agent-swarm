@@ -578,12 +578,14 @@ describe("a stored wait, park or question hides neither red CI, requested change
     expect(l.step("p1.1")!.state).toBe("waiting"); // what is stored does not change
   });
 
-  it("parked with changes requested, and needs_owner with red CI", async () => {
+  it("a parked step is silent until its review_at; needs_owner with red CI is not", async () => {
     const l = waiting();
     const gh = new FakeGh();
     gh.prs.set(1, pr({ reviewDecision: "CHANGES_REQUESTED" }));
     l.setState("p1.1", "parked", { actor: "lead:demo", reason: "later", review_at: "2026-03-09T00:00:00Z" });
-    expect(await stalledKinds(l, gh)).toEqual(["changes_requested"]);
+    // Park is a contract ("no action until review_at"): reporting it every run made the park useless and repeated the same
+    // paragraph to the superagent (owner, issue #84). The park's own due date is reported below, by park_review_due.
+    expect(await stalledKinds(l, gh)).toEqual([]);
     expect(l.derive(l.step("p1.1")!)).toMatchObject({ state: "review", ball: "lead:demo" });
     const m = new Ledger(tmp(), () => T0, { scope: "lead:demo" });
     m.createPlan({ title: "x", steps: [prStep({ owner: "lead:demo" })] }, "lead:demo");

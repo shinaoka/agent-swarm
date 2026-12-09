@@ -30,3 +30,22 @@ describe("a red non-required check is not a stall (#80)", () => {
     expect(ci?.detail).toContain("b");
   });
 });
+
+describe("a park with a future review_at is silent (#84)", () => {
+  it("does not report a parked step before its review date", async () => {
+    const l = new Ledger(tmp(), () => T0, { scope: "superagent" });
+    l.createPlan({ title: "p", steps: [{ title: "wait", kind: "release", done_when: { type: "tag_exists", repo: "tensor4all/tenferro-rs", tag: "v1" } }] }, "superagent");
+    const id = l.plans()[0].id + ".1";
+    l.setState(id, "parked", { actor: "superagent", reason: "waiting for the author to un-draft", review_at: new Date(T0.getTime() + 6 * 86400_000).toISOString() });
+    const memory = new Memory(tmp(), () => T0);
+    memory.init();
+    const world: any = { gh: {}, packages: { published: async () => false }, gate: async () => 1 };
+    // a draft PR whose only "red" is the absent review verdict
+    l.observed.set(id, { at: T0.toISOString(), pr: { state: "open", draft: true, checks: "success", reviewDecision: "", requiredChecks: ["verdict at head"], requiredRed: [], requiredGreen: [] } } as any);
+    const rep = await stallCheck(l, world, memory, TH, T0);
+    expect(rep.stalled.filter((s) => s.id === id)).toEqual([]);
+    // and the park's own date, once due, is reported
+    const later = await stallCheck(l, world, memory, TH, new Date(T0.getTime() + 7 * 86400_000));
+    expect(later.stalled.some((s) => s.id === id)).toBe(true);
+  });
+});

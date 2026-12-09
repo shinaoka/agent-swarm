@@ -50,7 +50,10 @@ export async function stallCheck(
       stalled.push({ kind: "worker_gone", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: worker ${s.handle.worker} no longer runs; the ball is with ${s.owner} (${ledger.derive(s).why})` });
     }
     // A stored wait, park or question hides nothing: a PR that is red or has changes requested is reported whatever the step says.
-    if (open && (s.state === "waiting" || s.state === "parked" || s.state === "needs_owner")) {
+    // A park is a contract: no action until `review_at`, so nothing about the PR is reported before then (#84: a parked
+    // step was reported every run for a draft PR's absent verdict).
+    const parkDue = s.state === "parked" && (!s.parked || Date.parse(s.parked.review_at) <= t);
+    if (open && (s.state === "waiting" || (s.state === "parked" && parkDue) || s.state === "needs_owner")) {
       const p = ledger.observed.get(s.id)?.pr;
       // "Red" means a **required** context is not green; the rollup alone counts checks the branch does not require, and a
       // step waiting on the owner was then reported as stalled every cycle (#80).

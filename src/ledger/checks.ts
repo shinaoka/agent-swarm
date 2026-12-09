@@ -160,7 +160,11 @@ export async function observeSteps(ledger: Ledger, world: World, kinds: Kinds, n
           let detail: { requiredRed?: string[]; requiredGreen?: string[]; requiredChecks?: string[] } = {};
           if (Array.isArray(required) && required.length && (world.gh as any).prChecks) {
             const runs = await (world.gh as any).prChecks(h.repo, p.headSha).catch(() => []);
-            const red = required.filter((name: string) => runs.find((r: any) => r.name === name)?.bucket !== "pass");
+            // A required context that is a review verdict cannot exist on a draft: GitHub does not require a review there,
+            // and a verdict at a draft head is stale as soon as the author pushes, so its absence is N/A, not red (#84).
+            const isVerdict = (name: string) => /verdict[ _-]*at[ _-]*head|xreview/i.test(name);
+            const absentDraft = p.draft ? required.filter((name: string) => isVerdict(name) && !runs.some((r: any) => r.name === name)) : [];
+            const red = required.filter((name: string) => !absentDraft.includes(name) && runs.find((r: any) => r.name === name)?.bucket !== "pass");
             detail = { requiredChecks: required, requiredRed: red, requiredGreen: required.filter((name: string) => !red.includes(name)) };
           }
           o.pr = { state: p.state, draft: p.draft, checks: p.checks, reviewDecision: p.reviewDecision, closes: p.closes, ...detail };
