@@ -328,10 +328,10 @@ const NEEDS = Type.Optional(Type.String({ description: 'Required when `mentions`
  * stated need; a repeated message and an acknowledgement to a colleague are not sent), then it is sent and logged.
  * `answersOwner`: the message goes to the owner's conversation, so a refused repeat still counts as the answer given.
  */
-async function postChecked(ctx: Pick<SharedContext, "matrix" | "guard" | "threadLog" | "clock" | "cfg" | "onOwnerReply">, m: { roomId: string; threadRoot?: string; body: string; mentions: string[]; needs?: string }, answersOwner: boolean): Promise<string> {
+async function postChecked(ctx: Pick<SharedContext, "matrix" | "guard" | "threadLog" | "clock" | "cfg" | "onOwnerReply" | "toolCalls">, m: { roomId: string; threadRoot?: string; body: string; mentions: string[]; needs?: string }, answersOwner: boolean): Promise<string> {
   const r = resolveNeeds(m.mentions, m.needs);
   if ("error" in r) return r.error;
-  const v = ctx.guard?.check({ roomId: m.roomId, threadRoot: m.threadRoot, body: m.body, mentions: m.mentions });
+  const v = ctx.guard?.check({ roomId: m.roomId, threadRoot: m.threadRoot, body: m.body, mentions: m.mentions, ...(ctx.toolCalls ? { toolsSince: ctx.toolCalls() } : {}) });
   if (v && !v.ok) {
     if (answersOwner && v.kind === "duplicate") ctx.onOwnerReply();
     return v.reason;

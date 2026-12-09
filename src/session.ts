@@ -186,12 +186,26 @@ export function makeRunFn(d: SessionDeps): (lane: string, first: InboundItem[], 
     const scratchDir = join(d.stateDir, "scratch", id);
     ensureDir(scratchDir);
     let acked = false;
+    let toolCalls = 0;
+    let typingTimer: ReturnType<typeof setInterval> | undefined;
+    let typingRoom: string | undefined;
     let ownerSends = 0;
     const tools = buildTools({
       cfg, memory: d.memory, ledger: d.ledger, gh: d.gh, matrix: d.matrix, threadLog: d.threadLog, subagents: d.subagents,
-      workers: d.workers, requests: d.requests, wakeDispatch: d.wakeDispatch, dispatchState: d.dispatchState, clock: d.clock, runId: id, thread, lane, scratchDir, replyRoom: first.find((i) => i.dm)?.roomId, dmRoom: first.find((i) => i.dm)?.roomId, colleagueThread: first.some((i) => i.kind === "other" || i.kind === "ask"), wokenRoom: first.find((i) => i.roomId)?.roomId, inThread: first.some((i) => i.thread !== undefined && i.thread !== i.eventId), schedules: d.schedules, guard: d.guard, onOwnerReply: () => { acked = true; ownerSends++; }, onOwnerAck: () => { acked = true; },
+      workers: d.workers, requests: d.requests, wakeDispatch: d.wakeDispatch, dispatchState: d.dispatchState, clock: d.clock,
+      // The promise guard: a message that only announces a check is refused while the run has called no tool (#2026-12-09).
+      toolCalls: () => toolCalls, runId: id, thread, lane, scratchDir, replyRoom: first.find((i) => i.dm)?.roomId, dmRoom: first.find((i) => i.dm)?.roomId, colleagueThread: first.some((i) => i.kind === "other" || i.kind === "ask"), wokenRoom: first.find((i) => i.roomId)?.roomId, inThread: first.some((i) => i.thread !== undefined && i.thread !== i.eventId), schedules: d.schedules, guard: d.guard, onOwnerReply: () => { acked = true; ownerSends++; }, onOwnerAck: () => { acked = true; },
     });
     const started = d.clock();
+    // Show the typing indicator in the room this run was woken in, before the first turn: an ephemeral EDU, so it costs
+    // no message and no context, and it answers "is it alive?" without a post (2026-12-09).
+    const typingIn = first.find((i) => i.roomId)?.roomId;
+    if (typingIn) {
+      typingRoom = typingIn;
+      const keep = () => { void d.matrix.typing?.(typingIn, true, 40_000).catch(() => {}); };
+      keep();
+      typingTimer = setInterval(keep, 20_000);
+    }
     const outcome: RunOutcome = await executeRun({
       id, model: d.resolveModel(cfg.project.model), streamFn: d.streamFn, tools,
       systemPrompt: systemPrompt(cfg.project, cfg.rules, cfg.rulesHash, memoryText(d)),
@@ -225,9 +239,21 @@ export function makeRunFn(d: SessionDeps): (lane: string, first: InboundItem[], 
         },
       },
       onHandled: d.onHandled, signal: d.signal,
+      onTool: () => { toolCalls++; },
+      // "Working..." without a message: the typing EDU is ephemeral, so the owner sees liveness and the room window keeps
+      // the real content (2026-12-09). Refreshed every 20 s while the run lasts, cleared when it ends.
+      onTypingRoom: (room) => {
+        const keep = () => { void d.matrix.typing?.(room, true, 40_000).catch(() => {}); };
+        keep();
+        typingTimer = setInterval(keep, 20_000);
+        typingRoom = room;
+      },
       onOwnerArrived: () => { acked = false; },
     });
+    if (typingTimer) clearInterval(typingTimer);
+    if (typingRoom) void d.matrix.typing?.(typingRoom, false).catch(() => {});
     const over = d.spend.refusal(dailyCost, projectDailyCost);
+    // (toolCalls is declared beside the run deps; this line keeps the two close enough to read together.)
     if (outcome.status === "limit" && outcome.limit && over) await noticeCeiling(d, over);
     // A run cut by a cap ends mid-thought, and the next run starts from the ledger without the question it was about to
     // ask: write that down here, so the next run reads it instead of re-deriving it and asking again (issue #81).

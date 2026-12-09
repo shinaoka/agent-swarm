@@ -53,7 +53,24 @@ export function isNothingToDo(body: string): boolean {
   return !/[?]|https?:\/\/|[0-9a-f]{7,}/.test(t);
 }
 
-export type SendVerdict = { ok: true } | { ok: false; kind: "duplicate" | "acknowledgement" | "nothing_to_do"; reason: string };
+
+/**
+ * A promise in place of an answer: "確認して答えます", "I'll check and report back". The owner reads it as a reply and gets
+ * nothing. The languages are the ones this swarm speaks; the structural half of the check is in `check` below (a promise
+ * after a run that called no tool is not sent).
+ */
+const PROMISE = /(?:確認(?:して|の上|後|いたします|します)[^\n]{0,20}(?:答え|返信|報告|お伝え)|調べ(?:て|ます)[^\n]{0,20}(?:答え|報告|お伝え)|(?:あとで|後で|改めて)[^\n]{0,12}(?:答え|報告|お伝え)|\b(?:i(?:'| wi)ll|let me|we(?:'| wi)ll)\s+(?:check|look into|investigate|verify|confirm|dig into)\b|\b(?:checking|looking into|investigating|verifying)\b[^\n]{0,24}\b(?:will|and)\b[^\n]{0,16}\b(?:report|answer|reply|confirm)|我(?:去|会)?(?:确认|查)(?:一下)?[^\n]{0,16}(?:回复|答复|报告)|확인(?:하고|한 뒤)[^\n]{0,16}(?:답변|보고|알려))/i;
+
+/** Whether the message is nothing but an announcement that a check is coming (no result, no number, no link). */
+export function isPromise(body: string): boolean {
+  const t = withoutMentions(body).replace(/\s+/g, " ").trim();
+  if (!t || t.length > 400) return false;
+  if (!PROMISE.test(t)) return false;
+  // A promise that also carries a finding is a report, not a promise.
+  return !/[?]|https?:\/\/|[0-9a-f]{7,}|\d{2,}/.test(t);
+}
+
+export type SendVerdict = { ok: true } | { ok: false; kind: "duplicate" | "acknowledgement" | "nothing_to_do" | "promise"; reason: string };
 
 /**
  * What an agent may send. Two refusals, both returned to the model as the tool's answer (nothing is posted):
@@ -64,7 +81,7 @@ export class SendGuard {
   private recent = new Map<string, Array<{ at: number; text: string }>>();
   constructor(private o: { clock?: Clock; windowMs?: number } = {}) {}
 
-  check(m: { roomId: string; threadRoot?: string; body: string; mentions: string[] }): SendVerdict {
+  check(m: { roomId: string; threadRoot?: string; body: string; mentions: string[]; toolsSince?: number }): SendVerdict {
     const now = (this.o.clock ?? systemClock)().getTime();
     const windowMs = this.o.windowMs ?? 30 * 60_000;
     const key = `${m.roomId}|${m.threadRoot ?? ""}`;
@@ -74,6 +91,9 @@ export class SendGuard {
     if (text && list.some((x) => x.text === text)) return { ok: false, kind: "duplicate", reason: "not sent: you already sent this very message here. Do not repeat a status; say something new or nothing." };
     if (isNothingToDo(m.body)) {
       return { ok: false, kind: "nothing_to_do", reason: "not sent: the message says there is nothing to do. Say nothing instead — the owner and the colleagues do not need a report that reports nothing." };
+    }
+    if (isPromise(m.body) && (m.toolsSince ?? 1) === 0) {
+      return { ok: false, kind: "promise", reason: "not sent: it announces a check instead of carrying its result, and this run has not called a tool since the message it answers. Call the tool, then answer in one message — or say nothing." };
     }
     if (m.mentions.some((id) => ["superagent", "lead", "worker"].includes(agentKind(id))) && isAcknowledgement(m.body)) {
       return { ok: false, kind: "acknowledgement", reason: "not sent: an acknowledgement, thanks or \"noted\" to a colleague wakes it for nothing. Mention a colleague only with an action or a question; otherwise send nothing." };

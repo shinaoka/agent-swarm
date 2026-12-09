@@ -298,6 +298,14 @@ export class AppserviceMatrix implements MatrixPort {
   }
 
   /** Send a text message. `m.mentions` is always set from the request, never inferred from a reply. */
+  /**
+   * The typing indicator: an ephemeral EDU, so it shows "… is typing" in the client without a message in the history and
+   * without costing any agent context (the room window is 12 messages). `timeout` is what the server keeps it for.
+   */
+  async typing(roomId: string, typing: boolean, timeoutMs = 40_000): Promise<void> {
+    await this.request("PUT", `/_matrix/client/v3/rooms/${enc(roomId)}/typing/${enc(this.o.userId)}`, { query: { user_id: this.o.userId }, body: { typing, timeout: timeoutMs } });
+  }
+
   async send(req: SendRequest): Promise<{ eventId: string }> {
     const as = req.sender ?? this.o.userId;
     if (!this.inNamespace(as)) throw new Error(`appservice: ${as} is not in the namespace of this registration`);

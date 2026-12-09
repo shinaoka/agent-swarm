@@ -598,11 +598,13 @@ export class LeadDaemon {
     }
     const id = `run-${stamp(this.clock()).replace(/[-:TZ]/g, "")}-${++this.counter}`;
     let replies = 0;
+    let toolCalls = 0;
+    let leadTypingTimer: ReturnType<typeof setInterval> | undefined;
     const roomOf = first.find((i) => i.roomId)?.roomId;
     const scratchDir = join(this.o.stateDir, "scratch", id);
     ensureDir(scratchDir);
     const ctx: LeadContext = {
-      cfg, memory: this.memory, ledger: this.ledger, matrix: this.o.matrix, threadLog: this.threadLog, clock: this.clock, runId: id, thread, replyRoom: roomOf, dmRoom: first.find((i) => i.dm)?.roomId, schedules: this.book, guard: this.guard,
+      cfg, memory: this.memory, ledger: this.ledger, matrix: this.o.matrix, threadLog: this.threadLog, clock: this.clock, runId: id, thread, replyRoom: roomOf, dmRoom: first.find((i) => i.dm)?.roomId, schedules: this.book, guard: this.guard, toolCalls: () => toolCalls,
       actor: `lead:${this.lead.id}`, workRoom: this.lead.workRoom ?? cfg.project.matrix.workRoom, workerAlive: this.world.workerAlive ? async (n: string) => !!(await this.world.workerAlive!(n)) : undefined,
       // Bound: a method reference would lose the client's `this` (`this.call is not a function`, issue #33).
       ...(this.o.workers?.leadWorkerRecords ? { workerRecords: () => this.o.workers!.leadWorkerRecords!() } : {}),
@@ -638,6 +640,12 @@ export class LeadDaemon {
       onOwnerReply: () => { replies++; },
     };
     const started = this.clock();
+    // The typing indicator in the room the lead was woken in (ephemeral: no message, no context cost).
+    if (roomOf) {
+      const keep = () => { void this.o.matrix.typing?.(roomOf, true, 40_000).catch(() => {}); };
+      keep();
+      leadTypingTimer = setInterval(keep, 20_000) as unknown as ReturnType<typeof setInterval>;
+    }
     const outcome = await executeRun({
       id, model: this.resolve(this.lead.model), streamFn: this.o.streamFn, tools: buildLeadTools(ctx),
       systemPrompt: leadPrompt(cfg.project, this.lead, cfg.rules, cfg.rulesHash, memoryText({ memory: this.memory })),
@@ -651,12 +659,15 @@ export class LeadDaemon {
       ...(cfg.project.custom?.reasoningEffort ? { reasoningEffort: cfg.project.custom.reasoningEffort } : {}),
       ...(cfg.project.handoffNudge ? { handoffStale: () => { const m = this.memory.mtime("handoff.md"); return m > 0 && m < started.getTime(); } } : {}),
       maxTurns: cfg.project.budget.turnsPerRun,
+      onTool: () => { toolCalls++; },
       onCost: (c) => this.spend.add(c), costOf: costFnFor(cfg.project.custom),
       halt: () => undefined, // the cost ceiling does not halt a run
       transcriptPath: this.memory.path(this.memory.transcriptPath(id)),
       answers: { sends: () => replies, fallback: (item, text) => this.reply(item, text) },
       onHandled: (items) => this.markHandled(items), signal: this.abort.signal,
     });
+    if (leadTypingTimer) clearInterval(leadTypingTimer);
+    if (roomOf) void this.o.matrix.typing?.(roomOf, false).catch(() => {});
     const over = this.spend.refusal(dailyCost, projectDailyCost);
     if (outcome.status === "limit" && outcome.limit && over) await (over.scope === "project" ? this.noticeProjectCeiling(over.message) : this.noticeAgentCeiling(over.message));
     // Same as the superagent's run: a cap cuts the run mid-thought, and the next one must not re-ask what this one was

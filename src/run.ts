@@ -92,6 +92,10 @@ export interface RunOptions {
   answers?: { sends: () => number; fallback: (item: InboundItem, text: string) => Promise<void> };
   /** Called with the items that have been answered; their thread cursor may move. */
   onHandled?: (items: InboundItem[]) => void;
+  /** Called after each tool execution: the run's own count, which the promise guard reads (a promise after zero tools). */
+  onTool?: () => void;
+  /** The room to show the typing indicator in while the run works (an ephemeral EDU: no message, no context cost). */
+  onTypingRoom?: (roomId: string) => void;
   onOwnerArrived?: () => void;
   signal?: AbortSignal;
   now?: () => number;
@@ -168,7 +172,7 @@ export async function executeRun(o: RunOptions): Promise<RunOutcome> {
       const t = (m.content as any[]).filter((c) => c.type === "text").map((c) => c.text).join("");
       if (t) out.finalText = t;
     }
-    if (e.type === "tool_execution_end") { out.tools.push({ name: e.toolName, ok: !e.isError }); settle(); }
+    if (e.type === "tool_execution_end") { out.tools.push({ name: e.toolName, ok: !e.isError }); o.onTool?.(); settle(); }
   };
 
   /** Owner events with a send to the owner's room after they reached the context are answered: handled. */

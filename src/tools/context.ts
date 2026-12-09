@@ -33,6 +33,8 @@ export class NotAvailableYet extends Error {
 /** What the tools every role shares need. */
 export interface SharedContext {
   cfg: LoadedConfig;
+  /** Tool calls made in this run so far: a message that only announces a check is refused while it is 0 (see SendGuard). */
+  toolCalls?: () => number;
   /** The lead's work room, when the context is a lead's (the schedule tools tell the owner there). */
   workRoom?: string;
   memory: Memory;

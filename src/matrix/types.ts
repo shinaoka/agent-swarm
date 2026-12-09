@@ -39,6 +39,8 @@ export interface MatrixPort {
   /** Recent messages of a thread, oldest first, if the transport can tell. */
   readThread(roomId: string, threadRoot: string, limit: number): Promise<MatrixMessage[]>;
   send(req: SendRequest): Promise<{ eventId: string }>;
+  /** Show "… is typing" in a room while a run works: an ephemeral EDU, not a message (2026-12-09). */
+  typing?(roomId: string, typing: boolean, timeoutMs?: number): Promise<void>;
   /** Bring the transport up before the first `waitForMentions` (the appservice starts listening); absent for the others. */
   start?(): Promise<void>;
   stop?(): Promise<void>;
