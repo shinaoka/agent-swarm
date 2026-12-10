@@ -73,6 +73,9 @@ export function defaultResolveModel(spec: string, custom?: CustomModel): Model<a
 /** A lane with no result for this long is given back (a hung gate, model or tool). */
 const LANE_STUCK_MS = 20 * 60_000;
 
+/** A tick that runs this long is a hung call, not work: the next tick goes on without it (see `tickSafe`). */
+const TICK_DEADLINE_MS = 5 * 60_000;
+
 /**
  * A colleague's message is read with the next one: no run starts within this window of the lane's previous run. Two
  * minutes was not enough — measured 2026-12-04, 588 of ~830 runs in eight hours were woken by a colleague's `ask`, most
@@ -664,7 +667,12 @@ export class Daemon {
       return;
     }
     this.ticking = true;
-    try {
+    // A tick that waits for ever on one call (a socket that never answers) stopped every tick after it: 1122 "skipped" lines
+    // in one night on 2026-12-10, and the scheduler, the request sweep and the lease notices with it. The tick is bounded;
+    // the call that hangs keeps its socket and the next tick goes on.
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    const bounded = new Promise<"timeout">((r) => { deadline = setTimeout(() => r("timeout"), TICK_DEADLINE_MS); deadline.unref?.(); });
+    const run = (async () => {
       this.reloadConfig();
       await this.scheduler.tick();
       // A request nobody picked up is woken here, whatever path missed it: the lane is idle and a request has waited more
@@ -676,11 +684,11 @@ export class Daemon {
         this.dispatchWake = false; // the sweep is authoritative: an old flag must not swallow the wake
         this.wakeDispatch(`${waiting.length} worker request(s) waited more than two minutes`);
       }
-    } catch (e) {
-      this.log(`tick: ${(e as Error).message}`);
-    } finally {
-      this.ticking = false;
-    }
+    })();
+    const raced = await Promise.race([run.then(() => "done" as const), bounded]).catch((e) => { this.log(`tick: ${(e as Error).message}`); return "done" as const; });
+    if (deadline) clearTimeout(deadline);
+    if (raced === "timeout") this.log(`tick: it has run for ${Math.round(TICK_DEADLINE_MS / 60_000)} minutes without finishing; the next tick goes on without it`);
+    this.ticking = false;
   }
 
   /** Stop the App-token refresher (the daemon's stop path). */
