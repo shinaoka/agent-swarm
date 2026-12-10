@@ -22,6 +22,8 @@ export interface PrMeta {
   body?: string;
   /** Issues GitHub will close when the PR merges, as `owner/name#n`. Absent when the source does not say. */
   closes?: string[];
+  /** The base branch the PR targets: "base is #2329" was a wrong claim about a PR based on main (#89). */
+  base?: string;
 }
 export interface IssueMeta {
   repo: string; number: number; title: string; url: string;
@@ -195,7 +197,7 @@ function rollup(items: any[] | undefined): PrMeta["checks"] {
   return pending ? "pending" : "success";
 }
 
-const PR_FIELDS = "number,title,url,state,isDraft,headRefOid,mergeCommit,author,labels,reviewDecision,statusCheckRollup,comments,updatedAt,closingIssuesReferences,mergedBy,mergedAt,reviews,body";
+const PR_FIELDS = "number,title,url,state,isDraft,headRefOid,mergeCommit,author,labels,reviewDecision,statusCheckRollup,comments,updatedAt,closingIssuesReferences,mergedBy,mergedAt,reviews,body,baseRefName";
 const ISSUE_FIELDS = "number,title,url,state,stateReason,author,labels,comments,updatedAt,body,assignees";
 
 export const toPr = (repo: string, j: any): PrMeta => ({
@@ -210,6 +212,7 @@ export const toPr = (repo: string, j: any): PrMeta => ({
   // The body is kept: a project that posts its verdict as a review (`VERDICT: APPROVE`) must not be asked for a second copy
   // as a comment (#44).
   ...(typeof j.body === "string" ? { body: j.body } : {}),
+  ...(typeof j.baseRefName === "string" ? { base: j.baseRefName } : {}),
   ...(Array.isArray(j.reviews) && j.reviews.length ? { reviews: j.reviews.map((r: any) => ({ author: r?.author?.login ?? "", state: String(r?.state ?? ""), commit: r?.commit?.oid ?? "", at: String(r?.submittedAt ?? ""), body: String(r?.body ?? "") })) } : {}),
   closes: Array.isArray(j.closingIssuesReferences) ? j.closingIssuesReferences.map((c: any) => `${c.repository?.nameWithOwner ?? repo}#${c.number}`) : undefined,
 });

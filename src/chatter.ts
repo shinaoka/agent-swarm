@@ -70,6 +70,20 @@ export function isPromise(body: string): boolean {
   return !/[?]|https?:\/\/|[0-9a-f]{7,}|\d{2,}/.test(t);
 }
 
+/**
+ * A pre-acknowledgement: "渡します", "I'll pass it on", "receive → hand over". Measured 2026-12-10: almost every owner
+ * instruction got one of these followed by the result, doubling the owner's room without adding a fact (issue #89).
+ */
+const PRE_ACK = /^[\s\S]{0,200}?(?:(?:お)?(?:渡し|お伝え|対応|確認|進め|共有)(?:ます|します|いたします)|(?:i(?:'| )?ll|we(?:'| )?ll|let me)\s+(?:pass|hand|forward|relay|take|handle|check|share)\b[\s\S]{0,60}?\b(?:to|with|it|on)\b)/i;
+
+/** Whether the message is only an announcement that something is about to be handed on (no result, no question). */
+export function isPreAcknowledgement(body: string): boolean {
+  const t = withoutMentions(body).replace(/\s+/g, " ").trim();
+  if (!t || t.length > 300) return false;
+  if (!PRE_ACK.test(t)) return false;
+  return !/[?]|https?:\/\/|[0-9a-f]{7,}|\d{2,}|\n/.test(t);
+}
+
 export type SendVerdict = { ok: true } | { ok: false; kind: "duplicate" | "acknowledgement" | "nothing_to_do" | "promise"; reason: string };
 
 /**
@@ -89,6 +103,9 @@ export class SendGuard {
     const list = (this.recent.get(key) ?? []).filter((x) => now - x.at < windowMs);
     this.recent.set(key, list);
     if (text && list.some((x) => x.text === text)) return { ok: false, kind: "duplicate", reason: "not sent: you already sent this very message here. Do not repeat a status; say something new or nothing." };
+    if (isPreAcknowledgement(m.body)) {
+      return { ok: false, kind: "nothing_to_do", reason: "not sent: this only announces the hand-off. Post one message after it is done, with the step ids — the owner reads a result, not a receipt." };
+    }
     if (isNothingToDo(m.body)) {
       return { ok: false, kind: "nothing_to_do", reason: "not sent: the message says there is nothing to do. Say nothing instead — the owner and the colleagues do not need a report that reports nothing." };
     }

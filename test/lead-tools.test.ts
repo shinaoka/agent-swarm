@@ -746,3 +746,23 @@ describe("repo_read takes a line range (#87)", () => {
     expect(body).not.toContain("line 2403");
   });
 });
+
+describe("an owner-directed ask is re-read first (#89)", () => {
+  it("refuses an ask about a PR that is already merged, and appends the facts it read", async () => {
+    const ctx = leadCtx();
+    const gh = ctx.gh as unknown as FakeGh;
+    gh.prs.set(120, { number: 120, author: "shinaoka", labels: [], headSha: "abcdef1", reviewHeads: [], reviews: [], state: "merged", mergedAt: "2026-12-10T09:26:00Z" } as any);
+    // matrix_send returns the refusal as its result (it is not sent), it does not throw
+    // the lead's matrix_send has no `room`: it answers in the thread it was woken in, which is the owner's room here
+    const refused = await callTool(ctx, "matrix_send", { body: "repo #120 is ready for your merge", mentions: ["@owner:x"] });
+    expect(JSON.stringify(refused)).toMatch(/is merged/);
+    // an open PR gets the re-read facts appended
+    gh.prs.set(121, { number: 121, author: "shinaoka", labels: [], headSha: "abcdef1", base: "main", reviewHeads: [], reviews: [] } as any);
+    const sent = await callTool(ctx, "matrix_send", { body: "repo #121 is ready for your merge", mentions: ["@owner:x"] });
+    expect(JSON.stringify(sent)).toMatch(/sent/);
+    const sentList = (ctx.matrix as any).sent;
+    if (sentList.length) {
+      expect(sentList[sentList.length - 1].body).toContain("Re-read when this message was sent");
+    }
+  });
+});

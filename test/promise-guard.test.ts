@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isPromise } from "../src/chatter.js";
+import { isPreAcknowledgement, isPromise } from "../src/chatter.js";
 
 describe("a promise instead of an answer (2026-12-09)", () => {
   it("sees the promise in the languages the swarm speaks", () => {
@@ -22,5 +22,12 @@ describe("a promise instead of an answer (2026-12-09)", () => {
       "p392.2 build 12m, worker evo-w5 alive",
     ];
     for (const body of no) expect(isPromise(body), body).toBe(false);
+  });
+});
+
+describe("a pre-acknowledgement (#89)", () => {
+  it("is not sent: the owner reads the result, not the receipt", () => {
+    for (const body of ["渡します。", "lead に渡します", "I'll pass this to the lead", "対応します。"]) expect(isPreAcknowledgement(body), body).toBe(true);
+    for (const body of ["lead-koushi に渡しました: p101.1（#2334 のマージ待ち）", "対応しました: minisforum-w4 が起動、CI 14/14 緑", "Will the owner merge #2334?"]) expect(isPreAcknowledgement(body), body).toBe(false);
   });
 });

@@ -328,9 +328,18 @@ const NEEDS = Type.Optional(Type.String({ description: 'Required when `mentions`
  * stated need; a repeated message and an acknowledgement to a colleague are not sent), then it is sent and logged.
  * `answersOwner`: the message goes to the owner's conversation, so a refused repeat still counts as the answer given.
  */
-async function postChecked(ctx: Pick<SharedContext, "matrix" | "guard" | "threadLog" | "clock" | "cfg" | "onOwnerReply" | "toolCalls">, m: { roomId: string; threadRoot?: string; body: string; mentions: string[]; needs?: string }, answersOwner: boolean): Promise<string> {
+async function postChecked(ctx: Pick<SharedContext, "matrix" | "guard" | "threadLog" | "clock" | "cfg" | "onOwnerReply" | "toolCalls"> & { gh?: Partial<GithubApi> }, m: { roomId: string; threadRoot?: string; body: string; mentions: string[]; needs?: string }, answersOwner: boolean): Promise<string> {
   const r = resolveNeeds(m.mentions, m.needs);
   if ("error" in r) return r.error;
+  // A message to the owner that names a PR is checked against GitHub before it is sent, and against what the owner already
+  // decided (#89): a stale "ready for your merge", or a question already answered, is worse than no message.
+  if (answersOwner && ctx.gh?.pr && m.roomId === ctx.cfg.project.matrix.ownerRoom) {
+    const decided = ownerAlreadyDecided(ctx as any, m.body);
+    if (decided) return `not sent: ${decided} Act on that decision, or quote the event id when you need to say what changed.`;
+    const checked = await checkOwnerAsk(ctx as any, m.body);
+    if (checked.refuse) return `not sent: ${checked.refuse}`;
+    if (checked.facts) m = { ...m, body: `${m.body}\n\n${checked.facts}` };
+  }
   const v = ctx.guard?.check({ roomId: m.roomId, threadRoot: m.threadRoot, body: m.body, mentions: m.mentions, ...(ctx.toolCalls ? { toolsSince: ctx.toolCalls() } : {}) });
   if (v && !v.ok) {
     if (answersOwner && v.kind === "duplicate") ctx.onOwnerReply();
@@ -906,6 +915,60 @@ function contributorTool(ctx: ToolContext): AgentTool<any> {
     });
 }
 
+/**
+ * A decision the owner already gave about this PR, found in the owner's own words in this room (#89: tenferro-rs #3008 was
+ * released by the owner, and the superagent still asked for the merge permission again). The search is over the recent
+ * owner messages in the room the answer goes to; a hit is quoted so the message can cite it instead of asking again.
+ */
+function ownerAlreadyDecided(ctx: Pick<ToolContext, "cfg" | "threadLog" | "clock">, body: string): string | undefined {
+  const m = [...body.matchAll(/(?<![\w./-])([A-Za-z0-9_.-]+)\s*#(\d+)/g)]
+    .map((x) => ctx.cfg.project.repositories.find((r) => r.split("/")[1] === x[1]))
+    .filter((r): r is string => !!r);
+  if (!m.length) return undefined;
+  const asking = /(?:merge|マージ|進め|どうします|いかが|ご判断|許可|承認)[^\n]{0,20}(?:ください|ますか|しますか|でしょうか)|\?/.test(body);
+  if (!asking) return undefined;
+  const recent = ctx.threadLog.read(`room:${ctx.cfg.project.matrix.ownerRoom}`, undefined, 200).filter((e) => e.from === "owner");
+  for (const e of recent) {
+    const t = (e.body ?? "").replace(/\s+/g, " ");
+    if (!new RegExp(`#${m[0].split("#")[1]}\b`).test(t)) continue;
+    if (/(merge|マージ|進めて|進めさせて|委任| hold .*解除|解除します|承認|approve)/i.test(t)) {
+      return `the owner already decided about this on ${new Date(e.timestampMs).toISOString()}: "${t.slice(0, 200)}" (${e.eventId}).`;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The facts an owner-directed message must not be wrong about (issue #89). A message that names `repo#N` and asks the owner
+ * to act is checked against GitHub at send time, and refused when the PR is already merged or closed, or when the head it
+ * names is no longer the head. The fetched facts are appended, time-stamped, so the owner reads what the program saw rather
+ * than the model's memory of it. A repository that cannot be resolved is left alone: an ask about something this program
+ * cannot read is not a lie about GitHub.
+ */
+async function checkOwnerAsk(ctx: { gh: Partial<GithubApi>; cfg: ToolContext["cfg"]; clock: ToolContext["clock"] }, body: string): Promise<{ refuse?: string; facts?: string }> {
+  const names: Array<{ repo: string; n: number }> = [...body.matchAll(/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)/g)].map((m) => ({ repo: m[1], n: Number(m[2]) }));
+  // A bare `name #N` is how the agents write it: resolve the name against the project's repositories by its last segment.
+  for (const m of body.matchAll(/(?<![\w./-])([A-Za-z0-9_.-]+)\s*#(\d+)/g)) {
+    const hit = ctx.cfg.project.repositories.find((r: string) => r.split("/")[1] === m[1]);
+    if (hit) names.push({ repo: hit, n: Number(m[2]) });
+  }
+  const uniq = [...new Map(names.map((x) => [`${x.repo}#${x.n}`, x])).values()].slice(0, 3);
+  if (!uniq.length) return {};
+  const lines: string[] = [];
+  for (const { repo, n } of uniq) {
+    const pr = await ctx.gh.pr!(repo, n).catch(() => undefined);
+    if (!pr) continue;
+    if (pr.state !== "open") return { refuse: `${repo}#${n} is ${pr.state}${pr.mergedAt ? ` (merged ${pr.mergedAt})` : ""} at ${ctx.clock().toISOString()}; re-read it with gh action=pr — an ask about a closed PR is stale, and a merge it names has already happened` };
+    const named = body.match(/\b([0-9a-f]{7,40})\b/g)?.map((x) => x.toLowerCase()) ?? [];
+    if (named.length && !named.some((x) => pr.headSha.toLowerCase().startsWith(x) || x.startsWith(pr.headSha.toLowerCase()))) {
+      return { refuse: `${repo}#${n}'s head is ${pr.headSha.slice(0, 10)}, and the message names ${named.slice(0, 3).join(", ")}: the head moved, so re-read the PR and say what you mean about the new head` };
+    }
+    lines.push(`- ${repo}#${n} at ${ctx.clock().toISOString()}: state ${pr.state}, head ${pr.headSha.slice(0, 10)}, base ${pr.base ?? "?"}, checks ${pr.checks}${pr.reviewDecision ? `, review ${pr.reviewDecision}` : ""}`);
+  }
+  if (!lines.length) return { facts: `(re-read at ${ctx.clock().toISOString()}: none of the PRs named above could be read)` };
+  return { facts: `Re-read when this message was sent (the program's facts, not memory):\n${lines.join("\n")}` };
+}
+
 function matrixAndGh(ctx: ToolContext): AgentTool<any>[] {
   const tools: AgentTool<any>[] = [];
   tools.push(
@@ -943,6 +1006,8 @@ function matrixAndGh(ctx: ToolContext): AgentTool<any>[] {
         // A reply to a message the owner wrote at the top level stays at the top level: threading it on that message would
         // show the message in the timeline and again as the thread's root (what looks like a duplicate).
         if (thread && !ctx.inThread && !ctx.colleagueThread && ctx.thread === thread && ctx.wokenRoom === room) thread = undefined;
+        // Before a message that asks the owner to act, the facts it names are re-read from GitHub (#89: a message said "ready
+        // for your merge" for a PR carrying another PR's commits, and one asked for a merge that had already happened).
         // An answer posted to the owner's room is an answer, whatever word the model chose for it.
         const answersOwner = ownerRoomCheck;
         const text = await postChecked(ctx, { roomId: room, threadRoot: thread, body: a.body, mentions, needs: a.needs }, answersOwner);
