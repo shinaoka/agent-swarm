@@ -1,4 +1,4 @@
-import { readdirSync, rmSync, statSync } from "node:fs";
+import { readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { StreamFn } from "@mariozechner/pi-agent-core";
 import { Model } from "@mariozechner/pi-ai";
@@ -15,6 +15,7 @@ import { buildDigest } from "./ledger/digest.js";
 import { loadKinds } from "./ledger/kinds.js";
 import { Ledger } from "./ledger/ledger.js";
 import { leadLedgers } from "./ledger/peers.js";
+import { LedgerView } from "./ledger/ledger.js";
 import { stallCheck } from "./ledger/stall.js";
 import { MatrixPort, Mention } from "./matrix/types.js";
 import { agentKind } from "./matrix/wake.js";
@@ -624,6 +625,38 @@ export class Daemon {
     void this.feedLoop();
   }
 
+  /**
+   * Tell the owner when a machine lease starts or ends (issue #90). The leases come from the leads' ledgers, so this is a
+   * comparison of what is open now with what was open at the last tick — one message per transition, never a repeat.
+   */
+  private async noticeLeases(): Promise<void> {
+    const path = join(this.o.stateDir, "leases.json");
+    let seen: Record<string, string> = {};
+    try { seen = JSON.parse(readFileSync(path, "utf8")) as Record<string, string>; } catch { /* first tick */ }
+    const now: Record<string, string> = {};
+    // The leads' ledgers are already mounted read-only as this ledger's peers: no path is guessed here.
+    for (const p of this.ledger.peerViews()) {
+      try { for (const l of p.leases()) now[`${l.machine}|${p.scope.replace(/^lead:/, "")}|${l.step}`] = l.title; } catch { /* a lead whose ledger cannot be read holds no lease we know of */ }
+    }
+    const started = Object.keys(now).filter((k) => !(k in seen));
+    const ended = Object.keys(seen).filter((k) => !(k in now));
+    for (const k of started) {
+      const [machine, lead, step] = k.split("|");
+      await this.tellOwner(`machine lease: ${machine} is held by ${lead} ${step} (${now[k]}) — no other worker is placed there until it ends.`).catch((e) => this.log(`could not tell the owner about the lease: ${e}`));
+    }
+    for (const k of ended) {
+      const [machine, lead, step] = k.split("|");
+      await this.tellOwner(`machine lease: ${machine} is free again (${lead} ${step} ended).`).catch((e) => this.log(`could not tell the owner the lease ended: ${e}`));
+    }
+    try { writeFileSync(path, JSON.stringify(now)); } catch (e) { this.log(`could not record the leases: ${e}`); }
+  }
+
+  /** One line to the owner's room: the program's own note, not a run's message. */
+  private async tellOwner(body: string): Promise<void> {
+    const m = this.cfg.project.matrix;
+    await this.o.matrix.send({ roomId: m.ownerRoom, body, mentions: [m.ownerId] });
+  }
+
   /** One tick at a time: a tick that outlasts the interval is not joined by another (two settles would race). */
   async tickSafe(): Promise<void> {
     if (this.ticking) {
@@ -636,6 +669,8 @@ export class Daemon {
       await this.scheduler.tick();
       // A request nobody picked up is woken here, whatever path missed it: the lane is idle and a request has waited more
       // than two minutes (issue #54 — a coalesced wake could leave the queue looking stuck until someone called dispatch_wake).
+      // A machine lease starts and ends without a model run: the owner hears it in one line each (issue #90).
+      await this.noticeLeases();
       const waiting = this.requests.pending().filter((r) => !r.answeredAt && this.clock().getTime() - Date.parse(r.at || "") > 2 * 60_000);
       if (waiting.length && !this.lanes.isBusy(DISPATCH_LANE)) {
         this.dispatchWake = false; // the sweep is authoritative: an old flag must not swallow the wake

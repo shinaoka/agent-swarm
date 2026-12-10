@@ -8,6 +8,7 @@ import { Dispatcher, withLeadDetails } from "../src/dispatcher/dispatcher.js";
 import { OwnerSurfaceError, OwnerUnreachable } from "../src/dispatcher/koushi-owner.js";
 import { declareProcess, resetProcessRole } from "../src/dispatcher/process.js";
 import { Approvals, WorkerBook } from "../src/dispatcher/state.js";
+import { Ledger } from "../src/ledger/ledger.js";
 import { FakeAgentd, FakeOwner } from "./dispatcher-fakes.js";
 import { DISPATCH_BASE as BASE, tmp } from "./helpers.js";
 
@@ -370,5 +371,44 @@ describe("a tail for a slot whose record is gone (#79)", () => {
     agentd.running.set("ghost-w1", { machine: "evo", kind: "claude" });
     const v = await d.handle("superagent", "worker_tail", { name: "ghost-w1", lines: 30 });
     expect(v).toMatchObject({ outcome: "granted", result: "screen of ghost-w1" });
+  });
+});
+
+describe("a machine lease (#90)", () => {
+  // a lead whose ledger declares a measurement step that needs evo2 to itself
+  const withLease = async (o: { park?: boolean } = {}) => {
+    const mem = join(stateDir, "mem-lead-a");
+    mkdirSync(join(mem, "tasks"), { recursive: true });
+    const l = new Ledger(mem, () => new Date("2026-12-10T09:00:00Z"), { scope: "lead:a" });
+    l.createPlan({ title: "measure", steps: [{ title: "p298.3 six cells", exclusive_machine: "evo", done_when: { type: "tag_exists", repo: "org/repo-a", tag: "v1" } }] }, "lead:a");
+    if (o.park) l.setState("p1.1", "parked", { actor: "lead:a", reason: "waiting", review_at: "2026-12-11T00:00:00Z" });
+    const c = parseDispatch(`${BASE}\n[lead.lead-a]\nrepos = ["org/repo-a"]\nmemory = "${mem}"\n`, { home: HOME });
+    d = new Dispatcher({ cfg: c, owner, agentd, book: new WorkerBook(stateDir), approvals, home: HOME });
+    return mem;
+  };
+
+  it("refuses another worker on the leased machine, naming the lease", async () => {
+    await withLease();
+    const v = await spawn({ lead: "lead-a", step: "other", repos: ["org/repo-a"] });
+    expect(v).toMatchObject({ outcome: "refused", reason: "machine_leased" });
+    expect((v as any).message).toContain("leased by lead-a p1.1");
+  });
+
+  it("starts the holder's worker once the machine is idle, and refuses it while others run there", async () => {
+    await withLease();
+    // a worker already running on the machine from another step
+    book.add({ name: "w9", kind: "claude", caller: "superagent", machine: "evo", profileId: "p9", slot: "@w9:x", cwd: "/w/w9", startedAt: new Date().toISOString(), step: "old" } as any);
+    const busy = await spawn({ lead: "lead-a", step: "p1.1", repos: ["org/repo-a"] });
+    expect(busy).toMatchObject({ outcome: "refused", reason: "machine_busy" });
+    expect((busy as any).message).toContain("w9");
+    // the machine is idle: the lease-holding step starts
+    book.update("w9", { endedAt: new Date().toISOString() } as any);
+    const ok = await spawn({ lead: "lead-a", step: "p1.1", repos: ["org/repo-a"] });
+    expect(ok).toMatchObject({ outcome: "granted" });
+  });
+
+  it("a parked step releases the machine", async () => {
+    await withLease({ park: true });
+    expect(await spawn({ lead: "lead-a", step: "other", repos: ["org/repo-a"] })).toMatchObject({ outcome: "granted" });
   });
 });

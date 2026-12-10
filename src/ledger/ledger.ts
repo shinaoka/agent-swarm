@@ -24,6 +24,8 @@ export interface StepInput {
   artifacts?: Artifact[];
   parent?: string;
   lane?: string;
+  /** The machine this step needs to itself (issue #90): see `Step.exclusive_machine`. */
+  exclusive_machine?: string;
   extra?: Record<string, unknown>;
   requested_by?: { from: string; event: string };
   delegated_by?: { from: string; event: string };
@@ -81,6 +83,17 @@ export class LedgerView {
   plans(): Plan[] { return [...this.plansM.values()]; }
   plan(id: string): Plan | undefined { return this.plansM.get(id); }
   step(id: string): Step | undefined { return this.stepsM.get(id); }
+
+  /**
+   * The machine leases this ledger holds: a step that names an `exclusive_machine` and is still open (not done, dropped or
+   * parked — a park is the owner saying "no action until then", and it releases the machine). `since` is the caller's
+   * business: the ledger knows the step, not when its worker started.
+   */
+  leases(): Array<{ machine: string; step: string; title: string; owner: string; state: StepState }> {
+    return this.steps()
+      .filter((s) => s.exclusive_machine && s.state !== "done" && s.state !== "dropped" && s.state !== "parked")
+      .map((s) => ({ machine: s.exclusive_machine!, step: s.id, title: s.title, owner: s.owner, state: s.state }));
+  }
   steps(filter: { plan?: string; state?: StepState } = {}): Step[] {
     return [...this.stepsM.values()].filter((s) => (!filter.plan || s.plan === filter.plan) && (!filter.state || s.state === filter.state));
   }
@@ -287,6 +300,11 @@ export class Ledger extends LedgerView {
     const step: Partial<Step> & Pick<Step, "id" | "plan" | "title" | "after" | "done_when"> = {
       id, plan, title: s.title, notes: s.notes ?? s.detail ?? "", after, done_when, owner: s.owner ?? s.owner_of_step ?? "", artifacts: s.artifacts ?? [],
     };
+    if (s.exclusive_machine !== undefined) {
+      const m = String(s.exclusive_machine).trim();
+      if (!m || /\s/.test(m)) throw new LedgerError(`exclusive_machine must be a machine name, not ${JSON.stringify(s.exclusive_machine)}`);
+      (step as any).exclusive_machine = m;
+    }
     for (const k of ["kind", "handle", "parent", "lane", "extra", "requested_by", "delegated_by", "planned_start", "planned_end"] as const) if (s[k] !== undefined) (step as any)[k] = s[k];
     if (instruction) step.instruction = instruction;
     return { type: "step_added", step, actor: "" } as NewEvent;

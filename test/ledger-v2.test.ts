@@ -696,3 +696,15 @@ describe("a published crate with no tag at its commit (#76)", () => {
     expect(l.step(q)!.state).not.toBe("done");
   });
 });
+
+describe("a machine lease (#90)", () => {
+  it("is open while the step is, and released by done, parked or dropped", () => {
+    const l = new Ledger(tmp(), () => T0, { scope: "lead:demo" });
+    l.createPlan({ title: "m", steps: [{ title: "measure", exclusive_machine: "evo2", done_when: { type: "tag_exists", repo: "org/repo", tag: "v1" } }] }, "lead:demo");
+    expect(l.leases()).toMatchObject([{ machine: "evo2", step: "p1.1", title: "measure" }]);
+    l.setState("p1.1", "parked", { actor: "lead:demo", reason: "waiting", review_at: new Date(T0.getTime() + 86_400_000).toISOString() });
+    expect(l.leases()).toEqual([]);
+    // a bad machine name is refused at plan time
+    expect(() => l.createPlan({ title: "n", steps: [{ title: "x", exclusive_machine: "two words", done_when: { type: "tag_exists", repo: "org/repo", tag: "v2" } }] }, "lead:demo")).toThrow(/exclusive_machine/);
+  });
+});

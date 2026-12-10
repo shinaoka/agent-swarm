@@ -4,12 +4,16 @@ import { join } from "node:path";
 import { DispatchConfig } from "./config.js";
 import { AgentdPort, PrepareReport } from "./agentd.js";
 import { OwnerPort, OwnerSurfaceError } from "./koushi-owner.js";
+import { LedgerView } from "../ledger/ledger.js";
 import { checkOwnership, checkSpawn, leadOf, refuse, Refusal, WorkerRecord } from "./rules.js";
 import { Verdict } from "./server.js";
 import { Approvals, WorkerBook } from "./state.js";
 import { Clock, systemClock } from "../util.js";
 
 /** Where slots live, under the home directory: the one tree the dispatcher may prepare. */
+/** A lease that outlives this is no lease: the machine goes back to the pool (issue #90's hard upper bound). */
+const LEASE_MAX_MS = 12 * 3600_000;
+
 const WORKERS_DIR = "projects/workers";
 
 const granted = (result: unknown): Verdict => ({ outcome: "granted", result });
@@ -139,6 +143,27 @@ export class Dispatcher {
     }
   }
 
+  /**
+   * The machine leases the leads hold (issue #90): a step that names an `exclusive_machine` and is still open. Read from
+   * the lead's own ledger, which the dispatcher already knows the path of, so nothing has to be told twice and a lease
+   * cannot be forgotten by the program that owns it. `since` is when the lease's first worker started, or now.
+   */
+  private leases(): Array<{ machine: string; lead: string; step: string; title: string; since: string; ageMs: number }> {
+    const now = this.clock();
+    const out: Array<{ machine: string; lead: string; step: string; title: string; since: string; ageMs: number }> = [];
+    for (const lead of Object.values(this.d.cfg.leads)) {
+      if (!lead.memory) continue;
+      let held: Array<{ machine: string; step: string; title: string }> = [];
+      try { held = new LedgerView(lead.memory, `lead:${lead.name}`).leases(); } catch { continue; }
+      for (const h of held) {
+        const first = this.d.book.list().filter((w) => w.lead === lead.name && w.step === h.step).map((w) => w.startedAt).sort()[0];
+        const since = first ?? now.toISOString();
+        out.push({ ...h, lead: lead.name, since, ageMs: now.getTime() - Date.parse(since) });
+      }
+    }
+    return out;
+  }
+
   private async prepare(): Promise<void> {
     await this.reconcile();
     await this.recover();
@@ -176,6 +201,21 @@ export class Dispatcher {
     decision = check();
     if (!decision.ok) return asVerdict(decision);
     const k = this.d.cfg.kinds[kind];
+    // A machine lease (issue #90): while a step that needs the machine to itself is open, nothing else is placed there,
+    // and the step's own worker starts only once the machine is idle of other work. The owner's approval is the one way
+    // past it; the superagent has none. An expired lease (LEASE_MAX_MS) stops blocking, so a forgotten one cannot hold a
+    // machine for ever.
+    const lease = this.leases().find((l) => l.machine === k.machine && l.ageMs <= LEASE_MAX_MS);
+    const holder = lease && lead && step && lease.lead === lead && lease.step === step;
+    if (lease && !holder && !approved) {
+      return asVerdict(refuse("machine_leased", `machine ${k.machine} is leased by ${lease.lead} ${lease.step} (${lease.title}) since ${lease.since}: it needs the machine to itself, so no other worker is placed there. Only the owner can override, with an approval token (approval: ...).`));
+    }
+    if (holder) {
+      const others = this.d.book.list().filter((w) => !w.endedAt && w.machine === k.machine && !(w.lead === lead && w.step === step));
+      if (others.length) {
+        return asVerdict(refuse("machine_busy", `machine ${k.machine} is leased to ${lead} ${step}, which needs it to itself: ${others.map((w) => w.name).join(", ")} still run${others.length === 1 ? "s" : ""} there. The lease starts when the machine is idle — wait for those turns to end (worker_kill ends one now) and ask again; nothing new is placed there meanwhile.`));
+      }
+    }
     let replacee: WorkerRecord | undefined;
     // One step, one live worker: a second worker for the same lead's step would work on the same branch twice.
     if (lead && step) {

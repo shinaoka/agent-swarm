@@ -46,6 +46,12 @@ export interface Step {
   parent?: string;
   /** The resource it ties up; two steps on one lane are not active at once. */
   lane?: string;
+  /**
+   * The machine this step needs to itself (a performance measurement): while the step is open the dispatcher places no
+   * other worker there, and the step's own worker is not reassigned. Ends when the step is done, parked or dropped, or
+   * after `LEASE_MAX_MS` (issue #90).
+   */
+  exclusive_machine?: string;
   /** Set by the program when a step was added because another lead asked (`upstream_request`). */
   requested_by?: { from: string; event: string };
   /** Set when the step carries out a hand-off from a colleague (the superagent): who handed it over and in which message. The owner's instruction, if any, is `instruction`. */

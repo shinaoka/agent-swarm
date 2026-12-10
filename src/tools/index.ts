@@ -44,6 +44,7 @@ const StepSchema = Type.Object({
   handle: opt(Type.Record(Type.String(), Type.Union([Type.String(), Type.Integer()]), { description: "what carries the step's state, e.g. {repo, pr}; the kind lists the fields" })),
   parent: opt(Type.String({ description: "the step this one serves: an id here, or sa:<id> in the superagent's ledger" })),
   lane: opt(Type.String({ description: "the resource it ties up; two steps on one lane are not active at once" })),
+  exclusive_machine: opt(Type.String({ description: "a machine this step needs to itself (a performance measurement): while the step is open the dispatcher places no other worker there, and the step's worker starts only when the machine is idle. Ends when the step is done, parked or dropped, after 12 h at most" })),
   artifacts: opt(Type.Array(Type.Record(Type.String(), Type.Unknown()))),
   extra: opt(Type.Record(Type.String(), Type.Unknown(), { description: "any other field you want to keep" })),
   planned_start: opt(Type.String()), planned_end: opt(Type.String()),
