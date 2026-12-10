@@ -119,6 +119,8 @@ export class Daemon {
   private threadLog: ThreadLog;
   /** The last time the dispatch lane was given a run: `dispatch_pending` reports it, so a lane that never runs is visible. */
   private lastDispatchRunAt?: string;
+  /** When the current tick started, so a lock that outlives the deadline is taken over rather than obeyed. */
+  private tickingSince?: number;
   private gh: GithubApi & GithubReader;
   private world: World;
   private ownerEventIds = new Set<string>();
@@ -662,11 +664,18 @@ export class Daemon {
 
   /** One tick at a time: a tick that outlasts the interval is not joined by another (two settles would race). */
   async tickSafe(): Promise<void> {
+    // The lock is taken over when it is older than the deadline: a tick whose await never returned must not turn every later
+    // tick into a no-op (2026-12-10: 1240 skipped lines and the scheduler, the sweep and the lease notices silently off).
+    const nowMs = this.clock().getTime();
     if (this.ticking) {
-      this.log("tick: the previous one is still running, skipped");
-      return;
+      if (nowMs - (this.tickingSince ?? nowMs) < TICK_DEADLINE_MS) {
+        this.log("tick: the previous one is still running, skipped");
+        return;
+      }
+      this.log(`tick: the previous one has not finished in ${Math.round(TICK_DEADLINE_MS / 60_000)} minutes; running this one anyway`);
     }
     this.ticking = true;
+    this.tickingSince = nowMs;
     // A tick that waits for ever on one call (a socket that never answers) stopped every tick after it: 1122 "skipped" lines
     // in one night on 2026-12-10, and the scheduler, the request sweep and the lease notices with it. The tick is bounded;
     // the call that hangs keeps its socket and the next tick goes on.
