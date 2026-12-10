@@ -713,3 +713,36 @@ describe("a PR close can be undone by the lead that made it (#82)", () => {
     await expect(callTool(ctx, "gh", { action: "reopen", repo: "org/repo-a", number: 5, kind: "issue" })).rejects.toThrow(/an issue is not reopened/);
   });
 });
+
+describe("a verdict is read from the comment, whatever the check says (#86, #88)", () => {
+  it("merges a head whose only verdict is the author's own comment, and refuses one whose verdict says REJECT", async () => {
+    const ctx = leadCtx({ merges: { merge: async () => "merged" } });
+    const gh = ctx.gh as unknown as FakeGh;
+    const verdictCheck = (state: string) => [{ name: "verdict at head", bucket: state, state: state.toUpperCase(), link: "" }];
+    (gh as any).protection = async () => ({ requiredChecks: ["verdict at head"], requiredApprovals: 0, conversationResolution: false });
+    (gh as any).issueKind = async () => "pr";
+    // an owner-authored PR whose APPROVE comment is written by the same account, while the check is red (#86)
+    gh.prs.set(95, { number: 95, author: "shinaoka", labels: ["xreview:done"], headSha: "abcdef1", reviewHeads: ["abcdef1"], reviews: [] } as any);
+    gh.comments.set(95, [{ author: "shinaoka", at: "2026-12-10T09:00:00Z", body: "Verdict: APPROVE\nBlocking: 0\nHead reviewed: abcdef1" }]);
+    (gh as any).prChecks = async () => verdictCheck("fail");
+    expect((await callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 95 })).content[0].text).toBe("merged");
+    // the check is green, but the verdict at the head says REJECT (#88)
+    gh.prs.set(96, { number: 96, author: "shinaoka", labels: [], headSha: "abcdef1", reviewHeads: ["abcdef1"], reviews: [] } as any);
+    gh.comments.set(96, [{ author: "shinaoka", at: "2026-12-10T09:12:00Z", body: "Verdict: REJECT\nBlocking: 1 — not reviewable\nHead reviewed: abcdef1" }]);
+    (gh as any).prChecks = async () => verdictCheck("pass");
+    const no = await callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 96 }).catch((e: Error) => e.message);
+    expect(String(no)).toMatch(/carries a reject verdict/);
+  });
+});
+
+describe("repo_read takes a line range (#87)", () => {
+  it("returns the asked lines, numbered", async () => {
+    const ctx = leadCtx();
+    (ctx.reader as any).repoFile = async () => Array.from({ length: 3000 }, (_, i) => `line ${i + 1}`).join("\n");
+    const r = await callTool(ctx, "repo_read", { repo: "org/repo-a", path: "big.rs", ref: "abcdef1", start_line: 2400, end_line: 2402 });
+    const body = r.content[0].text;
+    expect(body).toContain("2400: line 2400");
+    expect(body).toContain("2402: line 2402");
+    expect(body).not.toContain("line 2403");
+  });
+});

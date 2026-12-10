@@ -23,6 +23,19 @@ const ERRAND_DEADLINE_MS = 45 * 60_000;
  */
 export const isOwnPrReviewRefusal = (message: string): boolean => /own pull request|Can not approve|Can not request changes/i.test(message);
 
+/** An optional field: a tool whose argument may be absent (the same shape the other tools use). */
+const opt = <T extends any>(t: T) => t as any;
+
+/** The [start_line, end_line] slice of a file, numbered: the reviewer's only way to see the middle of a long file. */
+function rangeOf(text: string, from?: number, to?: number): string {
+  if (from === undefined && to === undefined) return text;
+  const all = text.split("\n");
+  const start = Math.max(1, from ?? 1);
+  const end = Math.min(all.length, to ?? all.length);
+  if (start > end) throw new Error(`empty range: start_line ${start} is after end_line ${end} (the file has ${all.length} lines)`);
+  return all.slice(start - 1, end).map((l, i) => `${start + i}: ${l}`).join("\n");
+}
+
 export const SUBAGENT_TOOL_NAMES = ["pr_read", "ci_logs", "repo_read", "review_post", "matrix_read", "matrix_send", "gh_read", "wait"];
 
 export interface SubagentDeps {
@@ -102,8 +115,8 @@ export class SubagentRunner implements SubagentStarter {
         execute: async (_i: string, p: any) => text(cap(JSON.stringify(await this.d.gh.pr(allowed(p.repo), p.number)) + "\n\n" + (await reader.prDiff(p.repo, p.number)))) },
       ci_logs: { name: "ci_logs", label: "ci_logs", description: "Failed CI logs of a PR's latest run.", parameters: Type.Object({ repo: Type.String(), number: Type.Integer() }),
         execute: async (_i: string, p: any) => text(cap(await reader.ciLogs(allowed(p.repo), p.number))) },
-      repo_read: { name: "repo_read", label: "repo_read", description: "Read a file of a repository at a commit or ref.", parameters: Type.Object({ repo: Type.String(), path: Type.String(), ref: Type.String() }),
-        execute: async (_i: string, p: any) => text(cap(await reader.repoFile(allowed(p.repo), p.path, p.ref))) },
+      repo_read: { name: "repo_read", label: "repo_read", description: "Read a file of a repository at a commit or ref. Long files are truncated from the top; give start_line/end_line to read a range (a review of a 3000-line file needs the range).", parameters: Type.Object({ repo: Type.String(), path: Type.String(), ref: Type.String(), start_line: opt(Type.Integer({ minimum: 1 })), end_line: opt(Type.Integer({ minimum: 1 })) }),
+        execute: async (_i: string, p: any) => text(cap(rangeOf(await reader.repoFile(allowed(p.repo), p.path, p.ref), p.start_line, p.end_line))) },
       review_post: { name: "review_post", label: "review_post", description: "Post one review on the PR you were asked to review.", parameters: Type.Object({ body: Type.String(), event: Type.String({ description: "approve | request_changes | comment" }) }),
         execute: async (_i: string, p: any) => {
           if (!a.repo || a.pr === undefined) throw new Error("no PR to review");
