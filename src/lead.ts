@@ -22,7 +22,7 @@ import { Memory } from "./memory.js";
 import { writeCutOffHandoff } from "./handoff.js";
 import { defaultResolveModel } from "./daemon.js";
 import { leadPrompt } from "./prompt.js";
-import { chooseCustom, resolveModel } from "./model.js";
+import { resolveWithPlan } from "./model.js";
 import { InboundItem, executeRun, mentionToRun } from "./run.js";
 import { costFnFor } from "./cost.js";
 import { buildContext, memoryText } from "./session.js";
@@ -229,10 +229,7 @@ export class LeadDaemon {
     // The same per-run provider choice as the superagent's: a provider whose quota is gone must be skipped here too, or
     // every lead run stops on a 429 and records nothing but the prompt (measured 2026-12-11: the superagent was healthy and
     // the leads produced empty runs for hours because only the superagent's resolver had learned `unavailable`).
-    this.resolve = o.resolveModel ?? ((spec) => {
-      const chosen = chooseCustom(this.cfg.project.custom, this.cfg.project.alternates ?? [], this.clock(), this.cfg.project.unavailable ?? []);
-      return resolveModel(spec, chosen, process.env, this.cfg.project.alternates ?? []);
-    });
+    this.resolve = o.resolveModel ?? ((spec) => resolveWithPlan(spec, this.cfg.project, this.clock()));
     this.fingerprint = base.fingerprint;
     this.book = new ScheduleBook({ memory: this.memory, clock: this.clock, agent: `lead:${o.lead}`, cfg: () => this.cfg, repos: () => this.lead.repos, onChange: () => this.applyJobs(), log: this.log });
     const gateRunner = o.gateRunner ?? makeGateRunner(o.configDir, this.gh, {

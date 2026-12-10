@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CustomModel } from "../src/config.js";
-import { atPeak, chooseCustom } from "../src/model.js";
+import { atPeak, chooseCustom, resolveWithPlan } from "../src/model.js";
 
 const spec = (provider: string, peakUtc: Array<[number, number]>): CustomModel => ({
   provider, model: "deepseek-v4.1-flash", api: "openai-completions", baseUrl: "https://example.test/v1", apiKeyEnv: "KEY",
@@ -37,5 +37,18 @@ describe("a provider whose quota is gone (2026-12-10)", () => {
     expect(chooseCustom(opencode, [ollama], at(13), ["opencode-go"])?.provider).toBe("ollama-cloud");
     // and if nothing is left, the configured provider is tried rather than failing in the chooser
     expect(chooseCustom(opencode, [ollama], at(13), ["opencode-go", "ollama-cloud"])?.provider).toBe("opencode-go");
+  });
+});
+
+describe("a spec that names an exhausted provider (#2026-12-11)", () => {
+  it("is rewritten to the chosen provider, so a subagent role cannot pin it", () => {
+    const opencode = { ...spec("opencode-go", []), apiKeyEnv: "K" };
+    const ollama = { ...spec("ollama-cloud", [[12, 18]]), apiKeyEnv: "K" };
+    const cfg = { custom: opencode, alternates: [ollama], unavailable: ["opencode-go"] };
+    const picked = resolveWithPlan("opencode-go/deepseek-v4.1-flash", cfg, at(13), { K: "x" });
+    expect(picked.provider).toBe("ollama-cloud");
+    // and a spec that names a healthy provider is left alone
+    const kept = resolveWithPlan("ollama-cloud/deepseek-v4.1-flash", cfg, at(13), { K: "x" });
+    expect(kept.provider).toBe("ollama-cloud");
   });
 });

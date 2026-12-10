@@ -74,3 +74,46 @@ export function chooseCustom(primary: CustomModel | undefined, alternates: Custo
 /** A provider's quota is gone (HTTP 429 and the gateway's words): no clock choice can fix that, only a switch or a reset. */
 export const isQuotaError = (text: string | undefined): boolean =>
   !!text && /GoUsageLimitError|usage limit reached|quota|HTTP 429|rate limit exceeded|insufficient_quota/i.test(text);
+
+/**
+ * The provider every program uses right now, from one place: the agents (superagent and leads) call this, and
+ * `deploy/bin/provider-check.sh` compares the workers' answer with it. `reason` says why, so a mismatch is readable
+ * (#2026-12-11: the switch was applied to the superagent only and the leads silently ran on the exhausted provider).
+ */
+export function providerPlan(
+  cfg: { custom?: CustomModel; alternates?: CustomModel[]; unavailable?: string[] },
+  now: Date = new Date(),
+): { provider: string; reason: "off-peak" | "unavailable-skip" | "only-choice" | "primary" } {
+  const primary = cfg.custom;
+  const all = [primary, ...(cfg.alternates ?? [])].filter(Boolean) as CustomModel[];
+  const down = new Set((cfg.unavailable ?? []).map((x) => x.toLowerCase()));
+  const chosen = chooseCustom(primary, cfg.alternates ?? [], now, cfg.unavailable ?? []);
+  if (!chosen) return { provider: "(none)", reason: "primary" };
+  if (all.length < 2) return { provider: chosen.provider, reason: "only-choice" };
+  if (down.size && all.every((c) => down.has(c.provider.toLowerCase()))) return { provider: chosen.provider, reason: "primary" };
+  if (down.has(chosen.provider.toLowerCase())) return { provider: chosen.provider, reason: "primary" };
+  const others = all.filter((c) => !down.has(c.provider.toLowerCase()));
+  const skipped = others.some((c) => down.has(c.provider.toLowerCase()));
+  if (!atPeak(chosen, now)) return { provider: chosen.provider, reason: skipped ? "unavailable-skip" : "off-peak" };
+  return { provider: chosen.provider, reason: "primary" };
+}
+
+/**
+ * Resolve a model spec so that **no consumer can name an exhausted provider**: a spec like `opencode-go/model` (a subagent
+ * role's `model`, written once and forgotten) is rewritten to the bare model when its provider is unavailable, and the
+ * per-run chooser answers it. Every program resolves through here, which is what makes one switch enough (#2026-12-11: the
+ * reviewer and liaison roles kept `opencode-go/...` and their runs died on the 429 while everything else had switched).
+ */
+export function resolveWithPlan(
+  spec: string,
+  cfg: { custom?: CustomModel; alternates?: CustomModel[]; unavailable?: string[] },
+  now: Date = new Date(),
+  env: NodeJS.ProcessEnv = process.env,
+): Model<any> {
+  const down = new Set((cfg.unavailable ?? []).map((x) => x.toLowerCase()));
+  const i = spec.indexOf("/");
+  const named = i > 0 ? spec.slice(0, i) : "";
+  const bare = named && down.has(named.toLowerCase()) ? spec.slice(i + 1) : spec;
+  const chosen = chooseCustom(cfg.custom, cfg.alternates ?? [], now, cfg.unavailable ?? []);
+  return resolveModel(bare, chosen, env, cfg.alternates ?? []);
+}

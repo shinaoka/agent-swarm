@@ -2,7 +2,7 @@ import { readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node
 import { join } from "node:path";
 import { StreamFn } from "@mariozechner/pi-agent-core";
 import { Model } from "@mariozechner/pi-ai";
-import { chooseCustom, resolveModel } from "./model.js";
+import { resolveModel, resolveWithPlan } from "./model.js";
 import { SendGuard, isAcknowledgement, leadingMentions } from "./chatter.js";
 import { CustomModel, LoadedConfig, ScheduleJob, leadUserId, loadConfig, scheduleProblems, workRoomsOf } from "./config.js";
 import { ScheduleBook } from "./agent-schedules.js";
@@ -171,10 +171,9 @@ export class Daemon {
     this.world = { gh: this.gh, packages: o.packages ?? new HttpRegistry(), gate: gateExitCode(gateRunner), ...(o.workers ? { workerAlive: workerAliveFrom(o.workers, this.clock) } : {}) };
     // The provider is chosen per run: the peak-price clock decides between the configured providers (2026-12-07), and a
     // spec naming only the model is answered by whichever one is off-peak now.
-    const resolve = o.resolveModel ?? ((spec: string) => {
-      const chosen = chooseCustom(this.cfg.project.custom, this.cfg.project.alternates ?? [], this.clock(), this.cfg.project.unavailable ?? []);
-      return resolveModel(spec, chosen, process.env, this.cfg.project.alternates ?? []);
-    });
+    // One resolver for the agent and for every subagent: a role that names an exhausted provider is routed to the chosen
+    // one instead of failing (see `resolveWithPlan`).
+    const resolve = o.resolveModel ?? ((spec: string) => resolveWithPlan(spec, this.cfg.project, this.clock()));
 
     const self = this;
     this.subagents = new SubagentRunner({
