@@ -88,7 +88,12 @@ async function main() {
   const matrix = makeMatrix({ project: cfg.project, stateDir, override: v.matrix });
   await matrix.start?.();
   const d = new Daemon({ configDir: v.config, memoryDir: v.memory, stateDir, projectStateDir: v["project-state"] ?? join(homedir(), ".local", "state", "agent-swarm", cfg.project.name), matrix, workers: v["workers-stub"] ? stubWorkers : v["dispatcher-dir"] ? new DispatcherClient({ dir: v["dispatcher-dir"] }) : undefined, ghTimeoutMs: process.env.SUPERAGENT_GH_TIMEOUT_S ? Number(process.env.SUPERAGENT_GH_TIMEOUT_S) * 1000 : undefined });
-  const quit = async () => { await d.stop(); await matrix.stop?.(); process.exit(0); };
+  // The way out is guaranteed: a stop that waits for a hung run must not keep launchd from restarting the program.
+  const quit = async () => {
+    setTimeout(() => process.exit(0), 20_000).unref?.();
+    try { await d.stop(); await matrix.stop?.(); } catch (e) { console.error(`[lead] stop: ${(e as Error).message}`); }
+    process.exit(0);
+  };
   process.on("SIGTERM", quit);
   process.on("SIGINT", quit);
   await d.start();
@@ -127,7 +132,12 @@ async function leadMain(v: { config: string; memory?: string; state?: string; "p
     ...(v["dispatcher-dir"] ? { workers: new DispatcherClient({ dir: v["dispatcher-dir"], caller: `lead-${v.lead}` }) } : {}),
     ghTimeoutMs: process.env.SUPERAGENT_GH_TIMEOUT_S ? Number(process.env.SUPERAGENT_GH_TIMEOUT_S) * 1000 : undefined,
   });
-  const quit = async () => { await d.stop(); await matrix.stop?.(); process.exit(0); };
+  // The way out is guaranteed: a stop that waits for a hung run must not keep launchd from restarting the program.
+  const quit = async () => {
+    setTimeout(() => process.exit(0), 20_000).unref?.();
+    try { await d.stop(); await matrix.stop?.(); } catch (e) { console.error(`[superagent] stop: ${(e as Error).message}`); }
+    process.exit(0);
+  };
   process.on("SIGTERM", quit);
   process.on("SIGINT", quit);
   await d.start();

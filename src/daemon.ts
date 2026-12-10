@@ -707,7 +707,10 @@ export class Daemon {
     this.stopAppTokens?.();
     this.abort.abort();
     this.stopTicks?.();
-    await this.lanes.idle();
-    await this.memory.commit("stop");
+    // A run blocked on a dead provider never returns, and waiting for it left a process with no timers and no exit: it
+    // looked alive to launchd, so nothing ever restarted it (measured 2026-12-11, the morning after opencode-go ran out).
+    // A stop waits a little and then goes; the run's partial state is on disk either way.
+    await Promise.race([this.lanes.idle(), new Promise((r) => setTimeout(r, 10_000).unref?.())]);
+    await Promise.race([this.memory.commit("stop"), new Promise((r) => setTimeout(r, 10_000).unref?.())]);
   }
 }
