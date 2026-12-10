@@ -1,3 +1,4 @@
+import { readFileSync, writeFileSync } from "node:fs";
 import { StreamFn } from "@mariozechner/pi-agent-core";
 import { Model } from "@mariozechner/pi-ai";
 import { join } from "node:path";
@@ -11,6 +12,7 @@ import { MatrixPort } from "./matrix/types.js";
 import { ThreadLog } from "./matrix/threadlog.js";
 import { Memory } from "./memory.js";
 import { writeCutOffHandoff } from "./handoff.js";
+import { isQuotaError } from "./model.js";
 import { ScheduleBook } from "./agent-schedules.js";
 import { SendGuard } from "./chatter.js";
 import { Refusal, Spend } from "./spend.js";
@@ -153,6 +155,21 @@ export function dispatchContext(machines: string, book: RequestBook, tz = "UTC")
 }
 
 /** Tell the owner, once a day, that the cost ceiling was reached (a warning; the runs continue). */
+/** One line to the owner the first time a day a run dies of a quota: the config switch is theirs to flip. */
+async function noticeQuota(d: SessionDeps, why: string): Promise<void> {
+  try {
+    const day = d.clock().toISOString().slice(0, 10);
+    const path = join(d.stateDir, "quota-notice.json");
+    let said: string[] = [];
+    try { said = JSON.parse(readFileSync(path, "utf8")) as string[]; } catch { /* first time */ }
+    if (said.includes(day)) return;
+    const m = d.getConfig().project.matrix;
+    const provider = d.getConfig().project.custom?.provider ?? "the provider";
+    await d.matrix.send({ roomId: m.ownerRoom, body: `${provider} is out of quota — runs fail with "${why.slice(0, 200)}". Set models.unavailable = ["${provider}"] in project.toml (or add credit); the other provider is healthy and takes over once it is listed.`, mentions: [m.ownerId] });
+    writeFileSync(path, JSON.stringify([...said, day]));
+  } catch (e) { d.log(`could not tell the owner about the quota: ${e}`); }
+}
+
 async function noticeCeiling(d: SessionDeps, r: Refusal): Promise<void> {
   const project = r.scope === "project";
   let taken = false;
@@ -259,6 +276,8 @@ export function makeRunFn(d: SessionDeps): (lane: string, first: InboundItem[], 
     // ask: write that down here, so the next run reads it instead of re-deriving it and asking again (issue #81).
     if (outcome.status === "limit") writeCutOffHandoff(d.memory, outcome.limit ?? "a cap", outcome.finalText ?? "", d.clock().toISOString(), (m) => d.log(m));
     if ((outcome.status === "error" || outcome.status === "limit") && outcome.unhandled.length) d.onFailed(outcome.unhandled, outcome.error ?? outcome.limit ?? "run failed");
+    // A provider out of quota stops every run: say which one, once, and say what to change (#90 follow-up).
+    if (isQuotaError(outcome.error)) await noticeQuota(d, outcome.error!);
     const counts = new Map<string, number>();
     for (const t of outcome.tools) counts.set(t.name, (counts.get(t.name) ?? 0) + 1);
     const logPath = d.memory.runLogPath(id);

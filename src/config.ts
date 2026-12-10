@@ -76,6 +76,11 @@ export interface ProjectConfig {
   custom?: CustomModel;
   /** More providers serving the same model: each carries `peak_utc`, and the run takes the one that is off-peak now. */
   alternates?: CustomModel[];
+  /**
+   * Providers that must not be used now, by provider id (`unavailable = ["opencode-go"]`): one whose quota is gone
+   * answers 429 whatever the clock says. The owner flips it; a quota error is reported, not silently overridden (2026-12-10).
+   */
+  unavailable?: string[];
   matrix: {
     /** Which implementation of the Matrix port: the Koushi long-poll, or the project's own server as an appservice. */
     backend: "koushi" | "appservice";
@@ -347,6 +352,7 @@ export function parseProject(text: string): ProjectConfig {
   const custom = t.models?.custom ? parseCustom(t.models.custom) : undefined;
   // Alternate providers of the same model: the agents pick whichever is off-peak at the time of the run (2026-12-07).
   const alternates = Array.isArray(t.models?.alternate) ? t.models.alternate.map((a: any) => parseCustom(a)) : [];
+  const unavailable = Array.isArray(t.models?.unavailable) ? t.models.unavailable.map((x: any) => { if (typeof x !== "string" || !x.trim()) throw new Error("config: models.unavailable must be provider ids"); return x.trim(); }) : [];
   return {
     name: req(t.name, "name"),
     purpose: t.purpose ?? "",
@@ -356,6 +362,7 @@ export function parseProject(text: string): ProjectConfig {
     model: req(t.models?.superagent ?? t.model ?? (custom && `${custom.provider}/${custom.model}`), "models.superagent"),
     ...(custom ? { custom } : {}),
     ...(alternates.length ? { alternates } : {}),
+    ...(unavailable.length ? { unavailable } : {}),
     matrix: {
       backend,
       command: m.command ?? "koushi",

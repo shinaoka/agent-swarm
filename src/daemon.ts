@@ -167,7 +167,7 @@ export class Daemon {
     // The provider is chosen per run: the peak-price clock decides between the configured providers (2026-12-07), and a
     // spec naming only the model is answered by whichever one is off-peak now.
     const resolve = o.resolveModel ?? ((spec: string) => {
-      const chosen = chooseCustom(this.cfg.project.custom, this.cfg.project.alternates ?? [], this.clock());
+      const chosen = chooseCustom(this.cfg.project.custom, this.cfg.project.alternates ?? [], this.clock(), this.cfg.project.unavailable ?? []);
       return resolveModel(spec, chosen, process.env, this.cfg.project.alternates ?? []);
     });
 

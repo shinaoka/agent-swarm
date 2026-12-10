@@ -59,9 +59,18 @@ export function atPeak(c: CustomModel, now: Date = new Date()): boolean {
  * The provider to use now: the one that is off-peak. `primary` wins when both are (its rates are the ones the config
  * documents), and a peak on both takes the primary as well rather than failing a run.
  */
-export function chooseCustom(primary: CustomModel | undefined, alternates: CustomModel[] = [], now: Date = new Date()): CustomModel | undefined {
+export function chooseCustom(primary: CustomModel | undefined, alternates: CustomModel[] = [], now: Date = new Date(), unavailable: string[] = []): CustomModel | undefined {
   const all = [primary, ...alternates].filter(Boolean) as CustomModel[];
   if (all.length < 2) return primary;
-  const off = all.find((c) => !atPeak(c, now));
-  return off ?? primary;
+  // A provider whose quota is gone answers 429 whatever the clock says: it is not a candidate at all (#90 follow-up,
+  // 2026-12-10: opencode-go's monthly limit stopped the whole swarm while ollama-cloud was healthy).
+  const down = new Set(unavailable.map((x) => x.toLowerCase()));
+  const usable = all.filter((c) => !down.has(c.provider.toLowerCase()));
+  if (!usable.length) return primary; // nothing is known-good: try the configured one rather than fail here
+  const off = usable.find((c) => !atPeak(c, now));
+  return off ?? usable[0];
 }
+
+/** A provider's quota is gone (HTTP 429 and the gateway's words): no clock choice can fix that, only a switch or a reset. */
+export const isQuotaError = (text: string | undefined): boolean =>
+  !!text && /GoUsageLimitError|usage limit reached|quota|HTTP 429|rate limit exceeded|insufficient_quota/i.test(text);

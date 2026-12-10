@@ -27,3 +27,15 @@ describe("peak windows choose the provider", () => {
     expect(atPeak(ollama, new Date(Date.UTC(2026, 11, 13, 13)))).toBe(false); // Sunday
   });
 });
+
+describe("a provider whose quota is gone (2026-12-10)", () => {
+  it("is skipped whatever the clock says, and the other one is used", () => {
+    const opencode = spec("opencode-go", [[1, 4], [6, 10]]);
+    const ollama = spec("ollama-cloud", [[12, 18]]);
+    // at 13 UTC ollama is at peak, so the clock would pick opencode — which is out of quota
+    expect(chooseCustom(opencode, [ollama], at(13))?.provider).toBe("opencode-go");
+    expect(chooseCustom(opencode, [ollama], at(13), ["opencode-go"])?.provider).toBe("ollama-cloud");
+    // and if nothing is left, the configured provider is tried rather than failing in the chooser
+    expect(chooseCustom(opencode, [ollama], at(13), ["opencode-go", "ollama-cloud"])?.provider).toBe("opencode-go");
+  });
+});
