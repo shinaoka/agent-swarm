@@ -61,7 +61,16 @@ export function derive(s: Step, w: DeriveWorld, depth = 0): Derivation {
   if (s.state === "needs_owner") return { state: "needs_owner", ball: "owner", why: `${s.question ?? "waits for the owner"}${broken ? ` (and the PR has ${broken})` : ""}` };
 
   if (o?.pr) {
-    if (o.pr.state === "merged") return { state: "active", ball: "program", why: "the PR is merged; the program settles the step at its next check" };
+    if (o.pr.state === "merged") {
+      // The truth, not a promise: a condition about that head cannot be checked any more, and the check settles it as met
+      // where it can (see `review_passed` in checks.ts). Naming which case this is lets the next run act (#91).
+      const c = s.done_when.type;
+      const why = c === "pr_merged" ? "the PR is merged; pr_merged settles at the next check"
+        : c === "review_passed" ? "the PR is merged, which satisfies review_passed at the next check"
+        : c === "ci_green" ? "the PR is merged; ci_green still reads its ref at the next check"
+        : `the PR is merged, and ${c} cannot be checked any more — set done_when to pr_merged or owner_confirms`;
+      return { state: "active", ball: "program", why };
+    }
     if (o.pr.state === "closed") return { state: "active", ball: s.owner, why: "the PR was closed without merging" };
     // Stacked on another PR: that PR's ball holder acts first.
     const base = typeof s.handle?.stacked_on === "string" ? w.step(s.handle.stacked_on) : undefined;

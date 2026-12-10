@@ -708,3 +708,25 @@ describe("a machine lease (#90)", () => {
     expect(() => l.createPlan({ title: "n", steps: [{ title: "x", exclusive_machine: "two words", done_when: { type: "tag_exists", repo: "org/repo", tag: "v2" } }] }, "lead:demo")).toThrow(/exclusive_machine/);
   });
 });
+
+describe("a condition about a merged PR (#91)", () => {
+  it("settles review_passed by the merge, and says the truth when it cannot", async () => {
+    const l = new Ledger(tmp(), () => T0, { scope: "superagent" });
+    l.createPlan({ title: "p", steps: [prStep({ handle: { repo: "org/repo", pr: 1 } as any, done_when: { type: "review_passed", repo: "org/repo", pr: 1 } })] }, "superagent");
+    const gh = new FakeGh();
+    gh.prs.set(1, pr({ state: "merged", mergedAt: "2026-12-10T05:24:52Z" }));
+    const w = world(gh);
+    // the step settles without a verdict in the ledger: the merge was the repository's gate
+    await settleSteps(l, w);
+    expect(l.step("p1.1")!.state).toBe("done");
+    // the why text no longer promises a settle that cannot happen
+    const m = new Ledger(tmp(), () => T0, { scope: "superagent" });
+    m.createPlan({ title: "q", steps: [{ title: "y", kind: "pr", handle: { repo: "org/repo", pr: 3 }, done_when: { type: "review_passed", repo: "org/repo", pr: 3 } }] }, "superagent");
+    m.setState(m.plans()[0].id + ".1", "active", { actor: "superagent" });
+    const gh2 = new FakeGh();
+    gh2.prs.set(3, pr({ state: "merged" }));
+    await settleSteps(m, world(gh2));
+    // it settled (done) because the merge carries the verdict: no stall cycle, no human
+    expect(m.step(m.plans()[0].id + ".1")!.state).toBe("done");
+  });
+});

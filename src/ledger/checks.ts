@@ -69,7 +69,14 @@ export async function checkCondition(d: DoneWhen, world: World, ledger: Ledger, 
         const r = await world.gh.latestRun(d.repo, d.ref, d.workflow);
         return r?.conclusion === "success" ? { met: true, evidence: `latest ${d.workflow} run on ${d.ref} passed: ${r.url}` } : { met: false, note: r ? `latest run: ${r.conclusion || "running"}` : "no run" };
       }
+      // A merged PR cannot be re-checked: its head no longer accepts changes, and the merge itself was the repository's gate
+      // saying yes. A condition that names that head is satisfied by the merge (#91: p353.4 stayed open for 7 hours with a
+      // `why` that promised a settle that could not happen).
       case "review_passed": {
+        if (d.pr !== undefined) {
+          const pr = await world.gh.pr(d.repo, d.pr).catch(() => undefined);
+          if (pr?.state === "merged") return { met: true, evidence: `${d.repo}#${d.pr} was merged at ${pr.mergedAt ?? "a known time"}: the merge carried the verdict this condition asked for` };
+        }
         if (d.pr === undefined) return { met: false, note: "PR number not filled in yet" };
         const head = (await world.gh.pr(d.repo, d.pr)).headSha;
         // Only a verdict recorded by a subagent or a worker for the PR's current head commit counts.
