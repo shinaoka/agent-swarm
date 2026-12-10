@@ -178,3 +178,21 @@ describe("contributorClass and the project's own account (#77)", () => {
     expect(seen.some((s) => /is%3Apr(%20|\+)is%3Amerged|is:pr is:merged/.test(s))).toBe(true); // the query qualifier that works
   });
 });
+
+describe("contributorClass on a user-owned account (#92)", () => {
+  it("finds the merged PRs in the repository itself, which `org:` never does for a user", async () => {
+    const seen: string[] = [];
+    const gh = new GhCli(1000, async (a) => {
+      seen.push(decodeURIComponent(a.join(" ")));
+      if (a[0] === "api" && a[1].startsWith("orgs/")) throw Object.assign(new Error("Not Found"), { stderr: "HTTP 404" });
+      if (a[0] === "api" && a[1].startsWith("search/issues")) {
+        // `org:shinaoka` and `user:shinaoka` match nothing here; only the repository scope does
+        return JSON.stringify({ total_count: /repo:shinaoka\/koushi-matrix/.test(decodeURIComponent(a[1])) ? 50 : 0 });
+      }
+      return "";
+    });
+    const c = await gh.contributorClass("shinaoka/koushi-matrix", "hz-xiaxz", [], "someone-else");
+    expect(c).toMatchObject({ class: "prior-contributor" });
+    expect(seen.some((x) => x.includes("repo:shinaoka/koushi-matrix"))).toBe(true); // the first scope asked, before org:/user:
+  });
+});

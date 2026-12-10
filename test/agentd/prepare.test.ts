@@ -146,7 +146,7 @@ describe("what the previous job left", () => {
     expect(existsSync(join(r.archived!.path, "repo-a", "target"))).toBe(false);
   });
 
-  it("archives older than half a day are pruned", () => {
+  it("archives of this slot older than three days are pruned", () => {
     const archive = join(root, ".archive");
     mkdirSync(archive, { recursive: true });
     const old = join(archive, "s1-job-0-2026-11-30");
@@ -154,7 +154,8 @@ describe("what the previous job left", () => {
     mkdirSync(old); mkdirSync(fresh);
     writeFileSync(join(old, "keep.txt"), "old");
     writeFileSync(join(fresh, "keep.txt"), "fresh");
-    const oldTime = new Date(NOW.getTime() - 13 * 3600_000);
+    // 13 h used to be enough; the window is now three days, so this is 4 days (issue #93: a rescue hand-off can be later)
+    const oldTime = new Date(NOW.getTime() - 4 * 24 * 3600_000);
     utimesSync(old, oldTime, oldTime);
     prep();
     expect(existsSync(old)).toBe(false);
@@ -425,5 +426,27 @@ describe("agentd prepare command", () => {
   });
   it("PrepareRefused carries its reason", () => {
     expect(new PrepareRefused("x", "y").reason).toBe("x");
+  });
+});
+
+describe("a prepare prunes only its own slot's archive (#93)", () => {
+  it("keeps another slot's archive, and keeps its own for three days", () => {
+    // another slot's rescue copy, a day old: it was deleted by a prepare of a different slot
+    const other = join(root, ".archive", "s2-job-9-2026-11-30");
+    mkdirSync(other, { recursive: true });
+    utimesSync(other, new Date("2026-11-30T10:00:00Z"), new Date("2026-11-30T10:00:00Z"));
+    // this slot's own, a day old: still inside the three-day window
+    const own = join(root, ".archive", "s1-job-8-2026-11-30");
+    mkdirSync(own, { recursive: true });
+    utimesSync(own, new Date("2026-11-30T10:00:00Z"), new Date("2026-11-30T10:00:00Z"));
+    // and one of this slot's that is older than the window: that one goes
+    const old = join(root, ".archive", "s1-job-7-2026-11-20");
+    mkdirSync(old, { recursive: true });
+    utimesSync(old, new Date("2026-11-20T10:00:00Z"), new Date("2026-11-20T10:00:00Z"));
+
+    prep();
+    expect(existsSync(other)).toBe(true);
+    expect(existsSync(own)).toBe(true);
+    expect(existsSync(old)).toBe(false);
   });
 });

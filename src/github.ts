@@ -347,9 +347,17 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
     // Merged PRs across the organisation (`is:pr`, not `type:pr`: the search API ignores the latter, which is why it
     // reported "no merged PR" for an account with hundreds, #77).
     try {
-      const r = await this.ghJson(["api", `search/issues?q=${encodeURIComponent(`org:${org} author:${login} is:pr is:merged`)}&per_page=1`]);
-      const merged = Number(r?.total_count ?? 0);
-      if (merged > 0) return { class: "prior-contributor", login, repo, evidence: `${merged} merged PR(s) in ${org}` };
+      // In **this repository** first: `org:` matches organisations only, so a user-owned account (`shinaoka/koushi-matrix`)
+      // found nothing and a login with three merged PRs there was called outside (issue #92). `repo:` has no such limit.
+      const q = (scope: string) => `search/issues?q=${encodeURIComponent(`${scope} author:${login} is:pr is:merged`)}&per_page=1`;
+      let merged = 0;
+      let where = "";
+      for (const scope of [`repo:${org}/${name}`, `org:${org}`, `user:${org}`]) {
+        const r = await this.ghJson(["api", q(scope)]).catch(() => undefined);
+        const n = Number((r as any)?.total_count ?? 0);
+        if (n > 0) { merged = n; where = scope; break; }
+      }
+      if (merged > 0) return { class: "prior-contributor", login, repo, evidence: `${merged} merged PR(s) matched ${where}` };
     } catch { /* the search failed too: say what is unknown rather than guessing "outside" */ }
     if (member === "no") return { class: "outside", login, repo, evidence: `not a member of ${org} and no merged PR there` };
     return { class: "outside", login, repo, evidence: `the membership of ${login} in ${org} could not be read (the token needs read:org) and no merged PR was found; treated as outside` };

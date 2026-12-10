@@ -37,6 +37,9 @@ export interface PrepareInput {
   beforeTrash?: () => void;
 }
 
+/** How long a slot's own archive is kept before a prepare removes it (issue #93: 12 h was shorter than a rescue hand-off). */
+export const PRUNE_AFTER_PREPARE_MS = 72 * 3600_000;
+
 export interface Leftover { dir: string; reasons: string[] }
 export interface Clone { repo: string; sha: string }
 export interface PrepareResult {
@@ -180,11 +183,19 @@ export function prepareSlot(i: PrepareInput): PrepareResult {
   for (const n of [".archive", ".mirrors", ".cache"]) if (existsSync(join(root, n))) inside(join(root, n));
   if (i.beforeTrash) i.beforeTrash();
 
-  // The archive holds unpushed work, not build output; half a day is enough to read it, then the disk gets it back.
-  const ARCHIVE_TTL_MS = 12 * 3600_000;
+  // The archive holds unpushed work, not build output. It is pruned here only for **this** slot (a prepare must never evict
+  // another slot's rescue copy, issue #93), and after three days: a hand-off that reads the previous tree can come later than
+  // half a day, and the older sweeps (30 days in the kache watch) already bound the disk.
+  const ARCHIVE_TTL_MS = PRUNE_AFTER_PREPARE_MS;
   const archiveDir = join(root, ".archive");
   if (existsSync(archiveDir)) {
-    try { for (const e of readdirSync(archiveDir)) { const p = join(archiveDir, e); if (now.getTime() - lstatSync(p).mtimeMs > ARCHIVE_TTL_MS) rmSync(p, { recursive: true, force: true }); } } catch { /* best effort */ }
+    try {
+      for (const e of readdirSync(archiveDir)) {
+        if (!e.startsWith(`${i.slot}-`)) continue; // someone else's slot: not ours to delete
+        const p = join(archiveDir, e);
+        if (now.getTime() - lstatSync(p).mtimeMs > ARCHIVE_TTL_MS) rmSync(p, { recursive: true, force: true });
+      }
+    } catch { /* best effort */ }
   }
 
   let archived: PrepareResult["archived"];
