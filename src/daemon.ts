@@ -27,7 +27,7 @@ import { Spend } from "./spend.js";
 import { cursorState, jobState, spendState } from "./state.js";
 import { SubagentRunner } from "./subagents.js";
 import { WorkerPort } from "./tools/context.js";
-import { RequestBook, parseRequest, parseCancel, describeRequest, formatAnswer } from "./worker-requests.js";
+import { REQUEST_HEADER, RequestBook, parseRequest, parseCancel, describeRequest, formatAnswer } from "./worker-requests.js";
 import { Clock, dateOf, sleep, systemClock } from "./util.js";
 
 export interface DaemonOptions {
@@ -275,6 +275,16 @@ export class Daemon {
         return this.finish(entry);
       }
       if (!fromOwner && this.isLead(m.senderId)) {
+        // A lead that writes a request in prose ("p447.2 worker request: agy, priority 4") is waiting for an answer that
+        // no queue ever holds: the tool's header is what makes a request, and a message without it is chat (issue #85:
+        // one of the two "lost" requests was exactly this, and it was dropped with a log line nobody reads).
+        if (/worker request|worker_request/i.test(msg.body) && !m.threadRoot) {
+          const hint = `This is not a worker request: a request is the message the worker_request tool posts (its first line is "${REQUEST_HEADER}", then lead/kind/repo/step/priority). Call worker_request and this lane will answer it. Nothing was queued from this message.`;
+          this.log(`prose request ${m.eventId} from ${m.senderId}: answered with the tool's format`);
+          try { await this.o.matrix.send({ roomId: m.roomId, threadRoot: m.eventId, body: hint, mentions: [m.senderId] }); } catch (e) { this.log(`prose request ${m.eventId}: the answer could not be sent (${(e as Error).message})`); }
+          this.cursors.value.handled.push(m.eventId);
+          return this.finish(entry);
+        }
         const report = m.roomId === matrix.ownerRoom && !m.threadRoot && leadingMentions(msg.body).includes(matrix.ownerId);
         const quiet = isAcknowledgement(msg.body) ? "an acknowledgement" : report ? "" : leadingMentions(msg.body).includes(matrix.ownerId) ? "a message to the owner" : "";
         if (quiet) {

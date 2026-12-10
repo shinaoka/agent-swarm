@@ -17,7 +17,7 @@ export interface RequestFields {
 }
 
 export const DEFAULT_PRIORITY = 5;
-const REQUEST_HEADER = "dispatch-input: worker-request";
+export const REQUEST_HEADER = "dispatch-input: worker-request";
 const CANCEL_HEADER = "dispatch-input: worker-cancel";
 const ANSWER_HEADER = /^\s*lead-input:\s*worker-answer\s+(\S+)\s+(started|waiting|refused)\b[ \t]*\n?/i;
 

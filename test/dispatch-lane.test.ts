@@ -466,3 +466,17 @@ describe("a wake says whether the lane ran (#71)", () => {
     expect(d.dispatchState().lastRunAt).toBeTruthy();
   });
 });
+
+describe("a lead's prose that claims a request (#85)", () => {
+  it("is answered with the tool's format instead of vanishing", async () => {
+    const f = faux();
+    const { d, matrix } = boot(f);
+    // a lead posts prose in its work room, mentioning the superagent: no machine header, so no queue entry exists
+    const m = matrix.incoming("$prose1", "p447.2 worker request: agy, priority 4, one PR", { sender: "@lead-a:x", room: "!owner:x" });
+    await d.handleMention(m);
+    const sent = matrix.sent.filter((s) => s.body.includes("dispatch-input: worker-request"));
+    expect(sent.length).toBe(1);
+    expect(sent[0].threadRoot).toBe("$prose1");
+    expect(d.requests.pending().length).toBe(0); // nothing was queued, and the lead is told why
+  });
+});
