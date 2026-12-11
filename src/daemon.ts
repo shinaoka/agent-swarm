@@ -668,7 +668,11 @@ export class Daemon {
     if (!listed.length) return;
     const health = readHealth(this.o.stateDir);
     const now = this.clock();
-    const due = listed.filter((p) => now.getTime() - Date.parse(health[p.toLowerCase()]?.at ?? "") >= PROBE_EVERY_MS);
+    // Never probed counts as due: `Date.parse("")` is NaN, and `NaN >= x` is false, which made the list never probed.
+    const due = listed.filter((p) => {
+      const last = Date.parse(health[p.toLowerCase()]?.at ?? "");
+      return Number.isNaN(last) || now.getTime() - last >= PROBE_EVERY_MS;
+    });
     if (!due.length) return;
     const all = [this.cfg.project.custom, ...(this.cfg.project.alternates ?? [])].filter(Boolean) as CustomModel[];
     for (const name of due) {
