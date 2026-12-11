@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
 import { readFileSync } from "node:fs";
@@ -94,7 +94,11 @@ if (o.cli === "pi") {
 
 const ac = new AbortController();
 for (const s of ["SIGTERM", "SIGHUP", "SIGINT"] as const) process.on(s, () => ac.abort());
-const runner = new Runner(cfg, { adapter, log, turnTimeoutMs: o.timeout * 1000, ...(o.maxPost ? { maxPostBytes: o.maxPost } : {}) });
+// The slot's own state dir holds the ids it has answered, so a restart does not replay a brief (#106). Only a real slot
+// gets one: keyed by the slot name, a directory outside `projects/workers` (a test, a hand-run) would share one file.
+const slotDir = process.cwd();
+const inSlot = dirname(dirname(slotDir)).endsWith("projects");
+const runner = new Runner(cfg, { adapter, log, turnTimeoutMs: o.timeout * 1000, ...(inSlot ? { stateDir: join(homedir(), ".local", "state", "agentd", basename(slotDir)) } : {}), ...(o.maxPost ? { maxPostBytes: o.maxPost } : {}) });
 const code = await runner.run(ac.signal);
 await proxy?.stop();
 process.exit(code);

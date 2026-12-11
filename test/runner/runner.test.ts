@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -317,5 +317,32 @@ describe("a long turn that keeps reporting progress (#94)", () => {
     // the progress lines reset the clock: no "no output for" report, and the turn ends by its own result
     expect(logs.some((l) => l.includes("the turn looks blocked in a tool"))).toBe(false);
     expect(logs.some((l) => l.includes("step tool done"))).toBe(true);
+  });
+});
+
+describe("a runner restarted on the same slot (#106)", () => {
+  it("does not answer the brief it already answered", async () => {
+    const state = mkdtempSync(join(tmpdir(), "answered-"));
+    const first = start({}, { stateDir: state });
+    await until(() => hs.syncQueries.length >= 2);
+    hs.add(LEAD, thread("start the job"), "$m1");
+    await until(() => hs.sent.length === 1);
+    ac.abort();
+    await first;
+    // the record is keyed by the slot path, so the same directory is recognised on the restart
+    expect(readdirSync(state).some((f) => f.startsWith("answered-") && readFileSync(join(state, f), "utf8").includes("$m1"))).toBe(true);
+    // the same brief arrives again after the restart: the slot remembers it was answered
+    ac = new AbortController();
+    const second = start({}, { stateDir: state });
+    await until(() => hs.syncQueries.length >= 4);
+    await new Promise((r) => setTimeout(r, 80));
+    // the only new post is the shutdown notice: the brief was not answered twice
+    expect(hs.sent.filter((c) => c.body.includes("done"))).toHaveLength(1);
+    expect(hs.sent.some((c) => c.body.includes("The worker stopped"))).toBe(true);
+    // the file the slot keeps is what makes the second run skip it
+    // the record is keyed by the slot path, so the same directory is recognised on the restart
+    expect(readdirSync(state).some((f) => f.startsWith("answered-") && readFileSync(join(state, f), "utf8").includes("$m1"))).toBe(true);
+    ac.abort();
+    await second;
   });
 });

@@ -1,7 +1,9 @@
 import { WakeBudget } from "../channel/budget.js";
 import { MatrixClient, isMessageInThread, mentionsUser, type MatrixEvent } from "../channel/matrix.js";
 import { pollRoom } from "../channel/poll.js";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { resolve } from "node:path";
 import { dirname, join } from "node:path";
 import type { CliAdapter, CliEvent, CliExit, CliProcess } from "./adapter.js";
 import type { RunnerConfig } from "./config.js";
@@ -19,6 +21,8 @@ export interface RunnerOptions {
   releaseAfterMs?: number;
   /** A worker that receives no message at all this long after starting releases its slot (default fifteen minutes). */
   idleStartMs?: number;
+  /** Where the answered-event ids are kept, so a restarted runner does not deliver a brief twice (#106). */
+  stateDir?: string;
   /** A turn that has produced no event for this long is reported as blocked (default ten minutes). */
   stallAfterMs?: number;
   /** A turn that has produced no event for this long is cut, and the slot freed (default twice `stallAfterMs`). */
@@ -54,12 +58,32 @@ export class Runner {
     this.budget = new WakeBudget(cfg.wakeBudget.max, cfg.wakeBudget.windowSeconds * 1000, o.now);
     this.allowed = new Set(cfg.allowedSenders);
     this.lastThreadEvent = cfg.threadRoot;
+    if (this.o.stateDir) {
+      try {
+        for (const line of readFileSync(this.answeredPath(), "utf8").split("\n")) if (line.trim()) this.seen.add(line.trim());
+      } catch (e) { this.log(`no answered-ids file yet (${(e as Error).message.slice(0, 60)})`); }
+    }
+  }
+
+  /**
+   * Where this slot path keeps the ids it answered. The path is hashed in: two slots with the same name in different
+   * directories (a test, a second host's checkout) must not share the record, and a slot that keeps its path keeps its
+   * answers across a restart (#106).
+   */
+  private answeredPath(): string {
+    const key = createHash("sha256").update(resolve(process.cwd())).digest("hex").slice(0, 12);
+    return join(this.o.stateDir!, `answered-${key}-${this.cfg.threadRoot}.jsonl`);
   }
 
   /** The decision for one synced event. Exposed for `run`; returns true if it was queued as a turn. */
   private accept(ev: MatrixEvent): boolean {
     if (!isMessageInThread(ev, this.cfg.threadRoot) || this.seen.has(ev.event_id)) return false;
     this.seen.add(ev.event_id);
+    // Persist the id with the slot's state: a runner that is restarted (the dispatcher respawns one whose session vanished)
+    // would otherwise deliver the job brief a second time, after the worker had already pushed and ended (#106).
+    if (this.o.stateDir) {
+      try { mkdirSync(this.o.stateDir, { recursive: true }); appendFileSync(this.answeredPath(), `${ev.event_id}\n`); } catch { /* best effort */ }
+    }
     if (ev.sender === this.cfg.userId) return false;
     if (!this.allowed.has(ev.sender)) { this.log(`dropped ${ev.event_id}: sender ${ev.sender} not allowed`); return false; }
     this.lastThreadEvent = ev.event_id;
