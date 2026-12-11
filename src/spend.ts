@@ -135,4 +135,18 @@ export class Spend {
     this.state.save();
     return true;
   }
+
+  /**
+   * Give a subagent slot back: the run it was taken for produced nothing and was abandoned, and holding its slot would
+   * block the replacement that the same thread needs (issue #109: three dead reviewers held a thread's whole daily
+   * budget, and the reviews had to be re-raised as workers instead).
+   */
+  releaseSubagent(thread: string | undefined): void {
+    const v = this.today();
+    const k = thread ?? "system";
+    const n = v.subagents[k] ?? 0;
+    if (n <= 0) return;
+    v.subagents[k] = n - 1;
+    this.state.save();
+  }
 }

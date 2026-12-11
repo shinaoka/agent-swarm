@@ -183,6 +183,9 @@ export class Daemon {
       // Read at each start: a role added to the configuration is found without a restart.
       get cfg() { return self.cfg; }, memory: this.memory, ledger: this.ledger, gh: this.gh, reader: this.gh, clock: this.clock, spend: this.spend,
       resolveModel: resolve, streamFn: o.streamFn, log: this.log,
+      // A subagent that says nothing for this long is abandoned and its budget slot released (#109). The worker's turn
+      // watchdog uses the same ten minutes; a subagent's one job is smaller, so it gets a little longer.
+      subagentStallMs: 15 * 60_000,
       deliver: (thread, item, lane) => this.lanes.dispatch(lane ?? (thread ? `thread:${thread}` : "job:system"), item),
       // An errand subagent asks a lead and reads the answer: the same Matrix the daemon uses, and the room log it keeps.
       matrix: { send: (m) => o.matrix.send(m), getMessage: (r, e) => o.matrix.getMessage(r, e) },

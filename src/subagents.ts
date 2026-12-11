@@ -55,6 +55,8 @@ export interface SubagentDeps {
   /** The recent messages of a room, for reading a lead's answer. */
   roomLog?: (roomId: string, limit: number) => Array<{ eventId: string; senderId: string; timestampMs: number; body: string; thread?: string }>;
   log?: (msg: string) => void;
+  /** A subagent that has produced nothing after this long is abandoned and its budget slot released (default 15 minutes). */
+  subagentStallMs?: number;
 }
 
 const text = (s: string) => ({ content: [{ type: "text" as const, text: s }], details: {} });
@@ -90,7 +92,20 @@ export class SubagentRunner implements SubagentStarter {
     const head = role.result === "review" ? (await this.d.gh.pr(a.repo!, a.pr!)).headSha : "";
     const id = `sub-${dateOf(this.d.clock()).replace(/-/g, "")}-${++this.n}-${a.role}`;
     if (a.lane) this.running.set(a.lane, (this.running.get(a.lane) ?? 0) + 1);
+    const thread = a.thread ?? a.lane;
+    // A subagent that has produced nothing after this long is abandoned: its budget slot goes back, so the thread can start
+    // the run it actually needs. The same shape as the worker turn watchdog, which releases a stuck slot (#109).
+    let settled = false;
+    const abandon = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      this.d.spend.releaseSubagent(thread);
+      this.d.log?.(`subagent ${id} produced nothing in ${Math.round((this.d.subagentStallMs ?? 15 * 60_000) / 60_000)} minutes: abandoned, its budget slot is back`);
+    }, this.d.subagentStallMs ?? 15 * 60_000);
+    abandon.unref?.();
     const p = this.run(id, role, a, head).catch((e) => this.d.log?.(`subagent ${id} crashed: ${e}`)).finally(() => {
+      settled = true;
+      clearTimeout(abandon);
       this.pending.delete(p);
       if (a.lane) this.running.set(a.lane, (this.running.get(a.lane) ?? 1) - 1);
     });
