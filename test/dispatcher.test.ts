@@ -31,9 +31,9 @@ beforeEach(() => {
 describe("worker_spawn: the rules", () => {
   it("starts a worker: a profile first, then the agent, with the kind's senders and rooms", async () => {
     const v = await spawn({});
-    expect(v).toMatchObject({ outcome: "granted", result: { name: "w1", machine: "evo", slot: "w1", account: "@w1:x", cwd: "/home/o/projects/workers/w1" } });
+    expect(v).toMatchObject({ outcome: "granted", result: { name: "w1", machine: "evo", slot: "w1", account: "@w1:x", cwd: "~/projects/workers/w1" } });
     expect(owner.creates).toEqual([{ slotAccount: "@w1:x", template: "worker", label: "w1", senders: ["@sa:x"], rooms: ["!r:x"], spaces: [] }]);
-    expect(agentd.starts).toEqual([{ machine: "evo", kind: "claude", name: "w1", cwd: "/home/o/projects/workers/w1" }]);
+    expect(agentd.starts).toEqual([{ machine: "evo", kind: "claude", name: "w1", cwd: "~/projects/workers/w1" }]);
   });
 
   it("a caller that may not start that kind is refused, and nothing is started or provisioned", async () => {
@@ -268,7 +268,7 @@ describe("worker_spawn: preparing the slot", () => {
   it("without repos nothing is prepared, and the agent starts in the slot's directory", async () => {
     await prep({});
     expect(agentd.prepares).toEqual([]);
-    expect(agentd.starts[0].cwd).toBe("/home/o/projects/workers/w1");
+    expect(agentd.starts[0].cwd).toBe("~/projects/workers/w1");
   });
 
   it("the job defaults to the slot; a lead's upstream repository is prepared too and recorded read-only", async () => {

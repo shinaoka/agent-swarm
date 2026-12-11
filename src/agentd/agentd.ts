@@ -103,8 +103,11 @@ export class Agentd {
     const home = this.d.home ?? homedir();
     let cwd: string;
     if (cwdArg !== undefined) {
-      if (!isDir(cwdArg)) throw new Refused(`cwd does not exist: ${cwdArg}`);
-      cwd = cwdArg;
+      // A caller that does not know this host's home (the dispatcher runs on the Mac) may say `~/…`: expand it here, where
+      // the home is known, instead of sending a path that cannot exist (issue #100).
+      const p = expandHome(cwdArg, home);
+      if (!isDir(p)) throw new Refused(`cwd does not exist: ${cwdArg}`);
+      cwd = p;
     } else if (kind.cwd !== undefined) {
       cwd = expandHome(kind.cwd.replaceAll("{name}", name), home);
       mkdirSync(cwd, { recursive: true });

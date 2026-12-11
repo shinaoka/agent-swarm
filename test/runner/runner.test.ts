@@ -307,3 +307,15 @@ describe("the agy adapter when the runner stops after a turn", () => {
     expect(x).not.toBe("timeout");
   });
 });
+
+describe("a long turn that keeps reporting progress (#94)", () => {
+  it("is not mistaken for a blocked one", async () => {
+    start({}, { stallAfterMs: 120, stallHardMs: 400 });
+    await until(() => hs.syncQueries.length >= 2);
+    hs.add(LEAD, thread("PROGRESS please"), "$p1");
+    await until(() => logs.some((l) => l.startsWith("stopping")));
+    // the progress lines reset the clock: no "no output for" report, and the turn ends by its own result
+    expect(logs.some((l) => l.includes("the turn looks blocked in a tool"))).toBe(false);
+    expect(logs.some((l) => l.includes("step tool done"))).toBe(true);
+  });
+});

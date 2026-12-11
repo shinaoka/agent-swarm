@@ -390,8 +390,8 @@ describe("[lead.<name>] repos", () => {
   });
 
   it("the worker's directory is its slot's, whatever it asks: there is no path rule to cross", async () => {
-    expect(await spawn({ cwd: "/etc", repos: [] })).toMatchObject({ outcome: "granted", result: { cwd: "/home/o/projects/workers/w1" } });
-    expect(agentd.starts.map((s) => s.cwd)).toEqual(["/home/o/projects/workers/w1"]);
+    expect(await spawn({ cwd: "/etc", repos: [] })).toMatchObject({ outcome: "granted", result: { cwd: "~/projects/workers/w1" } });
+    expect(agentd.starts.map((s) => s.cwd)).toEqual(["~/projects/workers/w1"]);
   });
 
   it("invites the worker to the lead's room and lets the lead wake it, besides the kind's senders", async () => {

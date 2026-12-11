@@ -450,3 +450,4 @@ describe("a prepare prunes only its own slot's archive (#93)", () => {
     expect(existsSync(old)).toBe(false);
   });
 });
+

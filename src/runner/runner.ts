@@ -181,7 +181,13 @@ export class Runner {
       };
 
       cli.onEvent((e: CliEvent) => {
-        if (e.kind === "log") { this.log(`cli: ${e.line}`); return; }
+        if (e.kind === "log") {
+          this.log(`cli: ${e.line}`);
+          // A progress line is output. agy prints `step tool done` / `system_message done` every couple of minutes inside a
+          // long tool call, and counting only turn-ending events cut a healthy 20-minute turn three times in a row (#94).
+          if (turn && !finished) { lastEventAt = Date.now(); stallReported = false; }
+          return;
+        }
         if (!turn || finished) return;
         clearTimeout(turn.timer);
         if (turn.watch) clearInterval(turn.watch);

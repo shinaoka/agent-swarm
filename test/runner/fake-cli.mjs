@@ -28,5 +28,15 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   // A turn that hit its tool-call limit: the CLI reports it as a result with subtype error_max_turns.
   if (text.includes("MAXTURNS")) return result("", { subtype: "error_max_turns", is_error: false });
   if (text.includes("SLOW")) return void setTimeout(() => result(`done ${n}: ${text}`), 60);
+  if (text.includes("PROGRESS")) {
+    // progress lines for longer than the stall threshold, then a normal result: a healthy long turn
+    let i = 0;
+    const t = setInterval(() => {
+      i++;
+      process.stderr.write(`step tool done ${i}\n`);
+      if (i >= 6) { clearInterval(t); result(`done ${n}: ${text}`); }
+    }, 60);
+    return;
+  }
   result(`done ${n}: ${text}`);
 });

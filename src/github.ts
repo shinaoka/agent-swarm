@@ -265,10 +265,32 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
   async apiJson(path: string, o: { method?: string; body?: Record<string, unknown> } = {}) {
     return this.ghJson(["api", ...(o.method ? ["-X", o.method] : []), path, ...Object.entries(o.body ?? {}).flatMap(([k, v]) => ["-f", `${k}=${String(v)}`])]);
   }
-  async issueComments(repo: string, n: number, limit = 50) {
-    const raw = await this.ghJson(["api", `repos/${checkRepo(repo)}/issues/${n}/comments?per_page=${Math.min(Math.max(limit, 1), 100)}`]);
-    const list = (Array.isArray(raw) ? raw : []) as any[];
-    return list.map((c) => ({ author: String(c?.user?.login ?? ""), at: String(c?.created_at ?? ""), body: String(c?.body ?? "") }));
+  /**
+   * A number's comments, **newest last**. `last` is how many of the newest to return: GitHub's default page is the oldest
+   * fifty, so on a nightly tracker the current comment was unreachable (issue #98). The page is fetched from the end
+   * (`?page=` on the last page) and the tail of it is returned, so the cost does not grow with the thread.
+   */
+  async issueComments(repo: string, n: number, last = 50) {
+    const want = Math.min(Math.max(last, 1), 100);
+    const base = `repos/${checkRepo(repo)}/issues/${n}/comments`;
+    // `per_page` and a Link header would be one round trip, but `gh api` prints the body only: one small request tells the
+    // count, and the last page is then asked for by number.
+    // The page count must be read at the same `per_page` the last page will be fetched with, or the number points at a
+    // page that does not exist at the other size.
+    const head = (await this.gh(["api", "-i", `${base}?per_page=${want}&page=1`]).catch(() => "")) ?? "";
+    const m = /<[^>]*[?&]page=(\d+)>;\s*rel="last"/.exec(head);
+    const page = m ? Number(m[1]) : 1;
+    const get = async (p: number) => {
+      const raw = (await this.ghJson(["api", `${base}?per_page=${want}&page=${p}`]).catch(() => [])) as any[];
+      return (Array.isArray(raw) ? raw : []).map((c) => ({ author: String(c?.user?.login ?? ""), at: String(c?.created_at ?? ""), body: String(c?.body ?? "") }));
+    };
+    const tail = await get(page);
+    // The last page is usually short: take the rest from the one before it, so a caller that asks for five gets five.
+    if (tail.length < want && page > 1) {
+      const prev = await get(page - 1);
+      return [...prev, ...tail].slice(-want);
+    }
+    return tail.slice(-want);
   }
   async prEvents(repo: string, n: number) {
     const raw = await this.ghJson(["api", `repos/${checkRepo(repo)}/issues/${n}/events?per_page=100`]);

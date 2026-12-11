@@ -109,7 +109,7 @@ export class Dispatcher {
         for (const w of ws) {
           if (!w.cwd || (w.respawns ?? 0) >= 2) continue;
           try {
-            await this.d.agentd.spawn(machine, { kind: w.kind, name: w.name, cwd: w.cwd });
+            await this.d.agentd.spawn(machine, { kind: w.kind, name: w.name, ...(w.cwd ? { cwd: w.cwd } : {}) });
             this.d.book.update(w.name, { respawns: (w.respawns ?? 0) + 1 });
             this.d.log?.(`respawned ${w.name} on ${machine} after the machine could not be asked (${errText(e)}); its session may be gone`);
           } catch { /* still unreachable: leave the record alone and try at the next reconcile */ }
@@ -123,7 +123,7 @@ export class Dispatcher {
         // was; a second loss gives up and the lead is told by the stall check (worker_gone).
         if (w.cwd && (w.respawns ?? 0) < 2) {
           try {
-            await this.d.agentd.spawn(machine, { kind: w.kind, name: w.name, cwd: w.cwd });
+            await this.d.agentd.spawn(machine, { kind: w.kind, name: w.name, ...(w.cwd ? { cwd: w.cwd } : {}) });
             this.d.book.update(w.name, { respawns: (w.respawns ?? 0) + 1 });
             this.d.log?.(`respawned ${w.name} on ${machine}: its session was gone although the worker had not ended`);
             continue;
@@ -236,7 +236,13 @@ export class Dispatcher {
       if ((await this.d.agentd.list(k.machine)).some((e) => e.state === "running" && e.name === slot)) return asVerdict(refuse("slot_busy", `agentd on ${k.machine} runs a worker named ${slot} that the book does not know`));
     } catch { /* stale book: at worst one rollback, as before */ }
     const name = slot;
-    let cwd = join(this.d.home ?? homedir(), WORKERS_DIR, slot);
+    // Only a local machine can be given an absolute path this program knows. A remote one is told nothing and uses its
+    // kind's `cwd` (`~/projects/workers/{name}` there): sending the Mac's home made every spawn without repositories fail
+    // with "cwd does not exist: /Users/…" on evo2 and looked like a broken host (issue #100).
+    const local = this.d.cfg.machines[k.machine]?.local === true;
+    // A remote machine gets `~/projects/workers/<slot>` (agentd expands it with its own home): the Mac's absolute path is
+    // a path that cannot exist there (issue #100).
+    let cwd: string | undefined = local ? join(this.d.home ?? homedir(), WORKERS_DIR, slot) : `~/${WORKERS_DIR}/${slot}`;
 
     // A lead's worker is invited to the lead's work room and may be woken by the lead as well as by the kind's senders
     // (the superagent). Koushi's wake filter makes this hard; the lead's own instructions are the soft side.
@@ -294,7 +300,7 @@ export class Dispatcher {
     }
 
     // Half two: the agent. The record is written first, so a crash after the start leaves a book that knows it.
-    const rec: WorkerRecord = { name, kind, caller, ...(leadRules ? { lead: leadRules.name } : {}), ...(threadRoot ? { thread: threadRoot } : {}), machine: k.machine, cwd, ...(repos.length ? { repos, readOnly: decision.readOnly, repo: repos[0] } : {}), profileId, slot: decision.account, startedAt: this.clock().toISOString(), ...(step ? { step } : {}), ...(prepared ? { clones: prepared.clones, factsDir: prepared.factsDir, job } : {}) };
+    const rec: WorkerRecord = { name, kind, caller, ...(leadRules ? { lead: leadRules.name } : {}), ...(threadRoot ? { thread: threadRoot } : {}), machine: k.machine, cwd: cwd ?? "", ...(repos.length ? { repos, readOnly: decision.readOnly, repo: repos[0] } : {}), profileId, slot: decision.account, startedAt: this.clock().toISOString(), ...(step ? { step } : {}), ...(prepared ? { clones: prepared.clones, factsDir: prepared.factsDir, job } : {}) };
     try {
       this.d.book.remove(name); // a slot is reused: the record of its previous (ended) worker gives way
       this.d.book.add(rec);

@@ -719,8 +719,15 @@ const prMerge = (ctx: LeadContext) =>
       // The check is a hint, not the whole truth: it can be green over a comment that says REJECT (#88) and it can be red
       // while a verdict comment names the head (#86: the check reads review objects, and an owner-authored PR's verdict is
       // a comment). So an explicit verdict at the head decides, and the check only adds a pass when no comment exists.
-      const rejectedAtHead = atHead && atHead.kind !== "approve" ? atHead : undefined;
-      const approvedAtHead = rejectedAtHead ? false : (atHead?.kind === "approve" || (!atHead && vCheck?.state === "pass"));
+      // The newest verdict at this head decides (#97: a reviewer's rejected attempt recorded in the ledger kept the merge
+      // closed after the same head was approved in a comment). Only verdicts at this head compete; an older head's never.
+      const at = (v: { source: "comment" | "review" | "ledger"; by: string }) =>
+        v.source === "comment" ? (verdictComments.find((c) => c.author === v.by)?.at ?? "")
+        : v.source === "review" ? ((pr.reviews ?? []).find((r) => r.author === v.by && r.commit === pr.headSha)?.at ?? "")
+        : (recorded.find((r) => r.by === v.by && r.head === pr.headSha) as any)?.at ?? "";
+      const newest = [atHead].filter(Boolean).map((v) => ({ v: v!, t: Date.parse(at(v!)) || 0 })).sort((x, y) => y.t - x.t)[0]?.v;
+      const rejectedAtHead = newest && newest.kind !== "approve" ? newest : undefined;
+      const approvedAtHead = rejectedAtHead ? false : (newest?.kind === "approve" || (!newest && vCheck?.state === "pass"));
       // A PR the owner's own account authored cannot carry an approving review from anyone: every agent authenticates as
       // that login, and GitHub refuses an approval on your own PR. The verdict comment at the head carries the approval
       // there, and a refusal says so instead of asking for something no agent can produce (#80).

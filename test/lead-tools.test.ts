@@ -766,3 +766,17 @@ describe("an owner-directed ask is re-read first (#89)", () => {
     }
   });
 });
+
+describe("a later APPROVE at the same head beats an older record (#97)", () => {
+  it("merges when the newest verdict at the head is APPROVE, refuses when the newest is a rejection", async () => {
+    const ctx = leadCtx({ merges: { merge: async () => "merged" } });
+    const gh = ctx.gh as unknown as FakeGh;
+    (gh as any).protection = async () => ({ requiredChecks: [], requiredApprovals: 0, conversationResolution: false });
+    (gh as any).issueKind = async () => "pr";
+    gh.prs.set(97, { number: 97, author: "shinaoka", labels: [], headSha: "abcdef1", reviewHeads: ["abcdef1"], reviews: [] } as any);
+    // an earlier rejection recorded in the ledger, then the reviewer's APPROVE comment at the same head
+    ctx.ledger.recordVerdict({ repo: "org/repo-a", pr: 97, head: "abcdef1", verdict: "changes_requested", by: "subagent:reviewer", summary: "first pass" } as any, "lead:demo");
+    gh.comments.set(97, [{ author: "subagent:reviewer", at: "2026-12-11T01:41:00Z", body: "VERDICT: APPROVE at abcdef1\nBlocking: 0\nHead reviewed: abcdef1" }]);
+    expect((await callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 97 })).content[0].text).toBe("merged");
+  });
+});

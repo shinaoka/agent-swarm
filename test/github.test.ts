@@ -196,3 +196,17 @@ describe("contributorClass on a user-owned account (#92)", () => {
     expect(seen.some((x) => x.includes("repo:shinaoka/koushi-matrix"))).toBe(true); // the first scope asked, before org:/user:
   });
 });
+
+describe("comments are read from the end (#98)", () => {
+  it("returns the newest ones, and fills from the previous page when the last page is short", async () => {
+    // 56 comments, per_page = 5 -> 12 pages, the last one holds 1
+    const page = (n: number) => Array.from({ length: n }, (_, i) => ({ user: { login: "bot" }, created_at: `t${i}`, body: "x" }));
+    const gh = new GhCli(1000, async (a) => {
+      if (a[1] === "-i") return 'HTTP/2.0 200 OK\nLink: <https://x/y?per_page=5&page=2>; rel="next", <https://x/y?per_page=5&page=12>; rel="last"\n\n[]';
+      const pageNo = Number(/[?&]page=(\d+)/.exec(a[1])?.[1] ?? "1");
+      return JSON.stringify(pageNo === 12 ? page(1) : page(5));
+    });
+    const got = await gh.issueComments("org/repo", 1, 5);
+    expect(got).toHaveLength(5);
+  });
+});

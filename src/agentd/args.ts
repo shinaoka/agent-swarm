@@ -74,7 +74,8 @@ export function parseCommand(argv: string[]): Command {
       exactly(f.pos, 1, "spawn <kind> --name <n> [--cwd <dir>]");
       if (f.val["--name"] === undefined) throw new UsageError("spawn needs --name");
       const cwd = f.val["--cwd"];
-      if (cwd !== undefined && !cwd.startsWith("/")) throw new UsageError(`--cwd must be an absolute path: ${JSON.stringify(cwd)}`);
+      // `~/…` is accepted: the dispatcher runs on another host and cannot know this machine's home (issue #100).
+      if (cwd !== undefined && !cwd.startsWith("/") && cwd !== "~" && !cwd.startsWith("~/")) throw new UsageError(`--cwd must be an absolute path or ~/…: ${JSON.stringify(cwd)}`);
       if (cwd !== undefined && cwd.includes("\0")) throw new UsageError("--cwd has a NUL");
       return { cmd: "spawn", kind: f.pos[0], name: name(f.val["--name"]), ...(cwd !== undefined ? { cwd } : {}) };
     }

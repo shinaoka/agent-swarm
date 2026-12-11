@@ -176,3 +176,13 @@ describe("check", () => {
     expect(r).toMatchObject({ code: 0, stdout: "ok: claude, codex, pi\n" });
   });
 });
+
+describe("a cwd written with ~ (#100)", () => {
+  it("expands it with this machine's home, so a caller on another host can name it", async () => {
+    mkdirSync(join(dir, "w/x2"), { recursive: true });
+    const r = await agentd("spawn", "expand", "--name", "x2", "--cwd", "~/w/x2");
+    if (r.code !== 0) console.error(r.stderr);
+    expect(r).toMatchObject({ code: 0 });
+    expect(tmux.sessions.get("x2")!.cwd).toBe(join(dir, "w/x2"));
+  });
+});
