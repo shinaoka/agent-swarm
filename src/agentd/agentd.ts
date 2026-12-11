@@ -59,13 +59,8 @@ export class Agentd {
     }
   }
 
-  private async prepare(c: Extract<Command, { cmd: "prepare" }>, stdin?: string): Promise<string> {
+  private prepare(c: Extract<Command, { cmd: "prepare" }>, stdin?: string): string {
     const root = join(this.d.home ?? homedir(), "projects", "workers");
-    // A session that still runs in this slot may be *writing* in it (a measurement driver that outlived its worker's turn):
-    // preparing over it renames the directory out from under the writer and its data is gone (issue #99, evo2-w5). Refuse
-    // instead; the caller can kill the session first, which is a decision it makes on purpose.
-    const panes = (await this.d.tmux.panes()).some((x) => x.name === c.slot);
-    if (panes) throw new Refused(`slot_busy: ${c.slot} still has a running session; kill it before the slot is prepared (its work would be moved out from under it)`);
     const base = (this.d.gitBase ?? "https://github.com/").replace(/\/?$/, "/");
     // The runner's configuration holds the slot's token: it arrives on standard input, never as a path or an argument.
     const runner = c.runnerStdin ? (stdin ?? "") : undefined;
