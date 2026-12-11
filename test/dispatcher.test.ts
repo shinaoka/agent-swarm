@@ -401,8 +401,10 @@ describe("a machine lease (#90)", () => {
     const busy = await spawn({ lead: "lead-a", step: "p1.1", repos: ["org/repo-a"] });
     expect(busy).toMatchObject({ outcome: "refused", reason: "machine_busy" });
     expect((busy as any).message).toContain("w9");
-    // the machine is idle: the lease-holding step starts
+    // the machine is idle: the lease-holding step starts. Ending it in the book is not enough — the lease asks agentd,
+    // which is the machine (the book cannot see a session it never started, #95).
     book.update("w9", { endedAt: new Date().toISOString() } as any);
+    agentd.states.set("w9", "exited 0");
     const ok = await spawn({ lead: "lead-a", step: "p1.1", repos: ["org/repo-a"] });
     expect(ok).toMatchObject({ outcome: "granted" });
   });
@@ -410,5 +412,21 @@ describe("a machine lease (#90)", () => {
   it("a parked step releases the machine", async () => {
     await withLease({ park: true });
     expect(await spawn({ lead: "lead-a", step: "other", repos: ["org/repo-a"] })).toMatchObject({ outcome: "granted" });
+  });
+});
+
+describe("a lease admits one worker, in its own slot (#95)", () => {
+  it("refuses a second slot for the holding step, and starts it again in the slot the lease already recorded", async () => {
+    const mem = join(stateDir, "mem-lead-a");
+    mkdirSync(join(mem, "tasks"), { recursive: true });
+    const l = new Ledger(mem, () => new Date("2026-12-10T09:00:00Z"), { scope: "lead:a" });
+    l.createPlan({ title: "measure", steps: [{ title: "p475.11", exclusive_machine: "evo", done_when: { type: "tag_exists", repo: "org/repo-a", tag: "v1" } }] }, "lead:a");
+    d = new Dispatcher({ cfg: parseDispatch(`${BASE}\n[lead.lead-a]\nrepos = ["org/repo-a"]\nmemory = "${mem}"\n`, { home: HOME }), owner, agentd, book: new WorkerBook(stateDir), approvals, home: HOME });
+    // the lease's worker starts in w1
+    expect(await spawn({ lead: "lead-a", step: "p1.1", repos: ["org/repo-a"] })).toMatchObject({ outcome: "granted" });
+    // a take-over in another slot is refused while the lease's worker runs
+    const take = await d.handle("superagent", "worker_spawn", { kind: "claude", slot: "w2", lead: "lead-a", step: "p1.1", repos: ["org/repo-a"] });
+    expect(take).toMatchObject({ outcome: "refused", reason: "lease_held" });
+    expect((take as any).message).toContain("w1 already holds that lease's slot");
   });
 });

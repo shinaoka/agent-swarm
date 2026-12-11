@@ -211,9 +211,21 @@ export class Dispatcher {
       return asVerdict(refuse("machine_leased", `machine ${k.machine} is leased by ${lease.lead} ${lease.step} (${lease.title}) since ${lease.since}: it needs the machine to itself, so no other worker is placed there. Only the owner can override, with an approval token (approval: ...).`));
     }
     if (holder) {
-      const others = this.d.book.list().filter((w) => !w.endedAt && w.machine === k.machine && !(w.lead === lead && w.step === step));
-      if (others.length) {
-        return asVerdict(refuse("machine_busy", `machine ${k.machine} is leased to ${lead} ${step}, which needs it to itself: ${others.map((w) => w.name).join(", ")} still run${others.length === 1 ? "s" : ""} there. The lease starts when the machine is idle — wait for those turns to end (worker_kill ends one now) and ask again; nothing new is placed there meanwhile.`));
+      // One worker per lease, and the same slot: a replacement (or a supervisor) for the holding step is exactly what
+      // started the recorder that outlived its worker on evo2 (#95). The slot the lease already recorded is the only one
+      // that may start again, and only when the machine is idle.
+      const mine = this.d.book.list().filter((w) => w.lead === lead && w.step === step && !w.endedAt);
+      const otherSlot = mine.find((w) => w.slot !== slot);
+      if (otherSlot) return asVerdict(refuse("lease_held", `machine ${k.machine} is leased to ${lead} ${step}, and ${otherSlot.name} already holds that lease's slot: one worker at a time on a leased machine. Follow ${otherSlot.name}, or kill it before another worker starts.`));
+      // "Idle" is a fact about the machine, not about the book: a session the book has never seen (the driver that outlived
+      // its worker) is running there and would share the measured CPUs. Ask agentd.
+      let live: string[] = [];
+      try { live = (await this.d.agentd.list(k.machine)).filter((e) => e.state === "running").map((e) => e.name); }
+      catch { /* the machine cannot be asked: fall back to the book below */ }
+      const fromBook = this.d.book.list().filter((w) => !w.endedAt && w.machine === k.machine && !(w.lead === lead && w.step === step)).map((w) => w.name);
+      const busy = [...new Set([...live, ...fromBook])].filter((n) => n !== slot);
+      if (busy.length) {
+        return asVerdict(refuse("machine_busy", `machine ${k.machine} is leased to ${lead} ${step}, which needs it to itself: ${busy.join(", ")} still run${busy.length === 1 ? "s" : ""} there. The lease starts when the machine is idle — wait for those turns to end (worker_kill ends one now) and ask again; nothing new is placed there meanwhile.`));
       }
     }
     let replacee: WorkerRecord | undefined;
