@@ -666,7 +666,12 @@ export class Daemon {
   private async probeProviders(): Promise<void> {
     const listed = this.cfg.project.unavailable ?? [];
     if (!listed.length) return;
-    const health = readHealth(this.o.stateDir);
+    // One file for the whole project: a probe by any agent is seen by all of them, and by `providers-apply.sh` on the
+    // worker side, so "recovered" means the same thing everywhere.
+    const dir = this.o.projectStateDir ?? this.o.stateDir;
+    const health = readHealth(dir);
+    // Read before probing: a recovery another agent found is honoured at this tick, not at the next one.
+    this.usableAgain = recovered(health, listed, this.clock());
     const now = this.clock();
     // Never probed counts as due: `Date.parse("")` is NaN, and `NaN >= x` is false, which made the list never probed.
     const due = listed.filter((p) => {
@@ -683,7 +688,7 @@ export class Daemon {
       this.log(`provider ${name}: ${r.ok ? "answers again" : `still out (${r.why?.slice(0, 80)})`}`);
       if (r.ok) await this.tellOwner(`provider ${name} answers again (six-hourly probe): it is back in the choice — no configuration change needed.`).catch(() => {});
     }
-    writeHealth(this.o.stateDir, health);
+    writeHealth(dir, health);
     this.usableAgain = recovered(health, listed, now);
   }
 
