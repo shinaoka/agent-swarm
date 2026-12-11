@@ -52,3 +52,14 @@ describe("a spec that names an exhausted provider (#2026-12-11)", () => {
     expect(kept.provider).toBe("ollama-cloud");
   });
 });
+
+describe("a bare model name follows the chosen provider (2026-12-11)", () => {
+  it("does not fall back to whichever alternate spells the name the same way", () => {
+    const command = { ...spec("commandcode", []), model: "deepseek/deepseek-v4.1-flash", apiKeyEnv: "K" };
+    const ollama = { ...spec("ollama-cloud", [[12, 18]]), apiKeyEnv: "K" };
+    const cfg = { custom: command, alternates: [ollama], unavailable: [] as string[] };
+    // the project's model is spelled the ollama way; the primary is Command Code
+    const picked = resolveWithPlan("deepseek-v4.1-flash", cfg, at(2), { K: "x" });
+    expect(picked.provider).toBe("commandcode");
+  });
+});

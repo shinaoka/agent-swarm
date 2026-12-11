@@ -110,10 +110,17 @@ export function resolveWithPlan(
   now: Date = new Date(),
   env: NodeJS.ProcessEnv = process.env,
 ): Model<any> {
-  const down = new Set((cfg.unavailable ?? []).map((x) => x.toLowerCase()));
-  const i = spec.indexOf("/");
-  const named = i > 0 ? spec.slice(0, i) : "";
-  const bare = named && down.has(named.toLowerCase()) ? spec.slice(i + 1) : spec;
   const chosen = chooseCustom(cfg.custom, cfg.alternates ?? [], now, cfg.unavailable ?? []);
-  return resolveModel(bare, chosen, env, cfg.alternates ?? []);
+  const i = spec.indexOf("/");
+  // A **bare** name (`deepseek-v4.1-flash`) is the project's model, not a provider: every configured provider serves it and
+  // the run's choice answers it. Providers spell it differently (`deepseek/deepseek-v4.1-flash` for Command Code), so
+  // matching the name against the alternates would pick whichever spelling happened to agree — the bug that kept the
+  // agents on ollama-cloud after Command Code became the primary (2026-12-11).
+  if (i <= 0) return chosen ? buildCustomModel(chosen, env) : resolveModel(spec, undefined, env);
+  const named = spec.slice(0, i);
+  const down = new Set((cfg.unavailable ?? []).map((x) => x.toLowerCase()));
+  // `provider/model` names a provider on purpose: honour it, unless that provider is out of quota, in which case the run's
+  // choice answers it (a subagent role must not pin an exhausted provider).
+  if (down.has(named.toLowerCase())) return chosen ? buildCustomModel(chosen, env) : resolveModel(spec, undefined, env);
+  return resolveModel(spec, chosen, env, cfg.alternates ?? []);
 }

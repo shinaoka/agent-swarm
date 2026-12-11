@@ -19,14 +19,17 @@ jobs:
           cache: npm
       - name: tmux and git
         run: sudo apt-get update && sudo apt-get install -y tmux git
-      - name: Tuwunel (static x86_64 release binary)
+      - name: Tuwunel (x86_64 release package)
         run: |
           mkdir -p "$HOME/bin"
-          # Check the asset name on https://github.com/matrix-construct/tuwunel/releases/tag/${TUWUNEL_VERSION} if this changes.
-          url=$(gh api "repos/matrix-construct/tuwunel/releases/tags/${TUWUNEL_VERSION}" --jq '[.assets[] | select(.name | test("x86_64") and test("static")) | select(.name | test("\\.(sha|asc|sig)") | not)][0].browser_download_url')
+          # The release no longer ships a "static" tarball: since v2.1.0 the x86_64 build is a .deb (the binary is
+          # /usr/sbin/tuwunel inside it). Selecting on "static" found nothing and the step failed with an empty url.
+          # Check the asset names on https://github.com/matrix-construct/tuwunel/releases/tag/${TUWUNEL_VERSION} if this changes.
+          url=$(gh api "repos/matrix-construct/tuwunel/releases/tags/${TUWUNEL_VERSION}" --jq '[.assets[] | select(.name | test("x86_64") and test("linux-gnu")) | select(.name | test("\\.deb$"))][0].browser_download_url')
           test -n "$url"
-          curl -fsSL -o "$HOME/bin/tuwunel" "$url"
-          chmod +x "$HOME/bin/tuwunel"
+          curl -fsSL -o /tmp/tuwunel.deb "$url"
+          dpkg-deb -x /tmp/tuwunel.deb /tmp/tuwunel-pkg
+          install -m 755 /tmp/tuwunel-pkg/usr/sbin/tuwunel "$HOME/bin/tuwunel"
           "$HOME/bin/tuwunel" --version
         env:
           GH_TOKEN: ${{ github.token }}
