@@ -16,6 +16,7 @@ import { loadKinds } from "./ledger/kinds.js";
 import { Ledger } from "./ledger/ledger.js";
 import { leadLedgers } from "./ledger/peers.js";
 import { LedgerView } from "./ledger/ledger.js";
+import { PROBE_EVERY_MS, probeProvider, readHealth, recovered, writeHealth } from "./provider-health.js";
 import { stallCheck } from "./ledger/stall.js";
 import { MatrixPort, Mention } from "./matrix/types.js";
 import { agentKind } from "./matrix/wake.js";
@@ -119,6 +120,8 @@ export class Daemon {
   private threadLog: ThreadLog;
   /** The last time the dispatch lane was given a run: `dispatch_pending` reports it, so a lane that never runs is visible. */
   private lastDispatchRunAt?: string;
+  /** Providers that are listed as unavailable but answered the six-hourly probe: the automatic half of the switch. */
+  private usableAgain: string[] = [];
   /** When the current tick started, so a lock that outlives the deadline is taken over rather than obeyed. */
   private tickingSince?: number;
   private gh: GithubApi & GithubReader;
@@ -173,7 +176,7 @@ export class Daemon {
     // spec naming only the model is answered by whichever one is off-peak now.
     // One resolver for the agent and for every subagent: a role that names an exhausted provider is routed to the chosen
     // one instead of failing (see `resolveWithPlan`).
-    const resolve = o.resolveModel ?? ((spec: string) => resolveWithPlan(spec, this.cfg.project, this.clock()));
+    const resolve = o.resolveModel ?? ((spec: string) => resolveWithPlan(spec, { ...this.cfg.project, ...(this.usableAgain.length ? { usableAgain: this.usableAgain } : {}) } as any, this.clock()));
 
     const self = this;
     this.subagents = new SubagentRunner({
@@ -655,6 +658,31 @@ export class Daemon {
     try { writeFileSync(path, JSON.stringify(now)); } catch (e) { this.log(`could not record the leases: ${e}`); }
   }
 
+  /**
+   * Every six hours, knock on the providers that are out of the choice: a quota that reset comes back by itself, and nobody
+   * has to remember to delete a line (owner, 2026-12-11). The result is read by `resolveWithPlan` through
+   * `project.usableAgain`, so the switch is automatic in both directions.
+   */
+  private async probeProviders(): Promise<void> {
+    const listed = this.cfg.project.unavailable ?? [];
+    if (!listed.length) return;
+    const health = readHealth(this.o.stateDir);
+    const now = this.clock();
+    const due = listed.filter((p) => now.getTime() - Date.parse(health[p.toLowerCase()]?.at ?? "") >= PROBE_EVERY_MS);
+    if (!due.length) return;
+    const all = [this.cfg.project.custom, ...(this.cfg.project.alternates ?? [])].filter(Boolean) as CustomModel[];
+    for (const name of due) {
+      const c = all.find((x) => x.provider.toLowerCase() === name.toLowerCase());
+      if (!c) continue;
+      const r = await probeProvider(c, process.env, now);
+      health[name.toLowerCase()] = r;
+      this.log(`provider ${name}: ${r.ok ? "answers again" : `still out (${r.why?.slice(0, 80)})`}`);
+      if (r.ok) await this.tellOwner(`provider ${name} answers again (six-hourly probe): it is back in the choice — no configuration change needed.`).catch(() => {});
+    }
+    writeHealth(this.o.stateDir, health);
+    this.usableAgain = recovered(health, listed, now);
+  }
+
   /** One line to the owner's room: the program's own note, not a run's message. */
   private async tellOwner(body: string): Promise<void> {
     const m = this.cfg.project.matrix;
@@ -687,6 +715,7 @@ export class Daemon {
       // than two minutes (issue #54 — a coalesced wake could leave the queue looking stuck until someone called dispatch_wake).
       // A machine lease starts and ends without a model run: the owner hears it in one line each (issue #90).
       await this.noticeLeases();
+      await this.probeProviders();
       const waiting = this.requests.pending().filter((r) => !r.answeredAt && this.clock().getTime() - Date.parse(r.at || "") > 2 * 60_000);
       if (waiting.length && !this.lanes.isBusy(DISPATCH_LANE)) {
         this.dispatchWake = false; // the sweep is authoritative: an old flag must not swallow the wake

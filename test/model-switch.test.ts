@@ -63,3 +63,14 @@ describe("a bare model name follows the chosen provider (2026-12-11)", () => {
     expect(picked.provider).toBe("commandcode");
   });
 });
+
+describe("a provider that answered the probe is used even though it is listed (#2026-12-11)", () => {
+  it("comes back without editing the list, and goes out again when the probe says so", () => {
+    const opencode = spec("opencode-go", [[1, 4], [6, 10]]);
+    const ollama = spec("ollama-cloud", [[12, 18]]);
+    // 13 UTC: the clock would take opencode, which is listed as unavailable
+    expect(chooseCustom(opencode, [ollama], at(13), ["opencode-go"])?.provider).toBe("ollama-cloud");
+    // …unless it answered the six-hourly probe
+    expect(chooseCustom(opencode, [ollama], at(13), ["opencode-go"], ["opencode-go"])?.provider).toBe("opencode-go");
+  });
+});
