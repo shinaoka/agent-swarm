@@ -142,9 +142,12 @@ export class RequestBook {
       if (x.id === id || x.lead !== lead || x.step !== step) return false;
       // The identity is (lead, step, kind): a request of another kind is a replacement, not a duplicate.
       if (kind !== undefined && x.kind !== kind) return false;
+      // An answered request never blocks, whatever `until` it carried before the answer: a refused one that was told to
+      // wait earlier made every corrected re-post a duplicate, and `worker_request_cancel` said there was nothing to
+      // withdraw (#108).
+      if (x.closed) return false;                                 // started/refused: the answer is final
       if (x.until) return true;                                   // told to wait: still queued
-      if (!x.closed) return t - Date.parse(x.at) < 10 * 60_000;   // still open, unless its answer was lost long ago
-      return false;                                               // started does not block (the dispatcher checks the live worker)
+      return t - Date.parse(x.at) < 10 * 60_000;                  // still open, unless its answer was lost long ago
     });
   }
 

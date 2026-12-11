@@ -160,7 +160,9 @@ export interface PackageRegistry {
   vcsCommit?(registry: string, name: string, version: string): Promise<string | undefined>;
 }
 
-const REPO_RE = /^(?!\.+\/)[\w.-]+\/(?!\.+$)[\w.-]+$/;
+// A name may start with a dot (`tensor4all/.github` is a real repository), but a name of only dots is not a name: it is a
+// path traversal (`..`), and that is what the two lookaheads refuse (#105).
+const REPO_RE = /^(?!\.+\/)[\w.-]+\/(?!\.+$)(?!^\.$)[\w.-]+$/;
 export function checkRepo(repo: string): string {
   if (!REPO_RE.test(repo)) throw new Error(`not a repository name: ${repo}`);
   return repo;

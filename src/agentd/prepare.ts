@@ -41,7 +41,7 @@ export interface PrepareInput {
 export const PRUNE_AFTER_PREPARE_MS = 72 * 3600_000;
 
 export interface Leftover { dir: string; reasons: string[] }
-export interface Clone { repo: string; sha: string }
+export interface Clone { repo: string; sha: string; /** The repository had no commit when the slot was prepared (#105/#107). */ empty?: boolean }
 export interface PrepareResult {
   slot: string;
   dir: string;
@@ -249,7 +249,10 @@ export function prepareSlot(i: PrepareInput): PrepareResult {
     }
     const dest = join(dir, r.name);
     git(["clone", "--reference", mirror, urlFor(r.full), dest]);
-    clones.push({ repo: r.full, sha: git(["rev-parse", "HEAD"], { cwd: dest }).trim() });
+    // A repository with no commit yet has no HEAD: the first job on a new repository is exactly this case, and its first
+    // push creates HEAD (#105, #107). Record it as empty rather than failing the whole prepare.
+    const head = (() => { try { return git(["rev-parse", "HEAD"], { cwd: dest }).trim(); } catch { return ""; } })();
+    clones.push({ repo: r.full, sha: head, ...(head ? {} : { empty: true }) });
   }
 
   // Build output stays in the worktree (`<clone>/target`, cargo's default): it belongs to the tree that produced it and

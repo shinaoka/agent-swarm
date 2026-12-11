@@ -49,7 +49,12 @@ export async function checkCondition(d: DoneWhen, world: World, ledger: Ledger, 
       }
       case "issue_closed": {
         const i = await world.gh.issue(d.repo, d.issue);
-        return i.state === "closed" && i.completed ? { met: true, evidence: `${d.repo}#${d.issue} closed as completed` } : { met: false, note: i.state === "closed" ? "closed, but not as completed" : "open" };
+        if (i.state !== "closed") return { met: false, note: "open" };
+        // A **reasoned close** counts: "closed as not planned" is a decision someone made and recorded, and it is the only
+        // close a pull request can have without merging (`pr_merged` does not apply, `owner_confirms` would ask the owner
+        // about a colleague's bookkeeping). Requiring `completed` left such steps stalled for days (#104: koushi-matrix
+        // #2333 and four more ledgers).
+        return { met: true, evidence: `${d.repo}#${d.issue} closed${i.completed ? " as completed" : " as not planned"}` };
       }
       case "tag_exists":
         return (await world.gh.tagExists(d.repo, d.tag)) ? { met: true, evidence: `tag ${d.tag} exists in ${d.repo}` } : { met: false };

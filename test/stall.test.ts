@@ -29,10 +29,13 @@ describe("conditions", () => {
     gh.prs.set(1, pr({ state: "merged", mergeCommit: "abc" }));
     expect(await checkCondition({ type: "pr_merged", repo: "org/repo", pr: 1 }, world, ledger)).toEqual({ met: true, evidence: "org/repo#1 merged, commit abc" });
   });
-  it("issues must be closed as completed; tags; packages; gates", async () => {
+  it("a closed issue settles the step, whether completed or not planned (#104); tags; packages; gates", async () => {
     const { ledger, gh, world } = setup();
+    // "closed as not planned" is a reasoned close, and it is the only close a closed-without-merge PR can have
     gh.issues.set(2, issue({ state: "closed", completed: false }));
-    expect((await checkCondition({ type: "issue_closed", repo: "org/repo", issue: 2 }, world, ledger)).met).toBe(false);
+    expect((await checkCondition({ type: "issue_closed", repo: "org/repo", issue: 2 }, world, ledger))).toMatchObject({ met: true, evidence: expect.stringContaining("not planned") });
+    gh.issues.set(3, issue({ state: "open", completed: false }));
+    expect((await checkCondition({ type: "issue_closed", repo: "org/repo", issue: 3 }, world, ledger)).met).toBe(false);
     gh.tags.add("v1");
     expect((await checkCondition({ type: "tag_exists", repo: "org/repo", tag: "v1" }, world, ledger)).met).toBe(true);
     expect((await checkCondition({ type: "package_published", registry: "npm", name: "pkg", version: "1.0" }, world, ledger)).met).toBe(true);

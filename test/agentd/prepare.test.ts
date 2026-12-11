@@ -451,3 +451,13 @@ describe("a prepare prunes only its own slot's archive (#93)", () => {
   });
 });
 
+
+describe("a repository with no commit yet (#105, #107)", () => {
+  it("is prepared rather than refused, and the clone says it is empty", () => {
+    // a bare remote with nothing in it
+    mkdirSync(join(origins, "org"), { recursive: true });
+    sh(tmp, "init", "-q", "--bare", join(origins, "org", "empty.git"));
+    const r = prep({ repos: ["org/empty"] });
+    expect(r.clones).toMatchObject([{ repo: "org/empty", sha: "", empty: true }]);
+  });
+});
