@@ -186,3 +186,13 @@ describe("a cwd written with ~ (#100)", () => {
     expect(tmux.sessions.get("x2")!.cwd).toBe(join(dir, "w/x2"));
   });
 });
+
+describe("a prepare over a slot that still runs (#99)", () => {
+  it("is refused, so a live writer is not moved out from under itself", async () => {
+    // the slot's own session is alive: the kind is "sh", the worker name is j2
+    await agentd("spawn", "sh", "--name", "j2", "--cwd", dir);
+    const r = await agentd("prepare", "j2", "--repos", "", "--job", "j2");
+    expect(r.code).toBe(2);
+    expect(r.stderr).toContain("slot_busy");
+  });
+});
