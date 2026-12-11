@@ -590,6 +590,20 @@ export class Ledger extends LedgerView {
   }
 
   /** Only the subagent and worker machinery calls this; the superagent has no tool for it. */
+  /**
+   * A merge this program made: the step's PR, the head it merged and the merge commit. Without it a merge that happened
+   * elsewhere (the GitHub UI, `gh pr merge`, an armed auto-merge) is indistinguishable from one of ours (issue #101).
+   */
+  recordMerge(m: { repo: string; pr: number; head: string; mergeCommit?: string; method?: string }, actor: Actor): void {
+    if (this.merges().some((x) => x.repo === m.repo && x.pr === m.pr && x.head === m.head)) return;
+    this.emit({ type: "merged", merge: { ...m, at: iso(this.clock()) }, actor } as any);
+  }
+
+  /** The merges this ledger made, oldest first. */
+  merges(): Array<{ repo: string; pr: number; head: string; mergeCommit?: string; method?: string; at: string; actor: string }> {
+    return this.rawEvents().filter((e: any) => e.type === "merged" && e.merge).map((e: any) => ({ ...e.merge, actor: e.actor }));
+  }
+
   recordVerdict(v: Verdict, actor: Actor): void {
     if (v.by === "superagent") throw new LedgerError("the superagent does not review");
     if (v.by.startsWith("lead:")) throw new LedgerError("a lead does not review");

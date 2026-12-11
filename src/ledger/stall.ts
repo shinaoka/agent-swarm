@@ -8,7 +8,9 @@ import { Step } from "./types.js";
 export interface StallItem {
   kind:
     | "until_passed" | "silent" | "pr_ready_not_merged" | "ci_red" | "ready_not_started" | "instruction_without_task"
-    | "park_review_due" | "changes_requested" | "no_closing_reference" | "ready_unattended" | "worker_gone";
+    | "park_review_due" | "changes_requested" | "no_closing_reference" | "ready_unattended" | "worker_gone"
+    /** The step's PR is merged and this ledger has no record of making the merge (#101). */
+    | "merged_outside";
   /** step id, or the instruction's event id */
   id: string;
   /** the thread to wake, when known */
@@ -60,6 +62,15 @@ export async function stallCheck(
       const red = p?.requiredRed ?? (p?.checks === "failure" ? ["(the rollup)"] : []);
       if (p?.state === "open" && red.length) stalled.push({ kind: "ci_red", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: a required context of its PR is not green (${red.join(", ")}) although the step is ${s.state}; ${ledger.derive(s).why}` });
       else if (p?.state === "open" && p.reviewDecision === "CHANGES_REQUESTED") stalled.push({ kind: "changes_requested", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: changes were requested on its PR although the step is ${s.state}; ${ledger.derive(s).why}` });
+    }
+    // A merge the program did not make: `pr_merge` records what it merges, so an observed merge with no record came from the
+    // GitHub UI, a manual `gh pr merge` or an armed auto-merge. One line per step, so the owner learns the path exists.
+    const seen = ledger.observed.get(s.id);
+    if (seen?.pr?.state === "merged" && typeof s.handle?.pr === "number" && typeof s.handle?.repo === "string" && open) {
+      const rec = ledger.merges().some((m) => m.repo === s.handle!.repo && m.pr === s.handle!.pr);
+      if (!rec) {
+        stalled.push({ kind: "merged_outside", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: ${s.handle.repo}#${s.handle.pr} is merged and this ledger has no record of merging it — the merge was made outside pr_merge (the GitHub UI, a manual gh pr merge, or an auto-merge); the review gate did not run` });
+      }
     }
     if (s.state === "parked" && s.parked && Date.parse(s.parked.review_at) <= t) {
       stalled.push({ kind: "park_review_due", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: parked (${s.parked.reason}), review date ${s.parked.review_at} has passed` });

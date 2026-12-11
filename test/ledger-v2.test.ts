@@ -730,3 +730,25 @@ describe("a condition about a merged PR (#91)", () => {
     expect(m.step(m.plans()[0].id + ".1")!.state).toBe("done");
   });
 });
+
+describe("a merge made outside pr_merge (#101)", () => {
+  it("is reported, and a merge the program made is not", async () => {
+    const l = new Ledger(tmp(), () => T0, { scope: "lead:demo" });
+    // a step that stays open under a merged PR: its condition is CI, which no run answers here
+    l.createPlan({ title: "m", steps: [prStep({ owner: "lead:demo", done_when: { type: "ci_green", repo: "org/repo", ref: "main", workflow: "ci" } })] }, "lead:demo");
+    l.setState("p1.1", "active", { actor: "lead:demo" });
+    const gh = new FakeGh();
+    gh.prs.set(1, pr({ state: "merged" }));
+    const first = await stall(l, world(gh));
+    expect(first.stalled.some((s) => s.kind === "merged_outside")).toBe(true);
+    // recorded: the same head merged by this ledger is its own merge, and nothing is reported
+    const m = new Ledger(tmp(), () => T0, { scope: "lead:demo" });
+    m.createPlan({ title: "m", steps: [prStep({ owner: "lead:demo", done_when: { type: "ci_green", repo: "org/repo", ref: "main", workflow: "ci" } })] }, "lead:demo");
+    m.setState("p1.1", "active", { actor: "lead:demo" });
+    m.recordMerge({ repo: "org/repo", pr: 1, head: "abcdef1" }, "lead:demo");
+    const gh2 = new FakeGh();
+    gh2.prs.set(1, pr({ state: "merged" }));
+    const second = await stall(m, world(gh2));
+    expect(second.stalled.some((s) => s.kind === "merged_outside")).toBe(false);
+  });
+});

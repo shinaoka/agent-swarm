@@ -7,7 +7,8 @@ import { MergePort } from "./tools/context.js";
  * required reviews and checks are enforced by GitHub, whose refusal reaches the caller as it is.
  */
 export class OwnRepoMerger implements MergePort {
-  constructor(private d: { repos: string[]; gh: GithubMerger & Partial<GithubApi & GithubReader> }) {}
+  /** `onMerged` records the merge (the lead's ledger does): a merge made elsewhere can then be told apart (#101). */
+  constructor(private d: { repos: string[]; gh: GithubMerger & Partial<GithubApi & GithubReader>; onMerged?: (m: { repo: string; pr: number; head: string; mergeCommit?: string; method?: string }) => void }) {}
 
   async merge(a: { repo: string; pr: number }): Promise<string> {
     if (!this.d.repos.includes(a.repo)) throw new Error(`refused: ${a.repo} is not one of your own repositories; only those can be merged`);
@@ -25,6 +26,10 @@ export class OwnRepoMerger implements MergePort {
     }
     if (r && (r as any).method) return `merged ${a.repo}#${a.pr} by ${(r as any).method} (the repository's default method, ${method}, was refused)`;
     if (r && (r as any).queued) return `queued ${a.repo}#${a.pr} for auto-merge (${method}): the branch policy refuses the merge now, and GitHub merges it when the last requirement is met. The refusal said: ${(r as any).why.split("\n")[0]}`;
+    try {
+      const after = await (this.d.gh as any).pr?.(a.repo, a.pr).catch(() => undefined);
+      this.d.onMerged?.({ repo: a.repo, pr: a.pr, head: after?.headSha ?? "", ...(after?.mergeCommit ? { mergeCommit: String(after.mergeCommit) } : {}), method });
+    } catch { /* the record is best effort: the merge happened either way */ }
     return `merged ${a.repo}#${a.pr} by ${method}`;
   }
 

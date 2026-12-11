@@ -640,7 +640,7 @@ export class LeadDaemon {
       },
       reader: { prDiff: (r, n) => this.gh.prDiff(r, n), prDiscussion: (r, n) => this.gh.prDiscussion(r, n), ciLogs: (r, n) => this.gh.ciLogs(r, n), repoFile: (r, p, ref) => this.gh.repoFile(r, p, ref) },
       repos: this.lead.repos, upstream: this.lead.upstream,
-      subagents: this.subagents, scratchDir, superagentId: this.superagentId, merges: this.o.merges ?? new OwnRepoMerger({ repos: this.lead.repos, gh: this.gh }),
+      subagents: this.subagents, scratchDir, superagentId: this.superagentId, merges: this.o.merges ?? new OwnRepoMerger({ repos: this.lead.repos, gh: this.gh, onMerged: (m) => this.ledger.recordMerge(m, `lead:${this.lead.id}`) }),
       onOwnerReply: () => { replies++; },
     };
     const started = this.clock();
