@@ -23,6 +23,7 @@ import { writeCutOffHandoff } from "./handoff.js";
 import { defaultResolveModel } from "./daemon.js";
 import { leadPrompt } from "./prompt.js";
 import { resolveWithPlan } from "./model.js";
+import { relayedFrom } from "./matrix/relay.js";
 import { InboundItem, executeRun, mentionToRun } from "./run.js";
 import { costFnFor } from "./cost.js";
 import { buildContext, memoryText } from "./session.js";
@@ -191,6 +192,8 @@ export class LeadDaemon {
   private resolve: (spec: string) => Model<any>;
   private counter = 0;
   private ownerEventIds = new Set<string>();
+  /** Owner decisions the superagent relayed into this room: the owner's event id, and the relay message that carried it. */
+  private relayedOwner = new Map<string, { relay: string; at: string }>();
   /** The superagent's Matrix id (the project's account), before this lead's own account replaces it in `cfg`. */
   private superagentId: string;
 
@@ -220,7 +223,13 @@ export class LeadDaemon {
     this.ledger = new Ledger(o.memoryDir, this.clock, { scope: `lead:${o.lead}`, kinds: loadKinds(o.configDir) });
     for (const i of this.memory.instructions()) this.ownerEventIds.add(i.event_id);
     this.ledger.ownerEvents = (id) => this.ownerEventIds.has(id);
-    this.ledger.ownerEventLookup = (id) => { const i = this.memory.instructions().find((x) => x.event_id === id); return i ? { thread: i.thread, time: i.time, body: i.body } : undefined; };
+    // A relayed event has no instruction of its own in this memory: its record is the superagent's message that carried it.
+    this.ledger.ownerEventLookup = (id) => {
+      const i = this.memory.instructions().find((x) => x.event_id === id);
+      if (i) return { thread: i.thread, time: i.time, body: i.body };
+      const r = this.relayedOwner.get(id);
+      return r ? { time: this.clock().toISOString(), body: r.at } : undefined;
+    };
     this.cursors = cursorState(o.stateDir);
     this.spend = new Spend(spendState(o.stateDir), this.clock, o.projectStateDir ? { dir: o.projectStateDir, agent: `lead-${o.lead}` } : undefined, (m) => this.log(m), `lead-${o.lead}`);
     this.threadLog = new ThreadLog(o.stateDir);
@@ -406,6 +415,14 @@ export class LeadDaemon {
       const root = m.threadRoot ?? m.eventId;
       const fromOwner = m.senderId === matrix.ownerId;
       // The superagent's answer to a worker request: the program records it on the ledger before the lead reads it.
+      // A relayed owner line (the superagent's copy of a decision the owner wrote in #sir): remember the owner's event id, so
+      // the lead's owner_confirm can attach it and record that it rests on the relay (#110).
+      const relayed = m.senderId === this.superagentId ? relayedFrom(msg.body) : undefined;
+      if (relayed) {
+        this.relayedOwner.set(relayed, { relay: m.eventId, at: msg.body ?? "" });
+        this.ownerEventIds.add(relayed);
+        this.log(`relayed owner decision ${relayed} from ${m.eventId}`);
+      }
       const answer = m.senderId === this.superagentId ? parseAnswer(msg.body) : undefined;
       if (answer && answer.outcome !== "waiting") this.ledger.answerWorkerRequest(answer.id, answer.outcome, answer.text.slice(0, 500), "superagent");
       const { kind, text } = classify(answer ? answer.text : msg.body, fromOwner);

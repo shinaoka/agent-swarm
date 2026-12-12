@@ -16,6 +16,7 @@ import { formatIn } from "../time.js";
 import { RequestBook } from "../worker-requests.js";
 import { LeadContext, SubagentStarter, NotAvailableYet, SharedContext, ToolContext, WorkerPort } from "./context.js";
 import { VERDICT_CHECK, verdictAtHead, verdictCheck } from "../verdicts.js";
+import { RELAY_PREFIX } from "../matrix/relay.js";
 
 function mk<T extends TSchema>(name: string, description: string, parameters: T, run: (a: Static<T>) => Promise<string> | string): AgentTool<T> {
   return {
@@ -1017,7 +1018,8 @@ function matrixAndGh(ctx: ToolContext): AgentTool<any>[] {
   const tools: AgentTool<any>[] = [];
   tools.push(
     mk("matrix_send", "Send a message. `mentions` is required: the Matrix ids to wake, [] for nobody. In the owner room an answer to the owner is posted at the top level (the owner reads the timeline; no `thread`), and a reply to a colleague stays in its thread; in the work room it starts a new thread.",
-      Type.Object({ room: Type.String({ description: '"owner" (the owner\'s conversation: #sir, or the DM this run began in), "sir" (the shared room, whatever this run began in) or "work" (a lead\'s work room, where its job threads are; name `lead` when there are several)' }), ack: opt(Type.Boolean({ description: "this message only says what you are about to do: it is not the answer, so the run still owes one" })), lead: opt(Type.String({ description: "with room work: the lead's name (a, or lead:a)" })), thread: opt(Type.String()), reply_to: opt(Type.String({ description: "the event id of the item this answers: the reply goes where that item was (its thread, or the top level)" })), body: Type.String(), mentions: Type.Array(Type.String(), { description: "Matrix user ids this message wakes; [] for nobody" }), needs: NEEDS }),
+      Type.Object({ room: Type.String({ description: '"owner" (the owner\'s conversation: #sir, or the DM this run began in), "sir" (the shared room, whatever this run began in) or "work" (a lead\'s work room, where its job threads are; name `lead` when there are several)' }), ack: opt(Type.Boolean({ description: "this message only says what you are about to do: it is not the answer, so the run still owes one" })), lead: opt(Type.String({ description: "with room work: the lead's name (a, or lead:a)" })),
+        relayed_from: opt(Type.String({ description: "the owner's event id, when this message carries an owner decision into a lead's room: it is written as the first line (relayed-from: <id>) and the lead's owner_confirm accepts that id" })), thread: opt(Type.String()), reply_to: opt(Type.String({ description: "the event id of the item this answers: the reply goes where that item was (its thread, or the top level)" })), body: Type.String(), mentions: Type.Array(Type.String(), { description: "Matrix user ids this message wakes; [] for nobody" }), needs: NEEDS }),
       async (a) => {
         const room = roomId(ctx, a.room, a.lead);
         // #sir (and the DM) holds the owner and the superagent only: a colleague is not there to be woken. Handing work over
@@ -1054,7 +1056,9 @@ function matrixAndGh(ctx: ToolContext): AgentTool<any>[] {
         // for your merge" for a PR carrying another PR's commits, and one asked for a merge that had already happened).
         // An answer posted to the owner's room is an answer, whatever word the model chose for it.
         const answersOwner = ownerRoomCheck;
-        const text = await postChecked(ctx, { roomId: room, threadRoot: thread, body: a.body, mentions, needs: a.needs }, answersOwner);
+        // A decision the owner wrote in #sir carried into a lead's room: the header is what makes it checkable there (#110).
+        const relayed = a.relayed_from && !ownerRoomCheck ? `${RELAY_PREFIX}${a.relayed_from}\n${a.body}` : a.body;
+        const text = await postChecked(ctx, { roomId: room, threadRoot: thread, body: relayed, mentions, needs: a.needs }, answersOwner);
         if (answersOwner && text.startsWith("sent ")) {
           // An acknowledgement opens the run ("on it: …") but does not answer it: the result is still owed.
           if (a.ack && ctx.onOwnerAck) ctx.onOwnerAck(); else ctx.onOwnerReply();
