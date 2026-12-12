@@ -481,7 +481,8 @@ export class Ledger extends LedgerView {
       throw new LedgerError(`${eventId} is not about ${stepId}: it is neither in the thread of its plan nor does it name the step`);
     }
     if (s.created && Date.parse(ev.time) <= Date.parse(s.created)) throw new LedgerError(`${eventId} is older than ${stepId}: the owner has to confirm after the step exists`);
-    const evidence = `owner confirmed in ${eventId}`;
+    const relay = this.relayOf(eventId);
+    const evidence = relay ? `owner confirmed in ${eventId} (relayed by ${relay})` : `owner confirmed in ${eventId}`;
     const spent = this.rawEvents().find((x: any) => x.type === "state_changed" && x.to === "done" && x.evidence === evidence);
     if (spent) throw new LedgerError(`${eventId} already confirmed ${(spent as any).step}: one message confirms one step`);
     return this.setState(stepId, "done", { actor: "program", evidence });
@@ -618,6 +619,8 @@ export class Ledger extends LedgerView {
   ownerEvents: (id: string) => boolean = () => false;
   /** Set by the daemon: the owner's message with that id (its thread, time and text), if it is one. */
   ownerEventLookup: (id: string) => { thread?: string; time: string; body?: string } | undefined = () => undefined;
+  /** Set by the lead: the superagent's message that carried this owner event into the room, when it was a relay (#110). */
+  relayOf: (id: string) => string | undefined = () => undefined;
   private isOwnerEvent(id?: string): boolean {
     return !!id && this.ownerEvents(id);
   }

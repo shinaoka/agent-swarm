@@ -223,6 +223,7 @@ export class LeadDaemon {
     this.ledger = new Ledger(o.memoryDir, this.clock, { scope: `lead:${o.lead}`, kinds: loadKinds(o.configDir) });
     for (const i of this.memory.instructions()) this.ownerEventIds.add(i.event_id);
     this.ledger.ownerEvents = (id) => this.ownerEventIds.has(id);
+    this.ledger.relayOf = (id) => this.relayedOwner.get(id)?.relay;
     // A relayed event has no instruction of its own in this memory: its record is the superagent's message that carried it.
     this.ledger.ownerEventLookup = (id) => {
       const i = this.memory.instructions().find((x) => x.event_id === id);
