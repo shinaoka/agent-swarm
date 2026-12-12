@@ -88,7 +88,10 @@ export class Runner {
     if (!this.allowed.has(ev.sender)) { this.log(`dropped ${ev.event_id}: sender ${ev.sender} not allowed`); return false; }
     this.lastThreadEvent = ev.event_id;
     if (!mentionsUser(ev, this.cfg.userId)) return false;
-    if (!this.budget.take(ev.sender)) { this.log(`dropped ${ev.event_id}: wake budget of ${ev.sender} spent`); return false; }
+    // The lead that owns this job is never rate-limited: a correction or a stop is the one message that must arrive, and a
+    // dropped one leaves the worker re-running a superseded brief while the lead believes it was told (#115). The budget
+    // keeps its purpose for everyone else.
+    if (ev.sender !== this.cfg.lead && !this.budget.take(ev.sender)) { this.log(`dropped ${ev.event_id}: wake budget of ${ev.sender} spent`); return false; }
     this.queue.push({ sender: ev.sender, id: ev.event_id, body: String(ev.content?.body ?? "") });
     this.log(`in ${ev.sender} ${ev.event_id}: ${ev.content?.body ?? ""}`);
     return true;

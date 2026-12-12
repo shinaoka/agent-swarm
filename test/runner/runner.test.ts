@@ -107,16 +107,17 @@ describe("runner turns", () => {
     expect(logs.filter((l) => l.startsWith("turn start"))).toEqual(["turn start (1 message)", "turn start (2 messages)"]);
   });
 
-  it("spends the wake budget per sender and drops the rest", async () => {
+  it("spends the wake budget per sender and drops the rest — but the job's own lead is never dropped", async () => {
     start({ wakeBudget: { max: 2, windowSeconds: 600 } });
     await until(() => hs.syncQueries.length >= 2);
-    for (const i of [1, 2]) { hs.add(LEAD, thread(`m${i}`), `$m${i}`); await until(() => hs.sent.length === i); }
-    hs.add(LEAD, thread("m3"), "$m3");
-    await until(() => logs.includes("dropped $m3: wake budget of @lead:test spent"));
-    hs.add(SUPER, thread("s1"), "$s1");
-    await until(() => hs.sent.length === 3);
-    expect(hs.sent.map((c) => c.body.split("\n")[0])).toEqual(["done 1: [message from @lead:test, event $m1]", "done 2: [message from @lead:test, event $m2]", "done 3: [message from @super:test, event $s1]"]);
-    expect(logs).toContain("dropped $m3: wake budget of @lead:test spent");
+    // the owning lead may exceed the budget: its third message is still a correction or a stop (#115)
+    for (const i of [1, 2, 3]) { hs.add(LEAD, thread(`m${i}`), `$m${i}`); await until(() => hs.sent.length === i); }
+    expect(logs.some((l) => l.includes("wake budget of @lead:test"))).toBe(false);
+    // the superagent is budgeted as before: two go through, the third is dropped
+    for (const i of [1, 2]) { hs.add(SUPER, thread(`s${i}`), `$s${i}`); await until(() => hs.sent.length === 3 + i - 1); }
+    hs.add(SUPER, thread("s3"), "$s3");
+    await until(() => logs.includes("dropped $s3: wake budget of @super:test spent"));
+    expect(hs.sent.some((c) => c.body.includes("event $s3"))).toBe(false);
   });
 
   it("posts a long answer in full, split, mentioning the lead only on the last part", async () => {
@@ -344,5 +345,18 @@ describe("a runner restarted on the same slot (#106)", () => {
     expect(readdirSync(state).some((f) => f.startsWith("answered-") && readFileSync(join(state, f), "utf8").includes("$m1"))).toBe(true);
     ac.abort();
     await second;
+  });
+});
+
+describe("a lead's message when the wake budget is spent (#115)", () => {
+  it("is delivered: a correction or a stop must not be dropped", async () => {
+    // a budget of one wake in the fixture window, already spent by the first turn
+    start({ wakeBudget: { max: 1, windowSeconds: 600 } } as any);
+    await until(() => hs.syncQueries.length >= 2);
+    hs.add(LEAD, thread("first"), "$m1");
+    await until(() => hs.sent.length === 1);
+    hs.add(LEAD, thread("STOP, the brief is superseded"), "$m2");
+    await until(() => hs.sent.length === 2);
+    expect(hs.sent[1].body).toContain("STOP");
   });
 });
