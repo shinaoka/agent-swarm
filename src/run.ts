@@ -105,6 +105,8 @@ export interface RunOutcome {
   status: "idle" | "handover" | "error" | "aborted" | "limit";
   toolCalls: number;
   cost: number;
+  /** Every model call's tokens, summed: the split a person asks about (fresh input, cached read, output). */
+  usage: { input: number; cacheRead: number; output: number; calls: number };
   finalText: string;
   error?: string;
   /** Why a run with status "limit" was stopped. */
@@ -134,7 +136,7 @@ export function timed<T extends AgentTool<any>>(tool: T, ms: number): T {
 export async function executeRun(o: RunOptions): Promise<RunOutcome> {
   const now = o.now ?? Date.now;
   ensureDir(dirname(o.transcriptPath));
-  const out: RunOutcome = { status: "idle", toolCalls: 0, cost: 0, finalText: "", unhandled: [], tools: [] };
+  const out: RunOutcome = { status: "idle", toolCalls: 0, cost: 0, usage: { input: 0, cacheRead: 0, output: 0, calls: 0 }, finalText: "", unhandled: [], tools: [] };
   let delivered = [...o.first];
   let calls = 0; // since the last message from the owner
   let toolMs = 0;
@@ -158,6 +160,12 @@ export async function executeRun(o: RunOptions): Promise<RunOutcome> {
       const m = e.message as any;
       const c = o.costOf && m.usage ? o.costOf(m.usage, now()) : (m.usage?.cost?.total ?? 0);
       out.cost += c;
+      if (m.usage) {
+        out.usage.input += m.usage.input ?? 0;
+        out.usage.cacheRead += m.usage.cacheRead ?? 0;
+        out.usage.output += m.usage.output ?? 0;
+        out.usage.calls++;
+      }
       turns++;
       if (c) o.onCost?.(c);
       if (m.stopReason === "error" || m.stopReason === "aborted") {
