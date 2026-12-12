@@ -99,7 +99,8 @@ describe("what the lead's tools can do", () => {
       expect(pr).toContain("CHANGES_REQUESTED");   // review comments and threads
       expect(pr).toContain("diff --git");          // the diff
       expect((await call(ctx, "ci_logs", { repo, number: 3 })).content[0].text).toBe("log");
-      expect((await call(ctx, "gh", { action: "pr", repo, number: 3 })).content[0].text).toContain('"number": 3');
+      // one block, not the whole object: the number, the head and the checks (#125)
+      expect((await call(ctx, "gh", { action: "pr", repo, number: 3 })).content[0].text).toMatch(/^#3 /);
     }
     for (const [tool, args] of [["repo_read", { path: "a", ref: "main" }], ["pr_read", { number: 3 }], ["ci_logs", { number: 3 }], ["gh", { action: "open" }]] as const) {
       await expect(call(ctx, tool, { repo: "org/elsewhere", ...args })).rejects.toThrow(/refused: org\/elsewhere is not one of this lead's repositories/);
@@ -620,8 +621,10 @@ describe("the checks action and an absent required context (#67)", () => {
     const gh = ctx.gh as unknown as FakeGh;
     (gh as any).protection = async () => ({ requiredChecks: ["rustfmt", "verdict at head"], requiredApprovals: 0, conversationResolution: false });
     (gh as any).prChecks = async () => [{ name: "rustfmt", bucket: "pass", state: "SUCCESS", link: "" }];
-    const out = JSON.parse((await callTool(ctx, "gh", { action: "checks", repo: "org/repo-a", ref: "abc123" })).content[0].text);
-    expect(out.absent).toEqual(["verdict at head"]);
+    const out = (await callTool(ctx, "gh", { action: "checks", repo: "org/repo-a", ref: "abc123" })).content[0].text;
+    // a count per bucket and the contexts that are missing, one line each (#125)
+    expect(out).toContain("checks: 1 success, 0 failing, 0 pending, 1 total");
+    expect(out).toContain("absent: verdict at head");
   });
 });
 
@@ -818,5 +821,30 @@ describe("a tracking issue closes when its children do (#113)", () => {
     const r = await callTool(ctx, "gh", { action: "reopen", repo: "org/repo-a", number: 53, kind: "issue", body: "closed while its children were open; reopened so the work has a home" });
     expect(JSON.stringify(r)).toMatch(/reopened/);
     expect((gh as any).posted.some((p: string) => p.includes("closed while its children"))).toBe(true);
+  });
+});
+
+describe("the compact gh results (#125)", () => {
+  it("summarises a PR under 600 characters even with a 10K body, and keeps the body behind a flag", async () => {
+    const ctx = leadCtx();
+    const gh = ctx.gh as unknown as FakeGh;
+    gh.prs.set(7, { number: 7, author: "shinaoka", labels: ["ai-ready"], headSha: "abcdef1234", state: "open", checks: "success", reviewDecision: "APPROVED", mergeable: "CLEAN", updated: "2026-12-13T00:00:00Z", body: "x".repeat(10_000), reviews: [], reviewHeads: [] } as any);
+    const short = (await callTool(ctx, "gh", { action: "pr", repo: "org/repo-a", number: 7 })).content[0].text;
+    expect(short.length).toBeLessThan(600);
+    expect(short).toContain("#7 open");
+    expect(short).toContain("abcdef12");
+    const withBody = (await callTool(ctx, "gh", { action: "pr", repo: "org/repo-a", number: 7, with_body: true })).content[0].text;
+    expect(withBody).toContain("more characters: full: true");
+  });
+
+  it("lists open items one line each with a limit, and says how many more there are", async () => {
+    const ctx = leadCtx();
+    const gh = ctx.gh as unknown as FakeGh;
+    for (let n = 1; n <= 5; n++) gh.issues.set(n, { number: n, title: `issue ${n}`, body: "y".repeat(5000), state: "open", labels: ["ai-ready"], author: "shinaoka", updated: "2026-12-13T00:00:00Z" } as any);
+    const out = (await callTool(ctx, "gh", { action: "open", repo: "org/repo-a", limit: 2 })).content[0].text;
+    expect(out.split("\n")[0]).toBe("0 open PR(s), 5 open issue(s)");
+    expect(out.split("\n").filter((l) => l.startsWith("#"))).toHaveLength(2);
+    expect(out).toContain("3 more: gh action=open limit=5");
+    expect(out).not.toContain("yyyy");
   });
 });
