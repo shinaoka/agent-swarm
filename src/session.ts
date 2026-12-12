@@ -77,8 +77,15 @@ export function buildContext(d: Pick<SessionDeps, "memory" | "ledger" | "threadL
   // prompt: a changed system prompt would throw away the whole cached prefix on every run.
   const handoff = (() => { try { const h = memory.read("handoff.md").trim(); return h.length > 6000 ? `${h.slice(0, 6000)}\n[truncated: ${h.length - 6000} more characters in handoff.md]` : h; } catch { return ""; } })();
   if (handoff) parts.push(`# handoff.md\n\n${handoff}`);
+  // One line per instruction, a title and a short summary: 408 `planned` entries with 160 characters each were ~72K of every
+  // run's first message, and nothing closed them (issue #121). The full text is one tool call away.
   const open = memory.instructions().filter((i) => i.status === "open" || i.status === "planned");
-  parts.push(`# Open instructions\n${open.map((i) => `- ${i.event_id} [${i.status}] ${i.body?.slice(0, 160) ?? ""}`).join("\n") || "(none)"}`);
+  const OPEN_CAP = 20;
+  const line = (i: { event_id: string; status: string; body?: string }) => {
+    const one = String(i.body ?? "").replace(/\s+/g, " ").trim();
+    return `- ${i.event_id} [${i.status}] ${one.length > 100 ? `${one.slice(0, 100)}…` : one}`;
+  };
+  parts.push(`# Open instructions (${open.length})\n${open.slice(0, OPEN_CAP).map(line).join("\n") || "(none)"}${open.length > OPEN_CAP ? `\n… ${open.length - OPEN_CAP} more: instruction_list` : ""}`);
   // The open steps a run needs in front of it: what is moving, what waits on someone, and what is ready to start. A step
   // that still waits on its dependencies is in the ledger and one `task_query view=steps` away; listing all of them was 77%
   // of a lead's context on 2026-12-05 (19.8 KB of 25.6 KB) and every run re-sent it.

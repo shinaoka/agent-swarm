@@ -135,7 +135,8 @@ export class PiAdapter implements CliAdapter {
   spawn(): CliProcess {
     const [cmd, ...fixed] = this.o.command;
     mkdirSync(this.o.agentDir, { recursive: true, mode: 0o700 });
-    writeFileSync(join(this.o.agentDir, "models.json"), piModelsJson(this.o.provider), { mode: 0o600 });
+    // With pi's own auth the provider is one of its configured ones, and a models.json here would replace that entry.
+    if (!(this.o.provider as any).selfAuth) writeFileSync(join(this.o.agentDir, "models.json"), piModelsJson(this.o.provider), { mode: 0o600 });
     const child = spawn(cmd, [...fixed, ...piArgs(this.o)], {
       cwd: this.o.cwd, env: { ...(this.o.env ?? process.env), PI_CODING_AGENT_DIR: this.o.agentDir }, stdio: ["pipe", "pipe", "pipe"],
     });

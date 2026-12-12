@@ -13,7 +13,8 @@ import { Runner } from "./runner.js";
 
 const USAGE = `worker-runner [--config <runner.json>] [--cli claude|pi|agy] [--command <program>] [--permission-mode <mode>]
               [--allowed-tools <rule>]... [--turn-timeout-seconds N] [--max-post-bytes N] [--no-matrix-tools] [-- <extra cli args>]
-              pi only: --provider <id> --model <id> --base-url <url> --api <openai-completions|...> --api-key-env <VAR> [--agent-dir <dir>]
+              pi only: --provider <id> --model <id> (--base-url <url> --api <openai-completions|...> --api-key-env <VAR> | --pi-auth self)
+                      [--agent-dir <dir>]  (--pi-auth self: pi uses its own auth, for an OAuth provider such as openai-codex)
   --config defaults to .agent/runner.json (in the working directory, the slot). --command defaults to the cli's name.
   pi: the endpoint is written to a models.json in --agent-dir (default .agent/pi, next to the config); the key is read from
   the environment variable named by --api-key-env when pi sends a request, and is never written anywhere.
@@ -41,7 +42,7 @@ for (let i = 0; i < args.length; i++) {
   else if (a === "--turn-timeout-seconds") o.timeout = Number(val());
   else if (a === "--max-post-bytes") o.maxPost = Number(val());
   else if (a === "--no-matrix-tools") o.matrixTools = false;
-  else if (["--provider", "--model", "--base-url", "--api", "--api-key-env", "--agent-dir"].includes(a)) o.pi[a.slice(2)] = val();
+  else if (["--provider", "--model", "--base-url", "--api", "--api-key-env", "--agent-dir", "--pi-auth"].includes(a)) o.pi[a.slice(2)] = val();
   else fail(`unknown argument ${JSON.stringify(a)}`);
 }
 if (o.cli !== "claude" && o.cli !== "pi" && o.cli !== "agy") fail(`unsupported --cli ${JSON.stringify(o.cli)} (claude, pi or agy)`);
@@ -58,6 +59,17 @@ let adapter: CliAdapter;
 let proxy: KeyProxy | undefined;
 if (o.cli === "pi") {
   const need = (k: string) => o.pi[k] ?? fail(`--cli pi needs --${k}`);
+  // `--pi-auth self`: pi authenticates itself (an OAuth provider such as openai-codex), so there is no API key for the proxy
+  // to add and no endpoint to write. That is how a worker runs on a subscription pi already holds (owner, 2026-12-13).
+  if (o.pi["auth"] === "self") {
+    adapter = new PiAdapter({
+      command: [o.command ?? "pi"],
+      provider: { name: need("provider"), model: need("model"), baseUrl: "", api: "", apiKeyEnv: "", apiKey: "", selfAuth: true } as any,
+      agentDir: resolve(o.pi["agent-dir"] ?? join(dirname(resolve(o.config)), "pi")),
+      extraArgs,
+      env: { ...process.env },
+    });
+  } else {
   const keyName = need("api-key-env");
   // The worker's tmux session is started by the agentd daemon, whose environment may predate a secret added later:
   // fall back to the deployment's secrets file (0600), which the runner is trusted with anyway.
@@ -83,6 +95,7 @@ if (o.cli === "pi") {
     agentDir: resolve(o.pi["agent-dir"] ?? join(dirname(resolve(o.config)), "pi")),
     extraArgs, env,
   });
+  }
 } else if (o.cli === "agy") {
   // Antigravity: the model is agy's own name ("Gemini 4 Neon (Low)"); --model and --effort may also be passed after `--`.
   adapter = new AgyAdapter({ command: [o.command ?? "agy"], ...(o.mode ? { mode: o.mode } : {}), extraArgs });

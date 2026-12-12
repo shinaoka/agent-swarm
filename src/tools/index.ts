@@ -1331,7 +1331,17 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
           }
           // The leads' ledgers are opened as LedgerView: this tool has no way to write them.
           // A lead's step carries its progress in `notes`: the message that announced it is one line, the detail is here.
-          case "leads": return text(ledger.peerViews().filter((v) => !a.lead || v.scope === a.lead || v.scope === `lead:${a.lead}`).map((v) => ({ lead: v.scope, open: v.steps().filter(isOpen).map((s) => ({ step: s.id, title: s.title, owner: s.owner, ...(s.notes ? { notes: s.notes.slice(0, 4000) } : {}), ...v.derive(s) })) })));
+          case "leads": {
+            // One line per step, and by default only the states a reader acts on: notes and the parked/waiting mass are what
+            // made one result 758K characters (issue #121).
+            // A todo step derives as `ready`; both spellings are in the default set, because that is the work a reader acts on.
+            const want = a.state ? a.state.split(",").map((x) => x.trim()) : ["todo", "ready", "active", "needs_owner"];
+            return text(ledger.peerViews().filter((v) => !a.lead || v.scope === a.lead || v.scope === `lead:${a.lead}`).map((v) => ({
+              lead: v.scope,
+              open: v.steps().filter(isOpen).map((s) => ({ s, d: v.derive(s) })).filter(({ d }) => want.includes(d.state))
+                .map(({ s, d }) => ({ step: s.id, state: d.state, title: s.title, owner: s.owner, ball: d.ball })),
+            })).filter((x) => x.open.length));
+          }
           default: throw new Error(`unknown view: ${a.view}`);
         }
       }),
