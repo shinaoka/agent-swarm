@@ -1,5 +1,5 @@
 import { realpathSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { renameSync } from "node:fs";
@@ -459,5 +459,28 @@ describe("a repository with no commit yet (#105, #107)", () => {
     sh(tmp, "init", "-q", "--bare", join(origins, "org", "empty.git"));
     const r = prep({ repos: ["org/empty"] });
     expect(r.clones).toMatchObject([{ repo: "org/empty", sha: "", empty: true }]);
+  });
+});
+
+describe("a driver lock in the slot (#99)", () => {
+  it("refuses the prepare while it is fresh, and ignores a stale one", () => {
+    mkdirSync(join(root, "s1", ".agent"), { recursive: true });
+    writeFileSync(join(root, "s1", ".agent", "lock"), "run_cells.sh for 6 cells\n");
+    expect(() => prep()).toThrow(/holds a driver lock/);
+    // a day-old lock is a dead driver: the slot is prepared as usual
+    const old = new Date(NOW.getTime() - 25 * 3600_000);
+    utimesSync(join(root, "s1", ".agent", "lock"), old, old);
+    expect(prep()).toMatchObject({ slot: "s1" });
+  });
+});
+
+describe("the slot's review-post command (#103)", () => {
+  it("is installed and executable, and refuses a bad verdict without touching GitHub", () => {
+    prep();
+    const sh = join(root, "s1", ".agent", "bin", "review-post");
+    expect(existsSync(sh)).toBe(true);
+    const out = spawnSync("sh", [sh, "org/repo", "1", "LGTM", "/dev/null"], { encoding: "utf8" });
+    expect(out.status).toBe(1);
+    expect(out.stderr).toContain("verdict must be");
   });
 });

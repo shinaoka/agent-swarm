@@ -39,6 +39,45 @@ export interface PrepareInput {
 
 /** How long a slot's own archive is kept before a prepare removes it (issue #93: 12 h was shorter than a rescue hand-off). */
 export const PRUNE_AFTER_PREPARE_MS = 72 * 3600_000;
+/** The worker's verdict command, written into the slot's `.agent/bin` (see `agentd/review-post.sh`, #103). */
+export const REVIEW_POST = `#!/bin/sh
+# Post one review verdict on a PR from a worker slot. The verdict is one per head: a review or a verdict comment at this head
+# refuses a second one, which is the rule the reviewer subagent's review_post enforces for a subagent.
+#   review-post <owner/name> <pr> <APPROVE|REJECT|COMMENTS> <body-file>
+set -eu
+repo=\${1:?usage: review-post owner/name pr APPROVE|REJECT|COMMENTS body-file}
+pr=\${2:?usage: review-post owner/name pr APPROVE|REJECT|COMMENTS body-file}
+verdict=\${3:?usage: review-post owner/name pr APPROVE|REJECT|COMMENTS body-file}
+body=\${4:?usage: review-post owner/name pr APPROVE|REJECT|COMMENTS body-file}
+case "$verdict" in APPROVE|REJECT|COMMENTS) ;; *) echo "verdict must be APPROVE, REJECT or COMMENTS" >&2; exit 1 ;; esac
+[ -f "$body" ] || { echo "no such body file: $body" >&2; exit 1; }
+head=$(gh pr view "$pr" -R "$repo" --json headRefOid --jq .headRefOid)
+[ -n "$head" ] || { echo "could not read the head of $repo#$pr" >&2; exit 1; }
+short=$(printf '%s' "$head" | cut -c1-8)
+seen=$(gh api "repos/$repo/pulls/$pr/reviews" --jq "[.[] | select(.commit_id == \"$head\") | .user.login] | unique | join(\",\")")
+if [ -n "$seen" ]; then
+  echo "refused: $repo#$pr already has a review at $short (by $seen): one verdict per head." >&2
+  exit 2
+fi
+said=$(gh api "repos/$repo/issues/$pr/comments?per_page=100" --jq "[.[] | select(.body | test(\"Head reviewed: $short|Head: $short\")) | .user.login] | unique | join(\",\")" 2>/dev/null || true)
+if [ -n "$said" ]; then
+  echo "refused: $repo#$pr already has a verdict comment at $short (by $said): one verdict per head." >&2
+  exit 2
+fi
+tmp=$(mktemp)
+trap 'rm -f "$tmp"' EXIT
+{ printf 'Verdict: %s\nHead reviewed: %s\n\n' "$verdict" "$head"; cat "$body"; } > "$tmp"
+if [ "\${DRY:-0}" = 1 ]; then echo "would post $verdict at $short on $repo#$pr"; exit 0; fi
+gh pr comment "$pr" -R "$repo" --body-file "$tmp" >/dev/null
+event=comment
+[ "$verdict" = APPROVE ] && event=approve
+[ "$verdict" = REJECT ] && event=request-changes
+gh pr review "$pr" -R "$repo" --"$event" --body "Verdict: $verdict at $short (see the comment above)" >/dev/null 2>&1 || true
+echo "posted $verdict at $short on $repo#$pr"
+`;
+
+/** A driver lock older than this is ignored, so a crashed driver cannot block its slot for ever (#99). */
+export const DRIVER_LOCK_MS = 24 * 3600_000;
 
 export interface Leftover { dir: string; reasons: string[] }
 export interface Clone { repo: string; sha: string; /** The repository had no commit when the slot was prepared (#105/#107). */ empty?: boolean }
@@ -58,7 +97,7 @@ const SLOT_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const JOB_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 const REPO_RE = /^([A-Za-z0-9][A-Za-z0-9_.-]*)\/([A-Za-z0-9][A-Za-z0-9_.-]*)$/;
 /** What `prepare` itself writes into `<slot>/.agent`. */
-const AGENT_OWN = new Set(["facts", "env.json", "job.json", "runner.json"]);
+const AGENT_OWN = new Set(["facts", "env.json", "job.json", "runner.json", "bin", "lock"]);
 /** Ignored paths that are build products, not work. */
 const IGNORED_OK = /(^|\/)(target|node_modules)\//;
 
@@ -72,7 +111,8 @@ function isOwn(dir: string, name: string): boolean {
     return readdirSync(p).every((e) => {
       if (!AGENT_OWN.has(e)) return false;
       const s2 = lstatSync(join(p, e));
-      return e === "facts" ? s2.isDirectory() : s2.isFile();
+      // `facts` and `bin` are directories prepare writes; everything else is one of its files
+      return e === "facts" || e === "bin" ? s2.isDirectory() : s2.isFile();
     });
   }
   return false;
@@ -181,6 +221,19 @@ export function prepareSlot(i: PrepareInput): PrepareResult {
     throw new PrepareRefused("reserved_not_directory", `${join(root, n)} is a symlink or not a directory`);
   }
   for (const n of [".archive", ".mirrors", ".cache"]) if (existsSync(join(root, n))) inside(join(root, n));
+  // A driver that outlives its worker's turn says so with a lock in the slot; preparing over it renames the directory out from
+  // under the writer and the work is gone (evo2-w5, six cells, ~2 h: issue #99). The lock is a convention the driver follows —
+  // the framework only honours it — and a stale one (older than a day) is ignored, so a crashed driver cannot block the slot.
+  try {
+    const lock = join(dir, ".agent", "lock");
+    if (existsSync(lock) && now.getTime() - lstatSync(lock).mtimeMs < DRIVER_LOCK_MS) {
+      const said = (() => { try { return readFileSync(lock, "utf8").trim().slice(0, 200); } catch { return ""; } })();
+      throw new PrepareRefused("slot_busy", `${dir} holds a driver lock (${lock}: ${said || "no description"}); something is writing there. Let it finish, or remove the lock if it is dead, before the slot is prepared`);
+    }
+  } catch (e) {
+    if (e instanceof PrepareRefused) throw e;
+    /* an unreadable lock is not a lock */
+  }
   if (i.beforeTrash) i.beforeTrash();
 
   // The archive holds unpushed work, not build output. It is pruned here only for **this** slot (a prepare must never evict
@@ -271,6 +324,12 @@ export function prepareSlot(i: PrepareInput): PrepareResult {
   // AGENTS.md, read by both worker kinds (Claude Code reads it as its project instructions, pi reads it as the project file).
   writeFileSync(join(dir, "AGENTS.md"), instructions(factsDir, clones));
   const result: PrepareResult = { slot: i.slot, dir, job, ...(archived ? { archived } : {}), clones, factsDir, env };
+  // The worker's verdict command (#103): `review_post` is a subagent tool, and a slot that has no way to post a verdict used
+  // `gh api` and bypassed the one-verdict-per-head rule. This one carries the rule.
+  try {
+    mkdirSync(join(dir, ".agent", "bin"), { recursive: true });
+    writeFileSync(join(dir, ".agent", "bin", "review-post"), REVIEW_POST, { mode: 0o755 });
+  } catch { /* a read-only slot keeps no command */ }
   writeFileSync(join(dir, ".agent", "job.json"), JSON.stringify({ job, preparedAt: now.toISOString(), clones, factsDir }, null, 2) + "\n");
   return result;
 }

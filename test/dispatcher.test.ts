@@ -430,3 +430,19 @@ describe("a lease admits one worker, in its own slot (#95)", () => {
     expect((take as any).message).toContain("w1 already holds that lease's slot");
   });
 });
+
+describe("a step that publishes needs the owner's approval (#114)", () => {
+  it("refuses the spawn without an approval token, and starts it with one", async () => {
+    const mem = join(stateDir, "mem-lead-a");
+    mkdirSync(join(mem, "tasks"), { recursive: true });
+    const l = new Ledger(mem, () => new Date("2026-12-12T06:00:00Z"), { scope: "lead:a" });
+    l.createPlan({ title: "publish", steps: [{ title: "publish t4a", done_when: { type: "package_published", registry: "crates", name: "t4a-cuda-runtime", version: "0.1.2", repo: "tensor4all/t4a-cuda-kernels" } }] }, "lead:a");
+    d = new Dispatcher({ cfg: parseDispatch(`${BASE}\n[lead.lead-a]\nrepos = ["org/repo-a"]\nmemory = "${mem}"\n`, { home: HOME }), owner, agentd, book: new WorkerBook(stateDir), approvals, home: HOME });
+    const no = await spawn({ lead: "lead-a", step: "p1.1", repos: ["org/repo-a"] });
+    expect(no).toMatchObject({ outcome: "refused", reason: "publish_needs_owner" });
+    // the owner's token, issued for this kind and slot, unlocks it
+    const token = approvals.issue("claude", "w1");
+    const ok = await spawn({ lead: "lead-a", step: "p1.1", repos: ["org/repo-a"], approval: token });
+    expect(ok).toMatchObject({ outcome: "granted" });
+  });
+});

@@ -228,6 +228,20 @@ export class Dispatcher {
         return asVerdict(refuse("machine_busy", `machine ${k.machine} is leased to ${lead} ${step}, which needs it to itself: ${busy.join(", ")} still run${busy.length === 1 ? "s" : ""} there. The lease starts when the machine is idle — wait for those turns to end (worker_kill ends one now) and ask again; nothing new is placed there meanwhile.`));
       }
     }
+    // A step that ends in `package_published` publishes a crate: that act needs the owner's yes, and the program can require
+    // it here — the approval token the dispatcher already knows (agentd --approve), which only the owner issues (#114).
+    if (step && lead) {
+      const mem = leadOf(this.d.cfg, lead)?.memory;
+      let publishes = false;
+      try {
+        const lv = mem ? new LedgerView(mem, `lead:${lead}`) : undefined;
+        const st = lv?.step(step);
+        publishes = !!st && st.done_when.type === "package_published";
+      } catch { /* a ledger that cannot be read does not lift the rule */ }
+      if (publishes && !approved) {
+        return asVerdict(refuse("publish_needs_owner", `${lead} ${step} ends when a crate is published, and publishing needs the owner's approval: ask for an approval token (agentd --approve ${kind}:${slot}) and pass it as approval. A publish step started without one is how tlinalg 0.16.0 and t4a-cuda-runtime 0.1.2 were released on 2026-12-12.`));
+      }
+    }
     let replacee: WorkerRecord | undefined;
     // One step, one live worker: a second worker for the same lead's step would work on the same branch twice.
     if (lead && step) {
