@@ -841,9 +841,9 @@ describe("the compact gh results (#125)", () => {
     const ctx = leadCtx();
     const gh = ctx.gh as unknown as FakeGh;
     for (let n = 1; n <= 5; n++) gh.issues.set(n, { number: n, title: `issue ${n}`, body: "y".repeat(5000), state: "open", labels: ["ai-ready"], author: "shinaoka", updated: "2026-12-13T00:00:00Z" } as any);
-    const out = (await callTool(ctx, "gh", { action: "open", repo: "org/repo-a", limit: 2 })).content[0].text;
+    const out = String((await callTool(ctx, "gh", { action: "open", repo: "org/repo-a", limit: 2 })).content[0].text);
     expect(out.split("\n")[0]).toBe("0 open PR(s), 5 open issue(s)");
-    expect(out.split("\n").filter((l) => l.startsWith("#"))).toHaveLength(2);
+    expect(out.split("\n").filter((l: string) => l.startsWith("#"))).toHaveLength(2);
     expect(out).toContain("3 more: gh action=open limit=5");
     expect(out).not.toContain("yyyy");
   });

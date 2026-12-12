@@ -17,6 +17,7 @@ import { RequestBook } from "../worker-requests.js";
 import { LeadContext, SubagentStarter, NotAvailableYet, SharedContext, ToolContext, WorkerPort } from "./context.js";
 import { VERDICT_CHECK, verdictAtHead, verdictCheck } from "../verdicts.js";
 import { RELAY_PREFIX } from "../matrix/relay.js";
+import { cargoPublish, verifyPublished } from "../release.js";
 
 function mk<T extends TSchema>(name: string, description: string, parameters: T, run: (a: Static<T>) => Promise<string> | string): AgentTool<T> {
   return {
@@ -1289,6 +1290,31 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
       async (a) => {
         await checkDoneWhenKind(ctx.gh, (a as any)?.done_when, (m) => ctx.log?.(m));
         return text(ledger.addStep(a.plan, ownedBy(a) as any, actor));
+      }),
+    mk("crate_publish", "Publish a crate to crates.io, in the only place that can. `step` must be a step of this ledger whose condition is owner_confirms and that is done (the program set it from the owner's own message), and the tag must point at `commit`. The crates.io token is read from the login Keychain and passed to that one cargo process; the published archive is checked to name the approved commit, and the result is one line to the owner's room.",
+      Type.Object({
+        repo: Type.String({ description: "owner/name of the repository the crate is in" }),
+        crate: Type.String(), version: Type.String(), commit: Type.String({ description: "the commit the owner approved: the tag must point at it" }),
+        tag: opt(Type.String({ description: "the tag to publish (default: v<version>)" })), step: Type.String({ description: "the ledger step whose owner_confirms is done" }),
+        workdir: Type.String({ description: "a clean checkout of the tag on this machine" }),
+      }),
+      async (a) => {
+        const st = ledger.step(a.step);
+        if (!st) throw new Error(`no such step: ${a.step}`);
+        if (st.done_when.type !== "owner_confirms") throw new Error(`refused: ${a.step} is done when ${st.done_when.type}, not when the owner confirms — publishing needs the owner in the path (#114)`);
+        if (st.state !== "done") throw new Error(`refused: ${a.step} is ${st.state}: publishing runs only after the owner confirmed the step`);
+        const said = String((st as any).evidence ?? "");
+        for (const must of [a.crate, a.version]) if (said && !said.includes(must)) throw new Error(`refused: the owner's confirmation (${said}) does not name ${JSON.stringify(must)}: the approval must say which crate and version (#114)`);
+        const tag = a.tag ?? `v${a.version}`;
+        if (!/^[\w.-]+\/[\w.-]+$/.test(a.repo)) throw new Error(`not a repository: ${a.repo}`);
+        const r = a.repo;
+        const at = await (ctx.gh as any).tagAt?.(r, tag).catch(() => undefined);
+        if (at && !String(at).toLowerCase().startsWith(a.commit.toLowerCase().slice(0, 40)) && !a.commit.toLowerCase().startsWith(String(at).toLowerCase().slice(0, 40))) {
+          throw new Error(`refused: tag ${tag} points at ${String(at).slice(0, 8)}, not the approved ${a.commit.slice(0, 8)}: publish the commit the owner read`);
+        }
+        const out = cargoPublish({ crate: a.crate, version: a.version, commit: a.commit, workdir: a.workdir });
+        const check = await verifyPublished({ crate: a.crate, version: a.version, commit: a.commit });
+        return text(`published ${a.crate} ${a.version}${out ? ` (${out.split("\n").slice(-1)[0].slice(0, 120)})` : ""}\narchived commit: ${check.ok ? `matches ${a.commit.slice(0, 8)}` : `NOT VERIFIED: ${check.why}`}`);
       }),
     mk("task_update", "Change the ledger. Step: `step` with `to` (active | waiting | parked | needs_owner | dropped; todo steps start with active), or with handle, artifact, link, pr, notes, lane, parent, owner, extra. `done` is never yours: the program sets it after checking the world, or (owner_confirm) after the owner said so. `kind` gives a step that has none its kind, once. Plan: `plan` with clear_flag and owner_event.",
       Type.Object({
