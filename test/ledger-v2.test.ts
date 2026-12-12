@@ -788,3 +788,24 @@ describe("one open step per artifact (#122)", () => {
     expect(l.createPlan({ title: "c", steps: [{ title: "again (org/repo#7)", done_when: { type: "owner_confirms" } }] }, "lead:demo").steps[0].id).toBe("p2.1");
   });
 });
+
+describe("parked steps are settled by the program (#124)", () => {
+  it("closes the ones whose artifact is closed, and drops a legacy park that sat for a week", async () => {
+    const l = new Ledger(tmp(), () => T0, { scope: "lead:demo" });
+    l.createPlan({ title: "x", steps: [
+      { key: "a", title: "watch org/repo#11", kind: "issue", done_when: { type: "issue_closed", repo: "org/repo", issue: 11 } },
+      { key: "b", title: "watch org/repo#12", kind: "issue", done_when: { type: "issue_closed", repo: "org/repo", issue: 12 } },
+    ] }, "lead:demo");
+    // a legacy park (the state is no longer writable, but the ledgers hold 442 of them)
+    (l as any).emit({ type: "state_changed", step: "p1.1", to: "parked", actor: "lead:demo", reason: "waiting", review_at: new Date(T0.getTime() + 3 * 86_400_000).toISOString() });
+    (l as any).emit({ type: "state_changed", step: "p1.2", to: "parked", actor: "lead:demo", reason: "waiting", review_at: new Date(T0.getTime() + 3 * 86_400_000).toISOString() });
+    const gh = new FakeGh();
+    gh.issues.set(11, { number: 11, title: "eleven", body: "", state: "closed", completed: true, labels: [] } as any);
+    gh.issues.set(12, { number: 12, title: "twelve", body: "", state: "open", completed: false, labels: [] } as any);
+    // eight days later: #11 is settled in the world, #12 is still open and its park has sat
+    const rep = await stall(l, world(gh), new Date(T0.getTime() + 8 * 86_400_000));
+    expect(l.step("p1.1")!.state).toBe("done");
+    expect(l.step("p1.2")!.state).toBe("dropped");
+    expect(rep.finished.some((s) => s.id === "p1.1")).toBe(true);
+  });
+});

@@ -109,7 +109,7 @@ export interface ProjectConfig {
   /** Hand over when the context reaches this fraction of the model's window. */
   handoverFraction: number;
   idleMinutes: number;
-  stall: { activeSilentHours: number; prReadyHours: number; ciRedHours: number; instructionMinutes: number };
+  stall: { activeSilentHours: number; prReadyHours: number; ciRedHours: number; instructionMinutes: number; parkMaxDays?: number };
   /** Logins counted as `member` by github-patrol. Empty: the repository owner. */
   github: { members: string[]; /** The owner's GitHub login: a PR by anyone else is the owner's to merge. */ owner?: string };
   digestCron: string;
@@ -392,6 +392,8 @@ export function parseProject(text: string): ProjectConfig {
     idleMinutes: t.idle_minutes ?? 60,
     stall: {
       activeSilentHours: t.stall?.active_silent_hours ?? 6,
+      // A step parked this long with no event is dropped by the program: the park was the reason it never moved (#124).
+      parkMaxDays: t.stall?.park_max_days ?? 7,
       prReadyHours: t.stall?.pr_ready_hours ?? 6,
       ciRedHours: t.stall?.ci_red_hours ?? 1,
       instructionMinutes: t.stall?.instruction_minutes ?? 10,

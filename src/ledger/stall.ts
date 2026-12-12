@@ -1,6 +1,7 @@
 import { ProjectConfig } from "../config.js";
 import { Memory } from "../memory.js";
 import { observeSteps, settleSteps, World } from "./checks.js";
+import { stepKey } from "./ledger.js";
 import { Ledger } from "./ledger.js";
 import { Observation } from "./derive.js";
 import { Step } from "./types.js";
@@ -28,12 +29,46 @@ export interface StallReport {
 const HOUR = 3_600_000;
 const MIN = 60_000;
 
+/**
+ * A parked or waiting step that is finished in the world, or that has sat for a week, is settled here (#124). The first rule
+ * reads the artifact the step is about; the second drops it with a note that says to re-plan from the issue if it is still
+ * wanted. A step with no key and no age is left for its lead.
+ */
+async function settleParked(ledger: Ledger, world: World, now: Date, maxDays: number): Promise<Step[]> {
+  const settled: Step[] = [];
+  for (const s of ledger.steps()) {
+    if (s.state !== "parked" && s.state !== "waiting") continue;
+    const key = stepKey(s);
+    if (key) {
+      const [repo, n] = [key.slice(0, key.lastIndexOf("#")), Number(key.slice(key.lastIndexOf("#") + 1))];
+      try {
+        const i = await world.gh.issue(repo, n).catch(() => undefined);
+        const closed = !!i && (i.state === "closed" || (i as any).merged === true);
+        if (closed) {
+          settled.push(ledger.setState(s.id, "done", { actor: "program", evidence: `${repo}#${n} is ${(i as any).merged ? "merged" : "closed"} (read at ${now.toISOString()}): the step it parked on is settled in the world` }));
+          continue;
+        }
+      } catch { /* an unreadable artifact does not settle a step */ }
+    }
+    // The age rule applies to the **legacy park** only: a `waiting` step carries a date its lead chose, and dropping it at
+    // seven days would overrule that choice. A park had no such date that anyone honoured, which is why it is cleaned here.
+    const age = now.getTime() - Date.parse(s.updated);
+    if (s.state === "parked" && Number.isFinite(age) && age > maxDays * 86_400_000) {
+      ledger.setState(s.id, "dropped", { actor: "program", reason: `${s.state} for ${Math.round(age / 86_400_000)} days with no change; re-plan from the issue if still wanted` });
+    }
+  }
+  return settled;
+}
+
 /** The ten-minute check (or, read-only, the digest's view): settle what the world has settled, announce what is ready, report what is stuck. */
 export async function stallCheck(
   ledger: Ledger, world: World, memory: Memory, th: ProjectConfig["stall"], now: Date, opts: { readOnly?: boolean } = {},
 ): Promise<StallReport> {
   // `readOnly` (the digest) looks without changing anything: settling and marking belong to the ten-minute check alone.
   const finished = opts.readOnly ? [] : await settleSteps(ledger, world);
+  // The parked steps are the mass (#124: 334 in core): most name an artifact that has since closed, and the rest have not moved
+  // for a week. Both are settled by the program on this tick, with no model and no wake.
+  if (!opts.readOnly) finished.push(...(await settleParked(ledger, world, now, th.parkMaxDays ?? 7)));
   await observeSteps(ledger, world, ledger.kinds, now);
   const ready = ledger.readySteps();
   if (!opts.readOnly) for (const s of ready) ledger.markReady(s.id);
