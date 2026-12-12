@@ -55,7 +55,9 @@ export function derive(s: Step, w: DeriveWorld, depth = 0): Derivation {
     ? (o.pr.checks === "failure" ? "CI red" : "changes requested") : undefined;
   if (s.state === "parked" || s.state === "waiting") {
     if (broken) { const a = authorBall(s, o); return { state: "review", ball: a.ball, why: `${broken} although stored as ${s.state}: ${a.why}` }; }
-    if (s.state === "parked") return { state: "parked", ball: s.owner, why: `parked until ${s.parked?.review_at}: ${s.parked?.reason}` };
+    // A park is a wait with a date: it is read as one, because a state that hides a step until someone moves the date
+    // forward hides finished, duplicate and owner-bound work for ever (#116: 442 parked steps, almost none ready).
+    if (s.state === "parked") return { state: "waiting", ball: s.owner, why: `waiting until ${s.parked?.review_at} (stored as a park: ${s.parked?.reason ?? "no reason"})` };
     return { state: "waiting", ball: s.waiting?.on ?? s.owner, why: `waiting until ${s.waiting?.until}` };
   }
   if (s.state === "needs_owner") return { state: "needs_owner", ball: "owner", why: `${s.question ?? "waits for the owner"}${broken ? ` (and the PR has ${broken})` : ""}` };

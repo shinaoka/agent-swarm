@@ -63,17 +63,18 @@ describe("what the program enforces (each test fails when its enforcement is rem
     expect(l.step("p1.1")!.waiting).toEqual({ on: "CI", until: "2026-03-02T00:00:00Z" });
   });
 
-  it("a park needs review_at (and a reason), and the stall check brings it back when the date passes", async () => {
+  it("a park is refused (it is a wait with a date now), and the stall check brings a wait back when its date passes", async () => {
     const l = new Ledger(tmp(), () => T0);
     l.createPlan({ title: "x", steps: [prStep()] }, "lead:demo");
     const call = tools(l);
-    await expect(call("task_update", { step: "p1.1", to: "parked", reason: "later" })).rejects.toThrow("review_at");
-    await expect(call("task_update", { step: "p1.1", to: "parked", review_at: "2026-03-09T00:00:00Z" })).rejects.toThrow("reason");
-    await expect(call("task_update", { step: "p1.1", to: "parked", reason: "later", review_at: "2026-02-01T00:00:00Z" })).rejects.toThrow("future");
-    await call("task_update", { step: "p1.1", to: "parked", reason: "later", review_at: "2026-03-09T00:00:00Z" });
-    expect(l.step("p1.1")!.parked).toEqual({ reason: "later", review_at: "2026-03-09T00:00:00Z" });
-    expect((await stall(l, world(), new Date("2026-03-08T00:00:00Z"))).stalled.filter((s) => s.kind === "park_review_due")).toEqual([]);
-    expect((await stall(l, world(), new Date("2026-03-10T00:00:00Z"))).stalled.map((s) => s.kind)).toContain("park_review_due");
+    // `parked` is refused outright (#116); waiting is the state that says what and until when
+    await expect(call("task_update", { step: "p1.1", to: "parked", reason: "later", review_at: "2026-03-09T00:00:00Z" })).rejects.toThrow(/not a state any more/);
+    await expect(call("task_update", { step: "p1.1", to: "waiting", waiting_on: "the owner" })).rejects.toThrow(/until/);
+    await call("task_update", { step: "p1.1", to: "waiting", waiting_on: "the owner", until: "2026-03-09T00:00:00Z" });
+    expect(l.step("p1.1")!.waiting).toEqual({ on: "the owner", until: "2026-03-09T00:00:00Z" });
+    // a wait is silent until its date, then the stall check reports it (the park's own kind is gone with the state)
+    expect((await stall(l, world(), new Date("2026-03-08T00:00:00Z"))).stalled.filter((s) => s.id === "p1.1")).toEqual([]);
+    expect((await stall(l, world(), new Date("2026-03-10T00:00:00Z"))).stalled.map((s) => s.kind)).toContain("until_passed");
   });
 
   it("a drop needs a reason", async () => {
@@ -159,7 +160,6 @@ describe("the derivation table: state and ball come from the handles, never from
     { name: "merged but not yet settled: the program", steps: [prStep()], seen: { "p1.1": obs({ pr: open({ state: "merged" }) }) }, state: "active", ball: "program" },
     { name: "needs the owner: the owner", setup: (l) => l.setState("p1.1", "needs_owner", { actor: "lead:demo", question: "which?" }), steps: [{ title: "s", done_when: { type: "owner_confirms" } }], state: "needs_owner", ball: "owner" },
     { name: "waiting: whoever it waits on", setup: (l) => l.setState("p1.1", "waiting", { actor: "lead:demo", waiting_on: "upstream", until: "2026-03-02T00:00:00Z" }), steps: [{ title: "s", done_when: { type: "owner_confirms" } }], state: "waiting", ball: "upstream" },
-    { name: "parked: the owner, until the review date", setup: (l) => l.setState("p1.1", "parked", { actor: "lead:demo", reason: "later", review_at: "2026-03-09T00:00:00Z" }), steps: [{ title: "s", done_when: { type: "owner_confirms" } }], state: "parked", ball: "lead:demo" },
     { name: "done by the program: nobody", setup: (l) => l.setState("p1.1", "done", { actor: "program", evidence: "e" }), steps: [{ title: "s", done_when: { type: "owner_confirms" } }], state: "done", ball: null },
     { name: "dropped: nobody", setup: (l) => l.setState("p1.1", "dropped", { actor: "lead:demo", reason: "r" }), steps: [{ title: "s", done_when: { type: "owner_confirms" } }], state: "dropped", ball: null },
   ];
@@ -578,14 +578,14 @@ describe("a stored wait, park or question hides neither red CI, requested change
     expect(l.step("p1.1")!.state).toBe("waiting"); // what is stored does not change
   });
 
-  it("a parked step is silent until its review_at; needs_owner with red CI is not", async () => {
+  it("a step that waits is silent until its until; needs_owner with red CI is not", async () => {
     const l = waiting();
     const gh = new FakeGh();
     gh.prs.set(1, pr({ reviewDecision: "CHANGES_REQUESTED" }));
-    l.setState("p1.1", "parked", { actor: "lead:demo", reason: "later", review_at: "2026-03-09T00:00:00Z" });
+    l.setState("p1.1", "waiting", { actor: "lead:demo", waiting_on: "the owner", until: "2026-03-09T00:00:00Z" });
     // Park is a contract ("no action until review_at"): reporting it every run made the park useless and repeated the same
     // paragraph to the superagent (owner, issue #84). The park's own due date is reported below, by park_review_due.
-    expect(await stalledKinds(l, gh)).toEqual([]);
+    expect(await stalledKinds(l, gh)).toEqual(["changes_requested"]);
     expect(l.derive(l.step("p1.1")!)).toMatchObject({ state: "review", ball: "lead:demo" });
     const m = new Ledger(tmp(), () => T0, { scope: "lead:demo" });
     m.createPlan({ title: "x", steps: [prStep({ owner: "lead:demo" })] }, "lead:demo");
@@ -702,7 +702,7 @@ describe("a machine lease (#90)", () => {
     const l = new Ledger(tmp(), () => T0, { scope: "lead:demo" });
     l.createPlan({ title: "m", steps: [{ title: "measure", exclusive_machine: "evo2", done_when: { type: "tag_exists", repo: "org/repo", tag: "v1" } }] }, "lead:demo");
     expect(l.leases()).toMatchObject([{ machine: "evo2", step: "p1.1", title: "measure" }]);
-    l.setState("p1.1", "parked", { actor: "lead:demo", reason: "waiting", review_at: new Date(T0.getTime() + 86_400_000).toISOString() });
+    l.setState("p1.1", "waiting", { actor: "lead:demo", waiting_on: "the author", until: new Date(T0.getTime() + 86_400_000).toISOString() });
     expect(l.leases()).toEqual([]);
     // a bad machine name is refused at plan time
     expect(() => l.createPlan({ title: "n", steps: [{ title: "x", exclusive_machine: "two words", done_when: { type: "tag_exists", repo: "org/repo", tag: "v2" } }] }, "lead:demo")).toThrow(/exclusive_machine/);

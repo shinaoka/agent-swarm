@@ -381,7 +381,7 @@ describe("a machine lease (#90)", () => {
     mkdirSync(join(mem, "tasks"), { recursive: true });
     const l = new Ledger(mem, () => new Date("2026-12-10T09:00:00Z"), { scope: "lead:a" });
     l.createPlan({ title: "measure", steps: [{ title: "p298.3 six cells", exclusive_machine: "evo", done_when: { type: "tag_exists", repo: "org/repo-a", tag: "v1" } }] }, "lead:a");
-    if (o.park) l.setState("p1.1", "parked", { actor: "lead:a", reason: "waiting", review_at: "2026-12-11T00:00:00Z" });
+    if (o.park) l.setState("p1.1", "waiting", { actor: "lead:a", waiting_on: "a date", until: "2026-12-11T00:00:00Z" });
     const c = parseDispatch(`${BASE}\n[lead.lead-a]\nrepos = ["org/repo-a"]\nmemory = "${mem}"\n`, { home: HOME });
     d = new Dispatcher({ cfg: c, owner, agentd, book: new WorkerBook(stateDir), approvals, home: HOME });
     return mem;
@@ -409,7 +409,7 @@ describe("a machine lease (#90)", () => {
     expect(ok).toMatchObject({ outcome: "granted" });
   });
 
-  it("a parked step releases the machine", async () => {
+  it("a step that waits (no longer a park) releases the machine", async () => {
     await withLease({ park: true });
     expect(await spawn({ lead: "lead-a", step: "other", repos: ["org/repo-a"] })).toMatchObject({ outcome: "granted" });
   });

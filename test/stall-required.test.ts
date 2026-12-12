@@ -31,12 +31,12 @@ describe("a red non-required check is not a stall (#80)", () => {
   });
 });
 
-describe("a park with a future review_at is silent (#84)", () => {
-  it("does not report a parked step before its review date", async () => {
+describe("a step that waits is silent until its date (#84, #116)", () => {
+  it("is not reported before the date, and is after it", async () => {
     const l = new Ledger(tmp(), () => T0, { scope: "superagent" });
     l.createPlan({ title: "p", steps: [{ title: "wait", kind: "release", done_when: { type: "tag_exists", repo: "tensor4all/tenferro-rs", tag: "v1" } }] }, "superagent");
     const id = l.plans()[0].id + ".1";
-    l.setState(id, "parked", { actor: "superagent", reason: "waiting for the author to un-draft", review_at: new Date(T0.getTime() + 6 * 86400_000).toISOString() });
+    l.setState(id, "waiting", { actor: "superagent", waiting_on: "the author to un-draft", until: new Date(T0.getTime() + 6 * 86400_000).toISOString() });
     const memory = new Memory(tmp(), () => T0);
     memory.init();
     const world: any = { gh: {}, packages: { published: async () => false }, gate: async () => 1 };

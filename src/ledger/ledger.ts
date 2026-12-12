@@ -91,7 +91,8 @@ export class LedgerView {
    */
   leases(): Array<{ machine: string; step: string; title: string; owner: string; state: StepState }> {
     return this.steps()
-      .filter((s) => s.exclusive_machine && s.state !== "done" && s.state !== "dropped" && s.state !== "parked")
+      // A step that is not being worked now does not hold a machine: a wait releases the lease, as a park did (#90, #116).
+      .filter((s) => s.exclusive_machine && s.state !== "done" && s.state !== "dropped" && s.state !== "parked" && s.state !== "waiting")
       .map((s) => ({ machine: s.exclusive_machine!, step: s.id, title: s.title, owner: s.owner, state: s.state }));
   }
   steps(filter: { plan?: string; state?: StepState } = {}): Step[] {
@@ -428,11 +429,10 @@ export class Ledger extends LedgerView {
         if (!a.waiting_on) throw new LedgerError("waiting needs `waiting_on`: what the step waits for");
         break;
       }
-      case "parked": {
-        if (!a.reason) throw new LedgerError("parking needs a `reason`");
-        future("parking needs `review_at`", a.review_at);
-        break;
-      }
+      case "parked":
+        // The park is gone (#116): it hid a step until the lead moved its own date forward, and 442 steps sat in it. A step
+        // that waits says when and for what; a step that needs a decision says the question.
+        throw new LedgerError("`parked` is not a state any more: use `waiting` with `waiting_on` and `until` (what you wait for, and when you look again), or `needs_owner` with the one question the owner must answer");
       case "needs_owner":
         if (!a.question) throw new LedgerError("needs_owner needs `question`: one question to the owner");
         break;
@@ -452,7 +452,7 @@ export class Ledger extends LedgerView {
     }
     this.emit({
       type: "state_changed", step: stepId, to, actor: a.actor, reason: a.reason, evidence: a.evidence, question: a.question,
-      ...(to === "waiting" ? { waiting: { on: a.waiting_on!, until: a.until! } } : {}), ...(to === "parked" ? { review_at: a.review_at } : {}),
+      ...(to === "waiting" ? { waiting: { on: a.waiting_on!, until: a.until! } } : {}),
     });
     if (to === "dropped") {
       const dependents = this.steps({ plan: s.plan }).filter((d) => d.after.includes(stepId) && d.state !== "done" && d.state !== "dropped");
