@@ -210,3 +210,17 @@ describe("comments are read from the end (#98)", () => {
     expect(got).toHaveLength(5);
   });
 });
+
+describe("a ci_green at a ref with no push run (#112)", () => {
+  it("falls back to the scheduled run whose head is that commit", async () => {
+    const gh = new GhCli(1000, async (a) => {
+      if (a[0] === "run" && a[1] === "list") {
+        if (a.includes("--branch")) return "[]"; // no push run at that ref
+        return JSON.stringify([{ conclusion: "success", updatedAt: "t", url: "u", headSha: "abc123", event: "schedule" }]);
+      }
+      return "{}";
+    });
+    expect(await gh.latestRun("org/repo", "abc123", "CI_rs")).toMatchObject({ conclusion: "success" });
+    expect(await gh.latestRun("org/repo", "other", "CI_rs")).toBeUndefined();
+  });
+});

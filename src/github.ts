@@ -65,6 +65,8 @@ export interface GithubApi {
   isOutsideContributor?(repo: string, login: string): Promise<boolean>;
   /** Whether a number is an issue or a pull request (see `GhCli.issueKind`). */
   issueKind?(repo: string, n: number): Promise<"issue" | "pr" | undefined>;
+  /** The commit statuses on a head: a required context may be one of those, not a check run (#111). */
+  commitStatuses?(repo: string, ref: string): Promise<Array<{ name: string; state: string; bucket: string; link: string }>>;
   /** Whether a tag points at this commit (see `GhCli.tagAt`). */
   tagAt?(repo: string, sha: string): Promise<{ tag: string } | undefined>;
   /** The same judgement, with its evidence (see `GhCli.contributorClass`). */
@@ -438,7 +440,15 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
   }
   async latestRun(repo: string, ref: string, workflow: string) {
     const r = await this.ghJson(["run", "list", "-R", checkRepo(repo), "--branch", ref, "--workflow", workflow, "--limit", "1", "--json", "conclusion,updatedAt,url"]);
-    return r[0] as RunMeta | undefined;
+    const hit = r[0] as RunMeta | undefined;
+    if (hit) return hit;
+    // A workflow that only runs on a schedule (tensor4all-rs' CI_rs: `on.push.branches: [develop]`) never produces a run at a
+    // commit that lands on `main`, so `ci_green` at a main merge sha could never settle (#112). The scheduled run whose head
+    // is that commit is the thing the lead can observe, so it answers the check.
+    try {
+      const any = await this.ghJson(["run", "list", "-R", checkRepo(repo), "--workflow", workflow, "--limit", "20", "--json", "conclusion,updatedAt,url,headSha,event"]);
+      return (any as any[]).find((x) => x.headSha === ref && x.conclusion) as RunMeta | undefined;
+    } catch { return undefined; }
   }
   async redDefaultBranch(repo: string) {
     const branch = (await this.gh(["repo", "view", checkRepo(repo), "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name"])).trim();

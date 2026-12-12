@@ -780,3 +780,18 @@ describe("a later APPROVE at the same head beats an older record (#97)", () => {
     expect((await callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 97 })).content[0].text).toBe("merged");
   });
 });
+
+describe("a required context that is a commit status (#111)", () => {
+  it("is read, so the merge gate does not call a status-backed verdict absent", async () => {
+    const ctx = leadCtx({ merges: { merge: async () => "merged" } });
+    const gh = ctx.gh as unknown as FakeGh;
+    (gh as any).protection = async () => ({ requiredChecks: ["verdict at head"], requiredApprovals: 0, conversationResolution: false });
+    (gh as any).prChecks = async () => [{ name: "other", bucket: "pass", state: "SUCCESS", link: "" }];
+    // `verdict at head` is a commit status here, the way tensor4all-rs posts it
+    (gh as any).commitStatuses = async () => [{ name: "verdict at head", bucket: "pass", state: "SUCCESS", link: "" }];
+    (gh as any).issueKind = async () => "pr";
+    gh.prs.set(120, { number: 120, author: "shinaoka", labels: ["xreview:done"], headSha: "abcdef1", reviewHeads: ["abcdef1"], reviews: [] } as any);
+    gh.comments.set(120, [{ author: "reviewer", at: "2026-12-12T07:00:00Z", body: "Verdict: APPROVE\nHead reviewed: abcdef1" }]);
+    expect((await callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 120 })).content[0].text).toBe("merged");
+  });
+});
