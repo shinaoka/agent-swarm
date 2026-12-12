@@ -163,6 +163,11 @@ export interface LeadConfig {
   askers: string[];
   /** Optional. The Matrix account this lead runs as, when it is not the project's `matrix.account_id`. */
   accountId?: string;
+  /**
+   * Optional, default 4. How many `todo` steps this lead keeps as a standing queue of dispatch-ready work (#119): at every
+   * wake below this number, the program lists the open `ai-ready` issues of its repositories that no step names.
+   */
+  queue?: number;
   /** Optional, appservice backend: this lead's own Matrix user id (default `@<name>:<the owner's server>`). */
   userId?: string;
   /** Optional. The lead's work room (`#sir-<lead>`), where its workers talk to it; default: the project's `matrix.work_room`. */
@@ -505,7 +510,7 @@ export function parseLead(id: string, text: string, project: ProjectConfig): Lea
   for (const r of [...repos, ...upstream]) if (!REPO.test(r)) throw new Error(`config: lead ${id}: not a repository name: ${r}`);
   for (const r of repos) if (!project.repositories.includes(r)) throw new Error(`config: lead ${id}: repository ${r} is not in the project's repositories`);
   for (const r of upstream) if (repos.includes(r)) throw new Error(`config: lead ${id}: ${r} is both its own and upstream`);
-  return { id, name: req(t.name, `${id}: name`), repos, upstream, model: req(t.model, `${id}: model`), askers: list(t.askers, "askers"), ...(t.account_id ? { accountId: String(t.account_id) } : {}),
+  return { id, name: req(t.name, `${id}: name`), repos, upstream, model: req(t.model, `${id}: model`), askers: list(t.askers, "askers"), ...(t.account_id ? { accountId: String(t.account_id) } : {}), ...(t.queue !== undefined ? { queue: Number(t.queue) } : {}),
     ...(t.user_id ? { userId: String(t.user_id) } : {}), ...(t.work_room ? { workRoom: String(t.work_room) } : {}), ...(t.listen ? { listen: String(t.listen) } : {}) };
 }
 

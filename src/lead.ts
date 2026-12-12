@@ -110,6 +110,41 @@ export interface LeadOptions {
   log?: (m: string) => void;
 }
 
+
+/** An open issue as the queue sees it: the fields `gh issue list` gives, plus the repository it came from. */
+export interface QueueIssue {
+  repo?: string;
+  number: number;
+  title: string;
+  labels?: string[];
+  createdAt?: string;
+  url?: string;
+  assignee?: string;
+}
+
+/**
+ * The standing queue (#119): the open `ai-ready` issues that no step names, at most `want - todo` of them, bug reports before
+ * features and older first. Eligible are the unassigned and the ones assigned to the owner; another human's work is never
+ * taken. A `dropped` step is the lead's recorded decision to skip, so it is not offered again.
+ */
+export function queueCandidatesFor(a: { issues: QueueIssue[]; planned: string[]; owner: string; want: number; todo: number }): string[] {
+  const below = a.want - a.todo;
+  if (below <= 0) return [];
+  const planned = new Set(a.planned);
+  const out: Array<{ key: string; title: string; age: string; n: number; bug: boolean; url: string }> = [];
+  for (const i of a.issues) {
+    const labels = (i.labels ?? []).map((l) => String(l).toLowerCase());
+    if (!labels.includes("ai-ready")) continue;
+    if (i.assignee && i.assignee !== a.owner) continue;
+    const repo = i.repo ?? "";
+    const key = `${repo}#${i.number}`;
+    if (planned.has(key)) continue;
+    out.push({ key, title: i.title, age: i.createdAt ?? "", n: i.number, bug: labels.some((l) => l.startsWith("bug")), url: i.url ?? "" });
+  }
+  out.sort((x, y) => (Number(y.bug) - Number(x.bug)) || (x.age < y.age ? -1 : x.age > y.age ? 1 : x.n - y.n));
+  return out.slice(0, below).map((x) => `- ${x.key} "${x.title}"${x.bug ? " [bug]" : ""} ${x.url}`.trim());
+}
+
 /** A message may open with a line naming what it is: `lead-input: debrief`, `lead-input: patrol-diff <gate>` or `lead-input: worker-event <finished|died> <worker>`. */
 const HEADER = /^\s*lead-input:\s*(debrief|patrol-diff|worker-event|upstream-request)\b[ \t]*([^\n]*)\n?/i;
 
@@ -298,12 +333,39 @@ export class LeadDaemon {
    * ready, and the own work nobody has planned. Ready steps are listed oldest first. Where priority goes: when the
    * ledger v2 gives a step a priority, sort by (priority, updated) here and nowhere else.
    */
-  private wakeForWork(w: { finished: Step[]; ready: Step[]; own: OwnWork[] }): Dispatch | "ignored" {
+  /**
+   * The standing queue (#119): the open `ai-ready` issues of this lead's repositories that no step names, when the lead holds
+   * fewer `todo` steps than its queue. The list is computed, not remembered — an `ai-ready` issue that was already open and
+   * untouched when the patrol started never appeared in a diff, which is why 22 of 59 never reached a ledger at all.
+   * Bug reports come before features, then oldest first.
+   */
+  private async queueCandidates(todo: number): Promise<string[]> {
+    const want = this.lead.queue ?? 4;
+    const below = want - todo;
+    if (below <= 0) return [];
+    const planned = new Set<string>();
+    for (const s of this.ledger.steps()) {
+      if (s.state === "dropped") continue; // a step the lead dropped with a reason is its recorded decision to skip
+      if (s.handle?.repo && typeof s.handle.issue === "number") planned.add(`${s.handle.repo}#${s.handle.issue}`);
+      if (s.done_when.type === "issue_closed") planned.add(`${s.done_when.repo}#${s.done_when.issue}`);
+    }
+    const issues: QueueIssue[] = [];
+    for (const repo of this.lead.repos) {
+      try {
+        const r = await this.gh.listOpen(repo);
+        for (const i of r.issues as unknown as QueueIssue[]) issues.push({ ...i, repo });
+      } catch (e) { this.log(`queue: issues of ${repo}: ${(e as Error).message}`); }
+    }
+    return queueCandidatesFor({ issues, planned: [...planned], owner: this.cfg.project.github.owner ?? "", want, todo });
+  }
+
+  private wakeForWork(w: { finished: Step[]; ready: Step[]; own: OwnWork[]; queue?: string[] }): Dispatch | "ignored" {
     const ready = w.ready.map((s, i) => ({ s, i })).sort((x, y) => Date.parse(x.s.updated) - Date.parse(y.s.updated) || x.i - y.i).map((x) => x.s);
     const parts: string[] = [];
     if (w.finished.length) parts.push(`The program settled these steps as done (the world met their condition): report what matters in #sir.\n${w.finished.map((s) => `- ${s.id} "${s.title}" (plan ${s.plan})`).join("\n")}`);
     if (ready.length) parts.push(`${STEP_WAKE_TEXT.ready} Oldest first:\n${ready.map((s) => `- ${s.id} "${s.title}" [${s.state}] (plan ${s.plan})${s.notes ? `: ${s.notes}` : ""}`).join("\n")}`);
     if (w.own.length) parts.push(`Your own work with no step yet (no ledger step names it): plan each or close it with a reason.\n${w.own.map((o) => `- ${o.text}`).join("\n")}`);
+    if (w.queue?.length) parts.push(`A standing queue of dispatch-ready work: these open issues carry \`ai-ready\` and no step names them. Plan each as a \`todo\` step (bug reports before features, oldest first) and request a worker as capacity allows. An issue you decide not to take is a \`dropped\` step with a one-line reason: a skip is never silent.\n${w.queue.join("\n")}`);
     if (!parts.length) return "ignored";
     return this.lanes.dispatch("job:work", { kind: "step_ready", text: parts.join("\n\n") });
   }
@@ -357,7 +419,8 @@ export class LeadDaemon {
   async stallTick(): Promise<void> {
     const rep = await stallCheck(this.ledger, this.world, this.memory, this.cfg.project.stall, this.clock());
     // One item, one lane: what was settled (a merged PR is reported in #sir), what is ready, and own work with no step.
-    this.wakeForWork({ finished: rep.finished, ready: rep.ready, own: await this.ownWork() });
+    const todo = this.ledger.steps().filter((x) => x.state === "todo").length;
+    this.wakeForWork({ finished: rep.finished, ready: rep.ready, own: await this.ownWork(), queue: await this.queueCandidates(todo) });
     const lines = rep.stalled.map((s) => `STALLED: ${s.detail}`);
     if (!lines.length) { this.lastStallText = ""; return; }
     const text = `The stall check reports. For each stalled step: act, set waiting with a reason and until, or move it to needs_owner with one question. For an instruction without a task, plan it or decline it.\n${lines.join("\n")}`;
