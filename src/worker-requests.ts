@@ -205,3 +205,16 @@ export function describeRequest(r: QueuedRequest, tz = "UTC"): string {
   const until = r.until ? `; told to wait until ${formatIn(Date.parse(r.until), tz)}` : "";
   return `- ${r.id} [priority ${r.priority}] ${r.lead} wants a ${r.kind} for ${r.repo}${r.step ? `, step ${r.step}` : ""} (asked ${at}${until})\n  brief: ${r.brief.replace(/\n/g, "\n  ")}`;
 }
+
+/**
+ * The first idle slot of `kind`, from the worker table `name\tkind\tstate\tmachine\t…` (#121). A request whose kind has a free
+ * slot is a case the program can settle itself: nothing in it needs a model's judgement, and the model's run is what cost the
+ * tokens. `undefined` means "let the lane decide", which is where a real choice lives.
+ */
+export function firstFreeSlot(table: string, kind: string): string | undefined {
+  for (const line of (table ?? "").split("\n")) {
+    const c = line.split("\t");
+    if (c.length > 2 && c[1] === kind && c[2] !== "running") return c[0];
+  }
+  return undefined;
+}

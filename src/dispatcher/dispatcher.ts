@@ -48,12 +48,16 @@ export interface DispatcherDeps {
   home?: string;
   /** One line per decision worth reading afterwards (a reap, a replacement that could not be told). */
   log?: (m: string) => void;
+  /** A worker whose session vanished and which was not finished: the lead is told, in one line, instead of polling (#123). */
+  onEnded?: (w: WorkerRecord) => void;
 }
 
 /**
  * What the dispatcher does with a request that has already been authenticated to a caller: check it against that
  * caller's rules, then carry it out. No judgment about whether to start an agent is made here.
  */
+export type EndedHook = (w: WorkerRecord) => void;
+
 export class Dispatcher {
   private clock: Clock;
   constructor(private d: DispatcherDeps) {
@@ -138,6 +142,8 @@ export class Dispatcher {
           }
         }
         this.d.book.update(w.name, { endedAt: this.clock().toISOString() });
+        // The lead owns the worker's step: it is told here, in one line, rather than finding out by asking (issue #123).
+        this.d.onEnded?.(w);
         try { await this.d.owner.revoke(w.profileId); } catch { /* recover() takes it later: the book no longer needs it, but Koushi still lists it */ }
       }
     }

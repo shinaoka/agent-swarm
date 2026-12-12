@@ -480,3 +480,12 @@ describe("a lead's prose that claims a request (#85)", () => {
     expect(d.requests.pending().length).toBe(0); // nothing was queued, and the lead is told why
   });
 });
+
+describe("a plain request needs no model run (#121)", () => {
+  it("takes the first idle slot of its kind", async () => {
+    const { firstFreeSlot } = await import("../src/worker-requests.js");
+    const table = "w1\tclaude\trunning\tevo\torg/repo p1\t/ww1\tstarted now\nw2\tclaude\tended\tevo\t\t/ww2\tstarted now\nw3\tpi\tended\tevo\t\t/ww3\tstarted now";
+    expect(firstFreeSlot(table, "claude")).toBe("w2");
+    expect(firstFreeSlot(table, "agy")).toBeUndefined();
+  });
+});

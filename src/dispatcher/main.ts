@@ -55,7 +55,12 @@ export async function dispatcherMain(o: { configDir: string; stateDir?: string; 
     return;
   }
   const { owner, runner } = buildOwner(cfg, stateDir);
-  const d = new Dispatcher({ cfg, owner, ...(runner ? { runner } : {}), agentd: new Agentd({ machines: cfg.machines }), book: new WorkerBook(stateDir), approvals: new Approvals(stateDir) });
+  const d = new Dispatcher({
+    cfg, owner, ...(runner ? { runner } : {}), agentd: new Agentd({ machines: cfg.machines }), book: new WorkerBook(stateDir), approvals: new Approvals(stateDir),
+    // A worker that vanished is written to the audit with its lead and step: the lead reads it in its stall check (`worker_gone`)
+    // and the superagent's dispatch run sees it in `dispatch.jsonl`, so neither has to poll the table to find out (#123).
+    onEnded: (w) => console.error(`[dispatcher] worker ${w.name} (${w.lead ?? "no lead"} ${w.step ?? ""}) ended without a finish: its session was gone`),
+  });
   const server = new DispatcherServer({ dir: stateDir, callers: Object.keys(cfg.callers), handler: d.handle, audit: new DispatchAudit(join(stateDir, "dispatch.jsonl")) });
   await server.start();
   const swept = await d.recover();

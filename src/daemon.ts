@@ -29,7 +29,7 @@ import { Spend } from "./spend.js";
 import { cursorState, jobState, spendState } from "./state.js";
 import { SubagentRunner } from "./subagents.js";
 import { WorkerPort } from "./tools/context.js";
-import { REQUEST_HEADER, RequestBook, parseRequest, parseCancel, describeRequest, formatAnswer } from "./worker-requests.js";
+import { REQUEST_HEADER, RequestBook, parseRequest, parseCancel, describeRequest, firstFreeSlot, formatAnswer } from "./worker-requests.js";
 import { Clock, dateOf, sleep, systemClock } from "./util.js";
 
 export interface DaemonOptions {
@@ -457,6 +457,9 @@ export class Daemon {
     this.requests.add({ ...r, id: m.eventId!, sender: m.senderId, room: m.roomId, at: new Date(m.timestampMs).toISOString() });
     this.cursors.value.handled.push(m.eventId!);
     this.finish(entry);
+    // The plain cases are the program's (#121): a free slot for a matching kind, and the request's own brief, need no model
+    // judgement. Only a request the program cannot place cleanly wakes the dispatch lane, which is where the tokens went.
+    if (await this.grantPlain(m.eventId!, { ...r, sender: m.senderId, room: m.roomId })) return;
     this.wakeDispatch("a worker request arrived");
   }
 
@@ -464,6 +467,34 @@ export class Daemon {
    * Wake the dispatch lane. One wake at a time: while a wake is with the lane and has not been answered, another adds
    * nothing (the run takes every pending request at once and reads the queue again with `dispatch_pending`).
    */
+  /**
+   * Grant a request that needs no choice (#121): its kind exists, a slot is free, and the dispatcher accepts the spawn. The
+   * answer is the same one the lane would write (`started`), so the lead cannot tell the difference — and no model ran.
+   * A refusal is left to the lane: a refused spawn usually needs a decision (another machine, a different kind), and the
+   * refusal text is what the model reads.
+   */
+  private async grantPlain(id: string, r: { lead: string; kind: string; repo: string; step?: string; priority: number; brief: string; details?: string; sender: string; room?: string }): Promise<boolean> {
+    if (!this.o.workers || !r.step) return false;
+    // The slot is the program's choice too: the first idle one of this kind. When the table cannot say (or no slot is free),
+    // the lane decides — that is the case where a model is worth a run.
+    let table: string;
+    try { table = await this.o.workers.list(); } catch (e) { this.log(`plain grant for ${id}: the worker table is unreadable (${(e as Error).message.slice(0, 80)})`); return false; }
+    const slot = firstFreeSlot(table, r.kind);
+    if (!slot) return false;
+    let text: string;
+    try { text = await this.o.workers.spawn({ kind: r.kind, slot, repos: r.repo ? [r.repo] : undefined, lead: r.lead, step: r.step, brief: r.details ?? r.brief }); }
+    catch (e) { this.log(`plain grant for ${id} left to the lane: ${(e as Error).message.slice(0, 160)}`); return false; }
+    if (!/^started\b|^granted\b/i.test(text)) { this.log(`plain grant for ${id} left to the lane: ${text.slice(0, 160)}`); return false; }
+    const worker = /(?:started|granted)[^\n]*?\b([a-z]+-w\d+)\b/i.exec(text)?.[1] ?? "";
+    this.requests.close(id, "started", text.slice(0, 500), this.clock(), worker || undefined);
+    try {
+      await this.o.matrix.send({ roomId: r.room ?? this.cfg.project.matrix.ownerRoom, threadRoot: id, body: formatAnswer(id, "started", text.slice(0, 500)), mentions: [r.sender] });
+      this.cursors.value.handled.push(id);
+    } catch (e) { this.log(`plain grant ${id}: the answer could not be sent (${(e as Error).message})`); }
+    this.log(`plain grant ${id}: ${r.kind} for ${r.lead} ${r.step} started without a model run`);
+    return true;
+  }
+
   /** When the dispatch lane last started a run, and how many requests it left behind: what "stuck" looks like from outside. */
   dispatchState(): { lastRunAt?: string; pending: number } {
     return { ...(this.lastDispatchRunAt ? { lastRunAt: this.lastDispatchRunAt } : {}), pending: this.requests.pending().length };
