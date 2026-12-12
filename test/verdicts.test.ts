@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { verdictAtHead, verdictCheck, verdictKind } from "../src/verdicts.js";
+import { verdictAtHead, verdictCheck, verdictHead, verdictKind } from "../src/verdicts.js";
 
 const HEAD = "49ab34afea12bcdef0123456789abcdef01234567";
 
@@ -39,5 +39,15 @@ describe("the formats the shared workflow and the reviewers write (#81)", () => 
     expect(verdictCheck([{ name: "verdict at head", bucket: "pass" }])).toEqual({ state: "pass" });
     expect(verdictCheck([{ name: "verdict at head", bucket: "fail" }])).toEqual({ state: "fail" });
     expect(verdictCheck([{ name: "other", bucket: "pass" }])).toBeUndefined();
+  });
+});
+
+describe("a verdict that names the head on its own line (#117)", () => {
+  it("is read, which is the form the reviewers actually post", () => {
+    const body = "Verdict: APPROVE 25082cae66536c0d085eb6d2bbfb535e371a2103\n\nNothing to add.";
+    expect(verdictKind(body)).toBe("approve");
+    expect(verdictHead(body)).toBe("25082cae66536c0d085eb6d2bbfb535e371a2103");
+    // the separate-line form keeps working
+    expect(verdictHead("Verdict: REJECT\nHead reviewed: 905c32f7abc")).toBe("905c32f7abc");
   });
 });

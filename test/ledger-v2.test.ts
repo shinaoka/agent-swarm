@@ -752,3 +752,28 @@ describe("a merge made outside pr_merge (#101)", () => {
     expect(second.stalled.some((s) => s.kind === "merged_outside")).toBe(false);
   });
 });
+
+describe("one owner message may settle every step it names (#118)", () => {
+  it("confirms two named steps, and still spends a message that only sits in the thread", () => {
+    const l = new Ledger(tmp(), () => T0, { scope: "lead:demo" });
+    l.createPlan({ title: "p", thread: "$t", steps: [
+      { title: "a", done_when: { type: "owner_confirms" } },
+      { title: "b", done_when: { type: "owner_confirms" } },
+    ] }, "lead:demo");
+    const id = "$fpazNglBA_Uf6IzZ3uhVbama5u1V4hdH7_8iQw0WJvE";
+    l.ownerEvents = () => true;
+    l.ownerEventLookup = () => ({ thread: "$t", time: new Date(T0.getTime() + 1000).toISOString(), body: "p1.1 OK / p1.2 OK" });
+    expect(l.confirmByOwner("p1.1", id).state).toBe("done");
+    expect(l.confirmByOwner("p1.2", id).state).toBe("done");
+    // a message that names no step in its body confirms one, then is spent
+    const m = new Ledger(tmp(), () => T0, { scope: "lead:demo" });
+    m.createPlan({ title: "p", thread: "$t", steps: [
+      { title: "a", done_when: { type: "owner_confirms" } },
+      { title: "b", done_when: { type: "owner_confirms" } },
+    ] }, "lead:demo");
+    m.ownerEvents = () => true;
+    m.ownerEventLookup = () => ({ thread: "$t", time: new Date(T0.getTime() + 1000).toISOString(), body: "all good" });
+    expect(m.confirmByOwner("p1.1", id).state).toBe("done");
+    expect(() => m.confirmByOwner("p1.2", id)).toThrow(/one message confirms one step/);
+  });
+});

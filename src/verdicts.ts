@@ -13,6 +13,8 @@ export type VerdictKind = "approve" | "reject" | "changes_requested" | "comment"
 
 const VERDICT_LINE = /^[ \t>*_#-]*Verdict[ \t]*:[ \t]*(APPROVE|REJECT|CHANGES[ _]REQUESTED)\b/im;
 const HEAD_LINE = /^[ \t>*_#-]*(?:Head(?:[ \t]+reviewed)?|Reviewed[ \t]+head)[ \t]*:[ \t]*`?([0-9a-f]{7,40})`?/im;
+/** The head written on the verdict's own line: `Verdict: APPROVE 905c32f7…`, which is what the reviewers post in practice. */
+const VERDICT_WITH_HEAD = /^[ \t>*_#-]*Verdict[ \t]*:[ \t]*(APPROVE|REJECT|CHANGES[ _]REQUESTED)\b[^\n]*?\b([0-9a-f]{7,40})\b/im;
 
 export const verdictKind = (body: string): VerdictKind | undefined => {
   const m = VERDICT_LINE.exec(body ?? "");
@@ -24,7 +26,10 @@ export const verdictKind = (body: string): VerdictKind | undefined => {
 /** The head a verdict comment says it read, or undefined when it names none. */
 export const verdictHead = (body: string): string | undefined => {
   const m = HEAD_LINE.exec(body ?? "");
-  return m ? m[1].toLowerCase() : undefined;
+  if (m) return m[1].toLowerCase();
+  // `Verdict: APPROVE <sha>` names the head on the verdict's line (three PRs were refused while carrying exactly this, #117).
+  const same = VERDICT_WITH_HEAD.exec(body ?? "");
+  return same ? same[2].toLowerCase() : undefined;
 };
 
 const sameHead = (a: string, b: string) => a === b || (a.length >= 7 && b.startsWith(a)) || (b.length >= 7 && a.startsWith(b));

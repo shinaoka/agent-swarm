@@ -483,8 +483,10 @@ export class Ledger extends LedgerView {
     if (s.created && Date.parse(ev.time) <= Date.parse(s.created)) throw new LedgerError(`${eventId} is older than ${stepId}: the owner has to confirm after the step exists`);
     const relay = this.relayOf(eventId);
     const evidence = relay ? `owner confirmed in ${eventId} (relayed by ${relay})` : `owner confirmed in ${eventId}`;
+    // One owner message may settle every step it **names** ("p485.3 OK / p24.1 OK"): the naming is what makes it specific to
+    // each. A message that only sits in the plan's thread confirms one step, because nothing in it says which (#118).
     const spent = this.rawEvents().find((x: any) => x.type === "state_changed" && x.to === "done" && x.evidence === evidence);
-    if (spent) throw new LedgerError(`${eventId} already confirmed ${(spent as any).step}: one message confirms one step`);
+    if (spent && !names) throw new LedgerError(`${eventId} already confirmed ${(spent as any).step}: one message confirms one step unless it names the step it confirms (name ${stepId} in it to settle both)`);
     return this.setState(stepId, "done", { actor: "program", evidence });
   }
 

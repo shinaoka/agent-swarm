@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { StreamFn } from "@mariozechner/pi-agent-core";
 import { Model } from "@mariozechner/pi-ai";
@@ -257,6 +257,17 @@ export class LeadDaemon {
     };
     this.ledger = new Ledger(o.memoryDir, this.clock, { scope: `lead:${o.lead}`, kinds: loadKinds(o.configDir) });
     for (const i of this.memory.instructions()) this.ownerEventIds.add(i.event_id);
+    // The relays this lead has been told about, across restarts: the room's history is not in its memory, so the record of
+    // "the superagent carried this owner line" is written when it arrives and read back here (#118).
+    try {
+      for (const line of readFileSync(join(this.memory.root, "owner-relays.jsonl"), "utf8").split("\n")) {
+        if (!line.trim()) continue;
+        const r = JSON.parse(line) as { id: string; relay: string; at: string };
+        if (!r.id) continue;
+        this.relayedOwner.set(r.id, { relay: r.relay, at: r.at ?? "" });
+        this.ownerEventIds.add(r.id);
+      }
+    } catch { /* none yet */ }
     this.ledger.ownerEvents = (id) => this.ownerEventIds.has(id);
     this.ledger.relayOf = (id) => this.relayedOwner.get(id)?.relay;
     // A relayed event has no instruction of its own in this memory: its record is the superagent's message that carried it.
@@ -485,6 +496,8 @@ export class LeadDaemon {
       if (relayed) {
         this.relayedOwner.set(relayed, { relay: m.eventId, at: msg.body ?? "" });
         this.ownerEventIds.add(relayed);
+        // Written down: a lead restarts often, and a relay it saw before the restart must still confirm afterwards (#118).
+        try { appendFileSync(join(this.memory.root, "owner-relays.jsonl"), JSON.stringify({ id: relayed, relay: m.eventId, at: msg.body ?? "" }) + "\n"); } catch { /* best effort */ }
         this.log(`relayed owner decision ${relayed} from ${m.eventId}`);
       }
       const answer = m.senderId === this.superagentId ? parseAnswer(msg.body) : undefined;
@@ -715,6 +728,9 @@ export class LeadDaemon {
         prEvents: (r, n) => this.gh.prEvents?.(r, n) ?? Promise.resolve([]),
         commitDate: (r, sha) => this.gh.commitDate?.(r, sha) ?? Promise.resolve(""),
         prChecks: (r, ref) => this.gh.prChecks?.(r, ref) ?? Promise.resolve([]),
+        // A required context can be a **commit status** rather than a check run (tensor4all-rs' `verdict at head` is one).
+        // Without this the lead's merge gate read the head as "absent" while GitHub showed successes (#111, #120).
+        commitStatuses: (r, ref) => this.gh.commitStatuses?.(r, ref) ?? Promise.resolve([]),
         issueComments: (r, n) => this.gh.issueComments?.(r, n) ?? Promise.resolve([]),
         releaseGet: (r: string, t: string) => this.gh.releaseGet?.(r, t) ?? Promise.resolve(undefined),
         releasesList: (r: string, n?: number) => this.gh.releasesList?.(r, n) ?? Promise.resolve([]),

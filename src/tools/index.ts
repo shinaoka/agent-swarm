@@ -681,7 +681,7 @@ const prMerge = (ctx: LeadContext) =>
         // The body is the trace that survives the squash: it is read from the PR, not from this call's arguments.
         const bodyLine = /ci-override/i.test(String(pr.body ?? ""));
         if (!traces || !bodyLine) {
-          throw new Error(`refused: ${a.repo}#${a.number} has a required context that is not green at ${pr.headSha.slice(0, 8)}: ${blocking.map((b) => `${b} (${stateOf(b)})`).join(", ")}. Merging anyway is an override and needs all three traces: a comment naming the red context and the reason, the ci-override label, and a line in the PR body.`);
+          throw new Error(`refused: ${a.repo}#${a.number} has a required context that is not green at ${pr.headSha.slice(0, 8)}: ${blocking.map((b) => `${stateOf(b)}` === "absent" ? `${b} (absent: ${reported.length} context(s) reported — ${checkRuns.length} check run(s), ${statuses.length} commit status(es)${statuses.length ? `: ${statuses.map((x: any) => x.name).join(", ")}` : ""})` : `${b} (${stateOf(b)})`).join(", ")}. Merging anyway is an override and needs all three traces: a comment naming the red context and the reason, the ci-override label, and a line in the PR body.`);
         }
       }
       // An override is a label plus a record: the label alone is not evidence of anything, and GitHub records no branch-
@@ -761,7 +761,7 @@ const prMerge = (ctx: LeadContext) =>
         const said = [
           ownerAuthored ? "the author is the project's owner account, which no agent can approve (GitHub refuses a review on your own PR): a Verdict: APPROVE comment naming this head is the approval here" : "the PR is not the owner's own, so an APPROVE at the head is expected",
           vCheck ? `the verdict at head check is ${vCheck.state}` : `no verdict at head check runs here`,
-          `${verdictComments.length} comment(s) read, ${atHead ? `one is a verdict (${atHead.by}, ${atHead.kind})` : "none is a verdict naming this head"}`,
+          `${verdictComments.length} comment(s) read, ${atHead ? `one is a verdict (${atHead.by}, ${atHead.kind})` : "none is a verdict naming this head: " + (verdictComments.length ? verdictComments.slice(-4).map((c) => `${c.author} ${c.at}: ${JSON.stringify((c.body ?? "").split("\n").slice(0, 2).join(" / ").slice(0, 80))}`).join("; ") : "no comment was returned")}`,
           reqApprovals > 0 ? `${reqApprovals} approving review(s) required, ${pr.reviews?.length ?? 0} review(s) present` : "no approving review is required",
         ];
         throw new Error(`refused: ${a.repo}#${a.number} has no APPROVE verdict at its current head (${pr.headSha.slice(0, 8)}): ${said.join("; ")}. The verdict is a comment with "Verdict: APPROVE" and the head it reviewed, or the repository's verdict check passing. A review that is still running has not judged this head — wait for its verdict, or pass "why" when the owner has said to merge anyway.`);
