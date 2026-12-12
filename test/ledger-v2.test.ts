@@ -777,3 +777,14 @@ describe("one owner message may settle every step it names (#118)", () => {
     expect(() => m.confirmByOwner("p1.2", id)).toThrow(/one message confirms one step/);
   });
 });
+
+describe("one open step per artifact (#122)", () => {
+  it("refuses a second step about the same repo#N, and allows one after the first is closed", () => {
+    const l = new Ledger(tmp(), () => T0, { scope: "lead:demo" });
+    l.createPlan({ title: "a", steps: [{ title: "fix org/repo#7", done_when: { type: "issue_closed", repo: "org/repo", issue: 7 } }] }, "lead:demo");
+    expect(() => l.createPlan({ title: "b", steps: [{ title: "the same thing (org/repo#7)", done_when: { type: "owner_confirms" } }] }, "lead:demo"))
+      .toThrow(/org\/repo#7 already has an open step, p1\.1/);
+    l.setState("p1.1", "dropped", { actor: "lead:demo", reason: "moved to the new plan" });
+    expect(l.createPlan({ title: "c", steps: [{ title: "again (org/repo#7)", done_when: { type: "owner_confirms" } }] }, "lead:demo").steps[0].id).toBe("p2.1");
+  });
+});

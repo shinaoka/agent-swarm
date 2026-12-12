@@ -6,7 +6,7 @@ describe("the open-instructions section of a run's context (#121)", () => {
   it("is one line per instruction, capped, and names the tool that has the rest", async () => {
     const { buildContext } = await import("../src/session.js");
     const { Memory } = await import("../src/memory.js");
-    const mem = new Memory(tmp(), { onGitError: () => {} });
+    const mem = new Memory(tmp());
     for (let i = 0; i < 25; i++) {
       mem.appendJsonl("instructions.jsonl", { event_id: `$e${i}`, body: `instruction ${i}\nsecond line that must not be inlined ${"x".repeat(200)}`, status: "planned", time: new Date().toISOString(), room: "!r:x" });
     }

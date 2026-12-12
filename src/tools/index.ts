@@ -51,9 +51,18 @@ const StepSchema = Type.Object({
   planned_start: opt(Type.String()), planned_end: opt(Type.String()),
 });
 
+/**
+ * One cap for every tool result (issue #121): a single result of 758K characters is re-sent by every later call of the same
+ * run, so a view that overflows costs the whole run. Past the cap the result says how much there is and which filter narrows
+ * it, instead of the model reading 700K characters once and paying for them five times.
+ */
+export const TOOL_RESULT_CAP = 20_000;
 const text = (v: unknown, note?: string) => {
   const body = typeof v === "string" ? v : JSON.stringify(v, null, 1);
-  return note ? `${body}\n[${note}]` : body;
+  const capped = body.length > TOOL_RESULT_CAP
+    ? `${body.slice(0, TOOL_RESULT_CAP)}\n… [${body.length - TOOL_RESULT_CAP} more characters: narrow it with a filter (view=step id=…, state=…, plan=…, or a smaller limit) rather than reading it all]`
+    : body;
+  return note ? `${capped}\n[${note}]` : capped;
 };
 
 export function roomId(ctx: Pick<ToolContext, "cfg" | "replyRoom">, room: string, lead?: string): string {

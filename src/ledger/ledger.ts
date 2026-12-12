@@ -5,6 +5,26 @@ import { Derivation, Observation, derive } from "./derive.js";
 import { Kind, KindError, Kinds, frameworkKinds } from "./kinds.js";
 import { Actor, Artifact, CHECKABLE, DoneWhen, Handle, LedgerEvent, NewEvent, Plan, Step, StepState, Verdict, WorkerRequest } from "./types.js";
 
+
+/** What a step is about, as `repo#N`: from its handle, its condition, or the first reference in its title. */
+export function stepKey(s: { handle?: { repo?: string; issue?: number; pr?: number }; done_when?: { type: string; repo?: string; issue?: number; pr?: number }; title?: string }): string | undefined {
+  const h = s.handle;
+  if (h?.repo) {
+    if (typeof h.issue === "number") return `${h.repo}#${h.issue}`;
+    if (typeof h.pr === "number") return `${h.repo}#${h.pr}`;
+  }
+  const d = s.done_when;
+  if (d && (d.type === "issue_closed" || d.type === "pr_merged") && d.repo) {
+    const n = d.type === "issue_closed" ? d.issue : d.pr;
+    if (typeof n === "number") return `${d.repo}#${n}`;
+  }
+  const m = /([A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9][A-Za-z0-9_.-]*)#(\d+)/.exec(s.title ?? "");
+  return m ? `${m[1]}#${m[2]}` : undefined;
+}
+
+/** The advice a duplicate is refused with: what to do instead of a copy. */
+export const STEP_KEY_ADVICE = "Work the existing step (task_update to active, or a worker for it) instead of adding a copy; if it is genuinely finished or no longer wanted, move it with a reason, then add the new step.";
+
 export class LedgerError extends Error {}
 
 export interface StepInput {
@@ -365,6 +385,15 @@ export class Ledger extends LedgerView {
     const keyToId = new Map<string, string>();
     input.steps.forEach((s, i) => keyToId.set(s.key ?? String(i + 1), `${planId}.${i + 1}`));
     const prepared = input.steps.map((s) => this.prepare(s)); // everything is checked before anything is written
+    // A plan may not bring a second open step about an artifact another step already holds (#122), and not two about the same
+    // one inside itself either.
+    const inPlan = new Set<string>();
+    for (const s of input.steps) {
+      this.checkOneStepPerKey(s);
+      const k = stepKey(s);
+      if (k && inPlan.has(k)) throw new LedgerError(`refused: ${k} appears twice in this plan; one step per artifact (${STEP_KEY_ADVICE})`);
+      if (k) inPlan.add(k);
+    }
     for (const s of input.steps) this.checkParent(s.parent, undefined, keyToId.values());
     const afters = input.steps.map((s) => (s.after ?? []).map((k) => {
       const r = keyToId.get(k) ?? (this.step(k) ? k : undefined);
@@ -388,6 +417,7 @@ export class Ledger extends LedgerView {
     if (!this.plan(planId)) throw new LedgerError(`no such plan: ${planId}`);
     const { done_when } = this.prepare(s);
     this.checkParent(s.parent);
+    this.checkOneStepPerKey(s);
     const id = `${planId}.${this.steps({ plan: planId }).length + 1}`;
     const after = (s.after ?? []).map((k) => {
       if (!this.step(k)) throw new LedgerError(`unknown dependency "${k}"`);
@@ -628,6 +658,19 @@ export class Ledger extends LedgerView {
   }
   private ownerEventInfo(id: string) {
     return this.ownerEvents(id) ? this.ownerEventLookup(id) : undefined;
+  }
+
+  /**
+   * One open step per artifact (#122). 287 of core's drops were duplicates and one issue appeared in 35 step titles: every copy
+   * cost a planning run, a check and a drop. The key is the artifact the step is about — `repo#N` from its handle, from an
+   * `issue_closed`/`pr_merged` condition, or from the first `repo#N` in its title — and a second open step about the same key
+   * is refused, naming the step that holds it. A closed step does not block a new one.
+   */
+  private checkOneStepPerKey(s: StepInput): void {
+    const key = stepKey(s);
+    if (!key) return;
+    const held = this.steps().find((x) => x.state !== "done" && x.state !== "dropped" && stepKey(x) === key);
+    if (held) throw new LedgerError(`refused: ${key} already has an open step, ${held.id} "${held.title}" (${held.state}). ${STEP_KEY_ADVICE}`);
   }
 
   /** A `parent` that cannot exist is refused: a step in this ledger must be there, one in a ledger this one can read must be there too. */
