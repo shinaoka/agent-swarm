@@ -709,8 +709,8 @@ describe("a PR close can be undone by the lead that made it (#82)", () => {
     await callTool(ctx, "gh", { action: "close", repo: "org/repo-a", number: 70, kind: "pr" });
     const r = await callTool(ctx, "gh", { action: "reopen", repo: "org/repo-a", number: 70, kind: "pr" });
     expect(r.content[0].text).toContain("reopened");
-    // an issue is still not reopened: a new issue says what changed
-    await expect(callTool(ctx, "gh", { action: "reopen", repo: "org/repo-a", number: 5, kind: "issue" })).rejects.toThrow(/an issue is not reopened/);
+    // an issue is reopened too, but only with a reason (the #82 rule is superseded by #113)
+    await expect(callTool(ctx, "gh", { action: "reopen", repo: "org/repo-a", number: 5, kind: "issue" })).rejects.toThrow(/needs a comment/);
   });
 });
 
@@ -793,5 +793,30 @@ describe("a required context that is a commit status (#111)", () => {
     gh.prs.set(120, { number: 120, author: "shinaoka", labels: ["xreview:done"], headSha: "abcdef1", reviewHeads: ["abcdef1"], reviews: [] } as any);
     gh.comments.set(120, [{ author: "reviewer", at: "2026-12-12T07:00:00Z", body: "Verdict: APPROVE\nHead reviewed: abcdef1" }]);
     expect((await callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 120 })).content[0].text).toBe("merged");
+  });
+});
+
+describe("a tracking issue closes when its children do (#113)", () => {
+  it("refuses the close while a named issue is open, and lets it through with force", async () => {
+    const ctx = leadCtx();
+    const gh = ctx.gh as unknown as FakeGh;
+    gh.issues.set(50, { number: 50, title: "tracking: eager AD", body: "Children: #51 and #52", state: "open", labels: [] } as any);
+    gh.issues.set(51, { number: 51, title: "child one", body: "", state: "closed", labels: [] } as any);
+    gh.issues.set(52, { number: 52, title: "child two", body: "", state: "open", labels: [] } as any);
+    const no = await callTool(ctx, "gh", { action: "close", repo: "org/repo-a", number: 50, kind: "issue", body: "done" }).catch((e: Error) => e.message);
+    expect(String(no)).toMatch(/#52.*still open/);
+    // with the reason stated, it may close anyway
+    const ok = await callTool(ctx, "gh", { action: "close", repo: "org/repo-a", number: 50, kind: "issue", body: "closing anyway: #52 moved to another epic", force: true });
+    expect(JSON.stringify(ok)).toMatch(/closed/);
+  });
+
+  it("reopens an issue with the reason recorded on it", async () => {
+    const ctx = leadCtx();
+    const gh = ctx.gh as unknown as FakeGh;
+    gh.issues.set(53, { number: 53, title: "closed too early", body: "", state: "closed", labels: [] } as any);
+    await expect(callTool(ctx, "gh", { action: "reopen", repo: "org/repo-a", number: 53, kind: "issue" })).rejects.toThrow(/needs a comment/);
+    const r = await callTool(ctx, "gh", { action: "reopen", repo: "org/repo-a", number: 53, kind: "issue", body: "closed while its children were open; reopened so the work has a home" });
+    expect(JSON.stringify(r)).toMatch(/reopened/);
+    expect((gh as any).posted.some((p: string) => p.includes("closed while its children"))).toBe(true);
   });
 });

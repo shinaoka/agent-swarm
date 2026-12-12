@@ -368,6 +368,7 @@ const leadGh = (ctx: LeadContext) =>
       head: opt(Type.String({ description: "pr_create: the branch" })), base: opt(Type.String({ description: "pr_create: the target branch" })), draft: opt(Type.Boolean()), confirm: opt(Type.Boolean({ description: "release_create: true when you mean to publish" })), ref: opt(Type.String({ description: "with action checks: a branch or commit, when the question is about a head rather than a PR" })),
       reason: opt(Type.String({ description: "close of an issue: completed | not planned" })), tag: opt(Type.String()), sha: opt(Type.String()), prerelease: opt(Type.Boolean()),
       assignee: opt(Type.String({ description: "assign: the login to assign the issue to" })),
+      force: opt(Type.Boolean({ description: "close of a tracking issue: close it although the issues it names are still open (say why in body)" })),
     }),
     async (a) => {
       const need = () => { if (a.number === undefined) throw new Error("number is required"); return a.number; };
@@ -429,6 +430,12 @@ const leadGh = (ctx: LeadContext) =>
         case "edit": { const k = kind(); const r = leadRepo(ctx, a.repo, "write", k === "issue"); await ctx.gh.edit(r, k, need(), { title: a.title, body: a.body }); return "edited"; }
         case "close": {
           const k = kind(); const r = leadRepo(ctx, a.repo, "write", k === "issue");
+          if (k === "issue") {
+            // A tracking issue names its children; closing it while they are open loses the thread the children hang on
+            // (#113: tenferro-rs #2793 and #2775 were closed under open children, and no agent could reopen them).
+            const open = await openChildren(ctx.gh, r, need()).catch(() => [] as number[]);
+            if (open.length && a.force !== true) throw new Error(`refused: ${r}#${need()} names ${open.map((x) => `#${x}`).join(", ")}, which ${open.length === 1 ? "is" : "are"} still open: a tracking issue closes when its children do. Close them first, or pass force: true with a comment that says why.`);
+          }
           await ctx.gh.close(r, k, need(), { reason: a.reason, comment: a.body });
           // A PR's close is recorded, because it is the one close that can be undone here (#82): reopening is an undo,
           // and the record says whether this lead made the close it is undoing.
@@ -438,8 +445,16 @@ const leadGh = (ctx: LeadContext) =>
         case "reopen": {
           const k = kind(); const r = leadRepo(ctx, a.repo, "write", k === "issue");
           const n = need();
-          if (k !== "pr") throw new Error("refused: an issue is not reopened here; open a new issue that says what changed (reopening is only the undo of a PR close)");
-          if (!ctx.gh.reopen) throw new NotAvailableYet("gh reopen", "this program cannot reopen a pull request");
+          if (!ctx.gh.reopen) throw new NotAvailableYet("gh reopen", "this program cannot reopen an issue or a pull request");
+          if (k === "issue") {
+            // An issue is reopened when the close was wrong — a tracking issue closed while its children were open (#113).
+            // The comment is required: a reopen without a record is a silent reversal the owner cannot audit.
+            const why = (a.body ?? "").trim();
+            if (why.length < 10) throw new Error(`refused: reopening ${r}#${n} needs a comment (body) that says why the close was wrong; it is the record of the reversal`);
+            await ctx.gh.reopen(r, k, n);
+            await ctx.gh.comment(r, n, why).catch(() => undefined);
+            return `reopened ${r}#${n} with the reason recorded on the issue`;
+          }
           // Only the lead's own close, and only recent: a reopen is an undo, not a way to override a decision (#82: a
           // lead closed a PR on an instruction, could not reverse it, and the owner had to).
           const closed = (() => { try { return ctx.memory.read("ledger/pr-closes.jsonl"); } catch { return ""; } })()
@@ -975,6 +990,27 @@ async function checkOwnerAsk(ctx: { gh: Partial<GithubApi>; cfg: ToolContext["cf
   }
   if (!lines.length) return { facts: `(re-read at ${ctx.clock().toISOString()}: none of the PRs named above could be read)` };
   return { facts: `Re-read when this message was sent (the program's facts, not memory):\n${lines.join("\n")}` };
+}
+
+/**
+ * The issues this one names that are still open: `#12` and `owner/name#12` in the same repository, from the body and the
+ * title. A tracking issue's children are what it is for (#113); the read is bounded so a body full of links costs little.
+ */
+async function openChildren(gh: Pick<GithubApi, "issue">, repo: string, n: number): Promise<number[]> {
+  const iss = await gh.issue(repo, n).catch(() => undefined);
+  const text = `${iss?.title ?? ""}\n${iss?.body ?? ""}`;
+  const found = new Set<number>();
+  for (const m of text.matchAll(/(?:(?<![\w.-])|([\w.-]+\/[\w.-]+))#(\d+)/g)) {
+    if (m[1] && m[1] !== repo) continue;
+    const x = Number(m[2]);
+    if (x !== n) found.add(x);
+  }
+  const open: number[] = [];
+  for (const x of [...found].slice(0, 10)) {
+    const i = await gh.issue(repo, x).catch(() => undefined);
+    if (i && i.state === "open") open.push(x);
+  }
+  return open;
 }
 
 function matrixAndGh(ctx: ToolContext): AgentTool<any>[] {
