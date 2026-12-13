@@ -46,7 +46,28 @@ const sum = (rs) => rs.reduce((a, r) => { a.calls += r.calls.length; a.input += 
 const fmt = (n) => n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(0)}K` : String(n);
 const line = (k, s, per) => `${k.padEnd(28)} calls ${String(s.calls).padStart(5)}  input ${fmt(s.input).padStart(6)}  cached ${fmt(s.cacheRead).padStart(6)}  output ${fmt(s.output).padStart(6)}  $${s.cost.toFixed(2).padStart(7)}${per ? `  per call: ${fmt(per.calls ? Math.round((s.input + s.cacheRead) / s.calls) : 0)} in` : ""}`;
 
-if (by === "call") {
+if (by === "gh") {
+  // #130: who called GitHub, from the framework's own call log (one line per call, plus a rate-limit probe a minute).
+  const logPath = arg("gh-log", join(homedir(), ".local", "state", "agent-swarm", "shinaoka-projects", "gh-calls.jsonl"));
+  let lines = [];
+  try { lines = readFileSync(logPath, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)); } catch { console.log(`no call log at ${logPath}`); process.exit(0); }
+  const hours = new Map();
+  for (const l of lines) {
+    if (Date.parse(l.at) < since) continue;
+    const hour = `${l.site === "quota" ? "quota" : l.agent}|${l.at.slice(0, 13)}`;
+    const e = hours.get(hour) ?? { n: 0, fail: 0, site: new Map() };
+    e.n++;
+    if (String(l.status).startsWith("fail")) e.fail++;
+    if (l.site !== "quota") e.site.set(l.site, (e.site.get(l.site) ?? 0) + 1);
+    hours.set(hour, e);
+  }
+  for (const k of [...hours.keys()].sort()) {
+    const [who, at] = k.split("|");
+    const e = hours.get(k);
+    const top = [...e.site].sort((a, b) => b[1] - a[1]).slice(0, 4).map(([s, n]) => `${s} ${n}`).join(", ");
+    console.log(`${at}Z ${who.padEnd(24)} calls ${String(e.n).padStart(5)}${e.fail ? ` (${e.fail} failed)` : ""}  ${top}`);
+  }
+} else if (by === "call") {
   const all = rows.flatMap((r) => r.calls.map((u) => u.input + (u.cacheRead ?? 0) + (u.output ?? 0)));
   console.log(`one model call: median ${fmt(q(all, 0.5))} tokens, p90 ${fmt(q(all, 0.9))}, max ${fmt(Math.max(...all))} (${all.length} calls in ${days} day(s))`);
 } else if (by === "run") {

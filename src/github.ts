@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { appendFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { promisify } from "node:util";
 
@@ -232,8 +233,12 @@ const toIssue = (repo: string, j: any): IssueMeta => ({
 
 /** The `gh` command-line client. Only fixed argument templates; no free-form `gh api`. */
 export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerger {
-  /** `runner` is injected by tests; it replaces the real `gh`. */
-  constructor(private timeoutMs = 60_000, private runner: GhRunner = ghRun) {}
+  /**
+   * `runner` is injected by tests; it replaces the real `gh`. `logPath` + `agent` turn on the call log of #130: the owner's
+   * GraphQL limit (5000 points an hour) was exhausted with no way to tell which part of the framework spent it, because
+   * only the agents' tool calls were visible and the ledger checks, the gates and the re-reads were not.
+   */
+  constructor(private timeoutMs = 60_000, private runner: GhRunner = ghRun, private o: { logPath?: string; agent?: string; now?: () => Date } = {}) {}
   /**
    * Some organisations refuse the account's classic token (`AtelierArith` does, since 2026-12-07: a 403 that says "forbids
    * access via a personal access token (classic)"). A fine-grained token for that organisation, in `secrets.env` as
@@ -250,7 +255,47 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
     const token = process.env[key] ?? appTokens.get(owner.toLowerCase());
     return token ? { ...process.env, GH_TOKEN: token, GITHUB_TOKEN: token } : undefined;
   }
-  private gh = (args: string[]) => this.runner(args, this.timeoutMs, this.tokenEnv(args));
+  private gh = async (args: string[]) => {
+    const started = Date.now();
+    try {
+      const out = await this.runner(args, this.timeoutMs, this.tokenEnv(args));
+      this.record(args, "ok", Date.now() - started);
+      return out;
+    } catch (e) {
+      this.record(args, `fail ${(e as Error).message.slice(0, 120).replace(/\s+/g, " ")}`, Date.now() - started);
+      throw e;
+    }
+  };
+
+  /**
+   * One line per call: when, which agent, which program path (the first frame outside this file, e.g. `ledger/checks`), the
+   * command's first words, how long it took and whether it failed. The rate-limit numbers are written by `probeQuota()`,
+   * which runs at most once a minute: a probe is itself a call, and the GraphQL figure is the one the issue says to trust.
+   */
+  private record(args: string[], status: string, ms: number): void {
+    if (!this.o.logPath) return;
+    const now = (this.o.now?.() ?? new Date()).toISOString();
+    const site = callerSite();
+    const shape = args.slice(0, 4).map((a) => (a.length > 60 ? `${a.slice(0, 60)}…` : a)).join(" ");
+    try { appendFileSync(this.o.logPath, JSON.stringify({ at: now, agent: this.o.agent, site, cmd: shape, status, ms }) + "\n"); } catch { /* a log that cannot be written must not fail the call */ }
+    void this.probeQuota(now);
+  }
+
+  /** The GraphQL budget, at most once a minute, and only when a call log is on. It costs one point, so it is rare. */
+  private lastProbe = 0;
+  private probeQuota(at: string): void {
+    const t = Date.parse(at);
+    if (!this.o.logPath || t - this.lastProbe < 60_000) return;
+    this.lastProbe = t;
+    // GraphQL's own `rateLimit` (what the issue says to record) and the REST view, side by side: they disagreed on 2026-12-13.
+    this.runner(["api", "graphql", "-f", "query={rateLimit{used remaining resetAt}}"], this.timeoutMs, undefined)
+      .then((out) => {
+        const rl = (parseFirstJson(out, "gh api graphql rateLimit") as any)?.data?.rateLimit;
+        if (!rl) return;
+        appendFileSync(this.o.logPath!, JSON.stringify({ at, agent: this.o.agent, site: "quota", cmd: "graphql rateLimit", status: `graphql used ${rl.used} remaining ${rl.remaining} reset ${rl.resetAt}`, ms: 0 }) + "\n");
+      })
+      .catch(() => { /* a probe that fails is not a call that failed */ });
+  }
   /**
    * `gh`'s JSON, tolerantly: some builds and wrappers print a second line after the document (a notice, a second record),
    * and a strict `JSON.parse` then fails on a perfectly good answer (issues #41/#42). The first complete value is parsed;
@@ -705,4 +750,24 @@ export class HttpRegistry implements PackageRegistry {
     const r = await fetch(url, { headers: { "user-agent": "agent-swarm" } });
     return r.ok;
   }
+}
+
+/**
+ * Where in the program a GitHub call came from: the first stack frame that is not this file, as `dir/name` (for example
+ * `ledger/checks`, `gates/patrol`, `tools/index`). With no frame to read it is `unknown`; the log is a diagnosis, not a
+ * contract, so a wrong label must never break a call.
+ */
+export function callerSite(): string {
+  const stack = new Error().stack ?? "";
+  for (const line of stack.split("\n").slice(1)) {
+    const m = /(?:at [^(]*\()?([^()\s]+\.(?:ts|js)):\d+:\d+/.exec(line);
+    if (!m) continue;
+    const file = m[1];
+    if (/[/\\]github\.(ts|js)$/.test(file)) continue;
+    const parts = file.split(/[/\\]/).filter(Boolean);
+    const name = parts[parts.length - 1].replace(/\.(ts|js)$/, "");
+    const dir = parts[parts.length - 2];
+    return name === "index" && dir ? dir : dir && dir !== "src" && dir !== "dist" ? `${dir}/${name}` : name;
+  }
+  return "unknown";
 }
