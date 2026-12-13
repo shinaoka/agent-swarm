@@ -848,3 +848,17 @@ describe("the compact gh results (#125)", () => {
     expect(out).not.toContain("yyyy");
   });
 });
+
+describe("the compact reads of #128", () => {
+  it("pr_read gives the header, the diff stat and 8K of diff, and the whole diff only on request", async () => {
+    const ctx = leadCtx();
+    const gh = ctx.gh as unknown as FakeGh;
+    gh.prs.set(9, { number: 9, author: "shinaoka", labels: [], headSha: "abcdef1234", state: "open", checks: "success", body: "", reviews: [], reviewHeads: [] } as any);
+    (ctx as any).reader.prDiff = async () => `diff --git a/f.rs b/f.rs\n+++ b/f.rs\n${"+ line\n".repeat(3000)}`;
+    (ctx as any).reader.prDiscussion = async () => "";
+    const out = String((await callTool(ctx, "pr_read", { repo: "org/repo-a", number: 9 })).content[0].text);
+    expect(out).toContain("diff --git a/f.rs b/f.rs");
+    expect(out).toContain("more characters of diff");
+    expect(out.length).toBeLessThan(9_500);
+  });
+});
