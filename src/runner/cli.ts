@@ -25,6 +25,11 @@ function fail(msg: string): never {
   process.exit(2);
 }
 
+/** The one spelling of the flag: the parser stores under it and the branch reads it (#129 — the first fix stored `pi-auth`
+ *  and read `auth`; the second matched the bare name against `--pi-auth` and the argument was rejected as unknown). */
+const PI_AUTH_ARG = "--pi-auth";
+const PI_AUTH_KEY = PI_AUTH_ARG.slice(2);
+
 const argv = process.argv.slice(2);
 const dd = argv.indexOf("--");
 const extraArgs = dd >= 0 ? argv.slice(dd + 1) : [];
@@ -42,7 +47,10 @@ for (let i = 0; i < args.length; i++) {
   else if (a === "--turn-timeout-seconds") o.timeout = Number(val());
   else if (a === "--max-post-bytes") o.maxPost = Number(val());
   else if (a === "--no-matrix-tools") o.matrixTools = false;
-  else if (["--provider", "--model", "--base-url", "--api", "--api-key-env", "--agent-dir", "--pi-auth"].includes(a)) o.pi[a.slice(2)] = val();
+  // The key is written where the check reads it: `--pi-auth self` was stored as `pi-auth` and read as `auth`, so every pi
+  // worker exited 2 asking for an api-key-env (#129). One constant, used by both.
+  else if (a === PI_AUTH_ARG) o.pi[PI_AUTH_KEY] = val();
+  else if (["--provider", "--model", "--base-url", "--api", "--api-key-env", "--agent-dir"].includes(a)) o.pi[a.slice(2)] = val();
   else fail(`unknown argument ${JSON.stringify(a)}`);
 }
 if (o.cli !== "claude" && o.cli !== "pi" && o.cli !== "agy") fail(`unsupported --cli ${JSON.stringify(o.cli)} (claude, pi or agy)`);
@@ -61,7 +69,7 @@ if (o.cli === "pi") {
   const need = (k: string) => o.pi[k] ?? fail(`--cli pi needs --${k}`);
   // `--pi-auth self`: pi authenticates itself (an OAuth provider such as openai-codex), so there is no API key for the proxy
   // to add and no endpoint to write. That is how a worker runs on a subscription pi already holds (owner, 2026-12-13).
-  if (o.pi["auth"] === "self") {
+  if (o.pi[PI_AUTH_KEY] === "self") {
     adapter = new PiAdapter({
       command: [o.command ?? "pi"],
       provider: { name: need("provider"), model: need("model"), baseUrl: "", api: "", apiKeyEnv: "", apiKey: "", selfAuth: true } as any,

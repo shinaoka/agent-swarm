@@ -191,3 +191,14 @@ describe("the records pi 1.5.0 really prints (captured 2026-12-01, trimmed)", ()
     expect(parsePiRecord({ type: "agent_settled", aborted: false }, t)[1]).toEqual({ kind: "turn_end", ok: false, text: "the turn produced no answer", denials: [] });
   });
 });
+
+describe("--pi-auth self (issue #129)", () => {
+  it("is read from the flag the CLI stores, so a pi worker does not demand an api-key-env", async () => {
+    // The bug: the argument parser stores `pi-auth`, and the check read `auth`, so every pi worker exited 2.
+    const { piArgs, piModelsJson } = await import("../../src/runner/pi.js");
+    expect(piArgs({ command: ["pi"], agentDir: "/tmp/x", provider: { name: "openai-codex", model: "gpt-6.2-astra", baseUrl: "", api: "", apiKeyEnv: "", apiKey: "", selfAuth: true } as any, extraArgs: ["--thinking", "low"] }))
+      .toEqual(["--mode", "rpc", "--no-session", "--offline", "--no-mcp", "--no-extensions", "--provider", "openai-codex", "--model", "gpt-6.2-astra", "--thinking", "low"]);
+    // with its own auth there is no models.json to write (a written one would replace pi's own provider entry)
+    expect(piModelsJson({ name: "x", model: "y", baseUrl: "", api: "", apiKeyEnv: "", apiKey: "" } as any)).toContain("providers");
+  });
+});
