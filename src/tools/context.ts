@@ -11,6 +11,8 @@ import { Clock } from "../util.js";
 
 export interface WorkerPort {
   spawn(a: { kind: string; slot: string; repos?: string[]; approval?: string; lead?: string; step?: string; brief?: string }): Promise<string>;
+  /** Free slots per kind and this agent's own occupancy, when the port can say (#132). */
+  capacity?(): Promise<{ capacity: Record<string, number>; occupancy: { running: number; target?: number } }>;
   list(): Promise<string>;
   tail(a: { name: string; lines?: number }): Promise<string>;
   send(a: { name: string; text: string }): Promise<string>;

@@ -440,7 +440,18 @@ export class Dispatcher {
     await this.reconcile();
     // `step` travels too: a lead can then tell a live serve from a stale binding (#45 — a step could not be staffed
     // because a worker that had stopped serving it still had its name on the step).
-    return granted(this.d.book.list().filter((w) => w.lead === lead).map((w) => ({ name: w.name, kind: w.kind, machine: w.machine, state: w.endedAt ? "ended" : "running", ...(w.step ? { step: w.step } : {}), started_at: w.startedAt, ...(w.endedAt ? { ended_at: w.endedAt } : {}) })));
+    const mineRows = this.d.book.list().filter((w) => w.lead === lead);
+    // The target is the lead's own (`leads/<id>.toml`): the dispatcher publishes the capacity, the lead compares.
+    const target = undefined as number | undefined;
+    // `capacity` is the free slots per kind this lead may start, and `occupancy` is its own count against the target (#132): an
+    // idle swarm is then a number the lead reads, not something it discovers an hour later.
+    const capacity: Record<string, number> = {};
+    for (const k of this.d.cfg.callers[caller]?.mayStart ?? []) {
+      const busy = mineRows.filter((w) => !w.endedAt && w.kind === k).length;
+      capacity[k] = Math.max(0, this.d.cfg.kinds[k].slots.length - busy);
+    }
+    const occupancy = { running: mineRows.filter((w) => !w.endedAt).length, ...(target !== undefined ? { target } : {}) };
+    return granted({ workers: mineRows.map((w) => ({ name: w.name, kind: w.kind, machine: w.machine, state: w.endedAt ? "ended" : "running", ...(w.step ? { step: w.step } : {}), started_at: w.startedAt, ...(w.endedAt ? { ended_at: w.endedAt } : {}) })), capacity, occupancy });
   }
 
   private owned(caller: string, a: Record<string, unknown>): WorkerRecord | Verdict {

@@ -104,6 +104,8 @@ export interface LeadOptions {
    */
   workers?: {
     leadWorkers(): Promise<string>;
+    /** Free slots per kind and this lead's occupancy, when the port can say (#132). */
+    capacity?(): Promise<{ capacity: Record<string, number>; occupancy: { running: number; target?: number } }>;
     leadWorkerRecords?(): Promise<Array<{ name: string; kind: string; state: string; machine: string; step?: string }>>;
     tail?(a: { name: string; lines?: number }): Promise<string>;
     kill?(a: { name: string }): Promise<string>;
@@ -182,6 +184,9 @@ type Entry = { cursor: string; eventId: string | null; done: boolean };
  */
 export type StepWakeReason = "ready" | "ball_returned" | "request_answered" | "github_event";
 
+/** How often a lead is told that a slot stands idle (#132). */
+const FILL_WAKE_MS = 15 * 60_000;
+
 const STEP_WAKE_TEXT: Record<StepWakeReason, string> = {
   ready: "A step became ready: take it, in priority order, and ask for a worker or do what it needs.",
   ball_returned: "The ball came back to you on this step: decide the next move.",
@@ -232,6 +237,8 @@ export class LeadDaemon {
   private relayedOwner = new Map<string, { relay: string; at: string }>();
   /** The minimum interval between this lead's runs (#126): a lead that runs every two minutes pays for its whole context twice. */
   private readonly gate: RunGate;
+  /** When this lead was last told that a slot stands idle (#132): at most one of those every fifteen minutes. */
+  private lastFillWake = 0;
   /** The superagent's Matrix id (the project's account), before this lead's own account replaces it in `cfg`. */
   private superagentId: string;
 
@@ -469,12 +476,33 @@ export class LeadDaemon {
     return this.gated("patrol", () => this.lanes.dispatch(`job:${gate}`, { kind: "patrol_diff", text: `(${gate})\n${diff}`, senderId: "program" })) as Dispatch | "held";
   }
 
+  /**
+   * Idle capacity is a reason to run (#132): while a kind has a free slot and this lead has fewer workers than its target, it is
+   * told so — at most once every fifteen minutes, through the gate, and never over the owner. Without this a slot that emptied
+   * for any reason (a provider 429, a worker that died before it started) is simply never refilled.
+   */
+  private async wakeForFill(): Promise<void> {
+    const target = this.lead.targetWorkers ?? 0;
+    if (!target || !this.o.workers?.capacity) return;
+    const { capacity, occupancy } = await this.o.workers.capacity();
+    const free = Object.entries(capacity).filter(([, n]) => (n as number) > 0);
+    const running = occupancy.running ?? 0;
+    if (!free.length || running >= target) return;
+    const now = this.clock().getTime();
+    if (now - this.lastFillWake < FILL_WAKE_MS) return;
+    this.lastFillWake = now;
+    const text = `Idle capacity: ${free.map(([k, n]) => `${k} ${n as number} free`).join(", ")}; you run ${running} of a target ${target} worker(s). Take the next steps from your ledger (or the standing queue) and request workers for them.`;
+    this.log(`fill: ${text}`);
+    this.gated("step", () => this.lanes.dispatch("job:fill", { kind: "step_ready", text }, { skipIfBusy: true }));
+  }
+
   /** The ten-minute check of its own ledger: settles what the world settled, wakes for what is ready or stalled. */
   async stallTick(): Promise<void> {
     const rep = await stallCheck(this.ledger, this.world, this.memory, this.cfg.project.stall, this.clock());
     // One item, one lane: what was settled (a merged PR is reported in #sir), what is ready, and own work with no step.
     const todo = this.ledger.steps().filter((x) => x.state === "todo").length;
     this.wakeForWork({ finished: rep.finished, ready: rep.ready, own: await this.ownWork(), queue: await this.queueCandidates(todo) });
+    await this.wakeForFill().catch((e) => this.log(`fill check: ${(e as Error).message}`));
     const lines = rep.stalled.map((s) => `STALLED: ${s.detail}`);
     if (!lines.length) { this.lastStallText = ""; return; }
     const text = `The stall check reports. For each stalled step: act, set waiting with a reason and until, or move it to needs_owner with one question. For an instruction without a task, plan it or decline it.\n${lines.join("\n")}`;

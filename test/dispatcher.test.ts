@@ -316,7 +316,8 @@ describe("lead_workers: a lead's program asks which of its workers run", () => {
   it("lists the workers of that lead, whoever started them, running or ended after agentd stops one; never another lead's", async () => {
     await spawn({ slot: "w1", lead: "lead-a", repos: ["org/repo-a"] });
     await spawn({ slot: "w2", lead: "lead-b", repos: ["org/repo-b"] });
-    const ask = async () => ((await d.handle("lead-lead-a", "lead_workers", {})) as any).result.map((w: any) => [w.name, w.state]);
+    // the reply carries the workers, the free slots per kind and the lead's occupancy (#132)
+    const ask = async () => ((await d.handle("lead-lead-a", "lead_workers", {})) as any).result.workers.map((w: any) => [w.name, w.state]);
     expect(await ask()).toEqual([["w1", "running"]]);
     agentd.running.delete("w1"); // the session vanished: the slot still holds the job, so it is started again
     expect(await ask()).toEqual([["w1", "running"]]);
@@ -444,5 +445,21 @@ describe("a step that publishes needs the owner's approval (#114)", () => {
     const token = approvals.issue("claude", "w1");
     const ok = await spawn({ lead: "lead-a", step: "p1.1", repos: ["org/repo-a"], approval: token });
     expect(ok).toMatchObject({ outcome: "granted" });
+  });
+});
+
+describe("idle capacity is a number the lead can read (#132)", () => {
+  it("reports the free slots per kind it may start, and its own occupancy", async () => {
+    const mem = join(stateDir, "mem-lead-a");
+    mkdirSync(join(mem, "tasks"), { recursive: true });
+    d = new Dispatcher({
+      cfg: parseDispatch(`${BASE}\n[caller.lead-lead-a]\nmay_start = ["claude"]\n[lead.lead-a]\nrepos = ["org/repo-a"]\nmemory = "${mem}"\n`, { home: HOME }),
+      owner, agentd, book: new WorkerBook(stateDir), approvals, home: HOME,
+    });
+    const r = (await d.handle("lead-lead-a", "lead_workers", {})) as any;
+    expect(r.outcome).toBe("granted");
+    // three claude slots, none of them running for this lead: all three are free
+    expect(r.result.capacity).toMatchObject({ claude: 3 });
+    expect(r.result.occupancy).toMatchObject({ running: 0 });
   });
 });

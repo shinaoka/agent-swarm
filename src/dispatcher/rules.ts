@@ -69,15 +69,20 @@ export const slotName = (account: string): string => account.slice(1, account.in
 export function checkSpawn(cfg: DispatchConfig, caller: string, req: SpawnRequest, running: WorkerRecord[]): SpawnDecision {
   const rules = cfg.callers[caller];
   if (!rules) return refuse("unknown_caller", `no rules for caller "${caller}"`);
-  if (typeof req.kind !== "string" || !cfg.kinds[req.kind]) return refuse("unknown_kind", `unknown kind "${String(req.kind)}"`);
+  if (typeof req.kind !== "string" || !cfg.kinds[req.kind]) {
+    // The refusal names the kinds that would work, so the next request does not need a lookup (#132: two unknown_kind and four
+    // unknown_slot refusals in one day, all fixable by printing the list).
+    const allowed = rules.mayStart.length ? rules.mayStart : Object.keys(cfg.kinds);
+    return refuse("unknown_kind", `unknown kind ${JSON.stringify(String(req.kind))}; ${caller} may start: ${allowed.join(", ") || "none"}`);
+  }
   if (!rules.mayStart.includes(req.kind)) return refuse("kind_not_allowed", `${caller} may not start kind ${req.kind} (allowed: ${rules.mayStart.join(", ") || "none"})`);
 
   // The slot: it must exist, belong to this kind's machine, and be free. A refusal names which; there is no other slot tried.
   if (typeof req.slot !== "string" || !WORKER_NAME.test(req.slot)) return refuse("unknown_slot", `"${String(req.slot)}" is not a slot name`);
   const kind = cfg.kinds[req.kind];
   const owner = Object.values(cfg.kinds).find((k) => k.slots.some((s) => slotName(s) === req.slot));
-  if (!owner) return refuse("unknown_slot", `no slot named ${req.slot} in dispatch.toml`);
-  if (owner.name !== kind.name) return refuse("slot_kind_mismatch", `slot ${req.slot} belongs to kind ${owner.name} on machine ${owner.machine}, not to kind ${kind.name} on machine ${kind.machine}`);
+  if (!owner) return refuse("unknown_slot", `no slot named ${req.slot} in dispatch.toml; kind ${kind.name} has: ${kind.slots.map(slotName).join(", ")}`);
+  if (owner.name !== kind.name) return refuse("slot_kind_mismatch", `slot ${req.slot} belongs to kind ${owner.name} on machine ${owner.machine}, not to kind ${kind.name} on machine ${kind.machine}; kind ${kind.name} has: ${kind.slots.map(slotName).join(", ")}`);
   if (running.some((w) => !w.endedAt && w.name === req.slot)) return refuse("slot_busy", `slot ${req.slot} is running a worker`);
 
   // Repositories: an allow-list, not a path rule. Only the lead's own, and its upstream for reading.
