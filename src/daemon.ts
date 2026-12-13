@@ -346,7 +346,11 @@ export class Daemon {
       if (!fromOwner && !asking) {
         const held = this.gate.delay() > 0;
         if (held) {
-          this.gate.hold(lane, item, (l, i) => { if (this.lanes.dispatch(l, i as never, { urgent: false }) === "started") this.lastRunAt.set(l, this.clock().getTime()); });
+          this.gate.hold(lane, item, (batch) => {
+            const text = ["Several things arrived while the run interval was in effect; read them together.", ...batch.map((h) => `- ${h.lane} ${(h.item as { senderId?: string }).senderId ?? ""}: ${String((h.item as { text?: string }).text ?? "").slice(0, 800)}`)].join("\n");
+            const lane2 = "job:batch";
+            if (this.lanes.dispatch(lane2, { kind: "batch", text, senderId: "program" } as never, { urgent: false }) === "started") { this.lastRunAt.set(lane2, this.clock().getTime()); this.gate.noteStart(); }
+          });
           this.cursors.value.handled.push(m.eventId);
           return this.finish(entry);
         }

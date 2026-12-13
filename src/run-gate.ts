@@ -79,8 +79,12 @@ export class RunGate {
     return Math.max(0, this.lastStart + iv - this.o.now());
   }
 
-  /** Hold an item for later, and call `send` when the interval allows it. The held items go in the order they came. */
-  hold(lane: string, item: unknown, send: (lane: string, item: unknown) => void, urgent = false): void {
+  /**
+   * Hold an item for later. When the interval allows, the whole batch goes to **one** run: `sendBatch` receives every held
+   * item and starts a single run that reads them together. Sending them one per lane was the bug of #127's follow-up — wakes
+   * from six threads cost six runs, only bunched together.
+   */
+  hold(lane: string, item: unknown, sendBatch: (batch: Array<{ lane: string; item: unknown }>) => void, urgent = false): void {
     this.held.push({ lane, item, urgent });
     if (this.timer) return;
     const wait = Math.max(1, this.delay(urgent));
@@ -89,8 +93,7 @@ export class RunGate {
     this.timer = setTimeout(() => {
       this.timer = undefined;
       const batch = this.held.splice(0);
-      // The first starts the run; the rest arrive in it, because the lane's inbox takes them between steps.
-      for (const h of batch) send(h.lane, h.item);
+      sendBatch(batch);
     }, wait);
     this.timer.unref?.();
   }

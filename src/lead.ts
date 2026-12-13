@@ -583,7 +583,10 @@ export class LeadDaemon {
       if (!fromOwner && !(kind === "ask" && String(msg.body).includes("?"))) {
         if (this.gate.delay() > 0) {
           const thread = `thread:${root}`;
-          this.gate.hold(thread, item, (lane, it) => { void this.lanes.dispatch(lane, it as never, { urgent: false }); });
+          this.gate.hold(thread, item, (batch) => {
+            const text = ["Several things arrived while the run interval was in effect; read them together, and answer each in its own thread (matrix_send thread=…).", ...batch.map((h) => `- ${h.lane}${(h.item as { senderId?: string }).senderId ? ` from ${(h.item as { senderId?: string }).senderId}` : ""}: ${String((h.item as { text?: string }).text ?? "").slice(0, 800)}`)].join("\n");
+            if (this.lanes.dispatch("job:batch", { kind: "batch", text, senderId: "program" } as never, { urgent: false }) === "started") this.gate.noteStart();
+          });
           this.cursors.value.handled.push(m.eventId);
           return this.finish(entry);
         }

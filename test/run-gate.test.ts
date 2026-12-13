@@ -21,11 +21,15 @@ describe("the minimum interval between runs (#126)", () => {
     const g = new RunGate({ intervalMs: () => 100, now: () => now });
     g.noteStart();
     now = 40;
-    g.hold("thread:a", "one", (lane, item) => sent.push(`${lane}:${item}`));
-    g.hold("thread:b", "two", (lane, item) => sent.push(`${lane}:${item}`));
+    // the batch goes to one run, not one per lane (#127 follow-up)
+    let batches = 0;
+    const take = (batch: Array<{ lane: string; item: unknown }>) => { batches++; for (const h of batch) sent.push(`${h.lane}:${h.item}`); };
+    g.hold("thread:a", "one", take);
+    g.hold("thread:b", "two", take);
     expect(g.heldCount()).toBe(2);
     await new Promise((r) => setTimeout(r, 140));
     expect(sent).toEqual(["thread:a:one", "thread:b:two"]);
+    expect(batches).toBe(1);
     g.stop();
   });
 });
