@@ -16,6 +16,7 @@ import { loadKinds } from "./ledger/kinds.js";
 import { Ledger } from "./ledger/ledger.js";
 import { leadLedgers } from "./ledger/peers.js";
 import { LedgerView } from "./ledger/ledger.js";
+import { RunGate, mayWake, stage, type WakeKind } from "./run-gate.js";
 import { PROBE_EVERY_MS, probeProvider, readHealth, recovered, writeHealth } from "./provider-health.js";
 import { stallCheck } from "./ledger/stall.js";
 import { MatrixPort, Mention } from "./matrix/types.js";
@@ -120,6 +121,8 @@ export class Daemon {
   private threadLog: ThreadLog;
   /** The last time the dispatch lane was given a run: `dispatch_pending` reports it, so a lane that never runs is visible. */
   private lastDispatchRunAt?: string;
+  /** The minimum interval between the superagent's runs and what the day's spend narrows (#126). */
+  private readonly gate: RunGate;
   /** Providers that are listed as unavailable but answered the six-hourly probe: the automatic half of the switch. */
   private usableAgain: string[] = [];
   /** When the current tick started, so a lock that outlives the deadline is taken over rather than obeyed. */
@@ -157,6 +160,10 @@ export class Daemon {
     this.memory.onGitError = (m) => this.log(m);
     this.ledger = new Ledger(o.memoryDir, this.clock, { scope: "sa", kinds: loadKinds(o.configDir), peers: leadLedgers(o.configDir, this.cfg.project.name, o.leadMemory, o.memoryDir) });
     this.cursors = cursorState(o.stateDir);
+    this.gate = new RunGate({
+      intervalMs: () => (this.cfg.project.budget.minIntervalSeconds ?? 600) * 1000,
+      now: () => this.clock().getTime(), log: (m) => this.log(m),
+    });
     this.spend = new Spend(spendState(o.stateDir), this.clock, o.projectStateDir ? { dir: o.projectStateDir, agent: "superagent" } : undefined, (m) => this.log(m), "superagent");
     this.threadLog = new ThreadLog(o.stateDir);
     this.requests = new RequestBook(o.stateDir);
@@ -500,6 +507,19 @@ export class Daemon {
     return { ...(this.lastDispatchRunAt ? { lastRunAt: this.lastDispatchRunAt } : {}), pending: this.requests.pending().length };
   }
 
+  /**
+   * A program wake (not the owner's): the stage narrows it and the interval spaces it (#126). A held wake is sent when the
+   * interval allows it, batched with anything else held by then.
+   */
+  private gatedWake(kind: WakeKind, run: () => unknown): "started" | "held" | "suppressed" {
+    const st = stage(this.spend.cost, this.cfg.project.budget.dailyCost);
+    if (!mayWake(kind, st)) { this.log(`wake ${kind}: suppressed at stage ${st} ($${this.spend.cost.toFixed(2)} of $${this.cfg.project.budget.dailyCost.toFixed(2)} today)`); return "suppressed"; }
+    if (this.gate.delay() > 0) { this.gate.hold(kind, kind, () => { void run(); }); return "held"; }
+    this.gate.noteStart();
+    run();
+    return "started";
+  }
+
   wakeDispatch(reason: string): Dispatch | "coalesced" | "idle" {
     if (!this.requests.pending().length) return "idle";
     // A run that has been holding the lane while a request waits is not a reason to stay silent: the oldest unanswered
@@ -648,7 +668,7 @@ export class Daemon {
     const text = buildDigest(this.ledger, this.memory, stalled);
     if (!text) return;
     this.ledger.digestPosted();
-    this.lanes.dispatch("job:digest", { kind: "digest", text: `Post the morning digest to the owner, new top-level message. Say only what changed overnight, what is stalled, what needs the owner.\n\n${text}` }, { skipIfBusy: true });
+    this.gatedWake("digest", () => this.lanes.dispatch("job:digest", { kind: "digest", text: `Post the morning digest to the owner, new top-level message. Say only what changed overnight, what is stalled, what needs the owner.\n\n${text}` }, { skipIfBusy: true }));
   }
 
   // ---- life cycle ---------------------------------------------------------------

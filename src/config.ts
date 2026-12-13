@@ -56,7 +56,10 @@ export interface AppserviceConfig {
 
 /** The budget fields a lead may override; the others (turns per run) are the project's. */
 export interface LeadBudget {
+  /** The lead's own daily budget in dollars (#126). The day's spend narrows what may wake it; it never silences the owner. */
   dailyCost?: number;
+  /** The least time between two of this lead's runs, in seconds (#126). Falls back to the project's `budget.min_interval_seconds`. */
+  intervalSeconds?: number;
   subagentsPerThreadPerDay?: number;
   toolCallsPerMessage?: number;
   toolSecondsPerMessage?: number;
@@ -105,6 +108,8 @@ export interface ProjectConfig {
     projectDailyCost?: number;
     /** `[budget.lead.<id>]`: what a lead sets differently from the values above. Absent fields fall back to them. */
     lead: Record<string, LeadBudget>;
+  /** The least time between two runs of one agent, in seconds (#126). Owner messages bypass it. */
+  minIntervalSeconds: number;
   };
   /** Hand over when the context reaches this fraction of the model's window. */
   handoverFraction: number;
@@ -384,6 +389,7 @@ export function parseProject(text: string): ProjectConfig {
       // 0 (or a negative) means no ceiling: the owner removed it on 2026-12-09 after the superagent spent its 5 USD cap
       // before noon and answered nothing for the rest of the day.
       dailyCost: t.budget?.daily_cost ?? 20,
+      minIntervalSeconds: t.budget?.min_interval_seconds ?? 600,
       subagentsPerThreadPerDay: t.budget?.subagents_per_thread_per_day ?? 5,
       ...(t.budget?.project_daily_cost !== undefined ? { projectDailyCost: budgetNumber(t.budget.project_daily_cost, "budget.project_daily_cost") } : {}),
       lead: parseLeadBudgets(t.budget?.lead),

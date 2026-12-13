@@ -24,6 +24,7 @@ import { defaultResolveModel } from "./daemon.js";
 import { leadPrompt } from "./prompt.js";
 import { resolveWithPlan } from "./model.js";
 import { relayedFrom } from "./matrix/relay.js";
+import { RunGate, mayWake, stage, type WakeKind } from "./run-gate.js";
 import { InboundItem, executeRun, mentionToRun } from "./run.js";
 import { costFnFor } from "./cost.js";
 import { buildContext, memoryText } from "./session.js";
@@ -229,6 +230,8 @@ export class LeadDaemon {
   private ownerEventIds = new Set<string>();
   /** Owner decisions the superagent relayed into this room: the owner's event id, and the relay message that carried it. */
   private relayedOwner = new Map<string, { relay: string; at: string }>();
+  /** The minimum interval between this lead's runs (#126): a lead that runs every two minutes pays for its whole context twice. */
+  private readonly gate: RunGate;
   /** The superagent's Matrix id (the project's account), before this lead's own account replaces it in `cfg`. */
   private superagentId: string;
 
@@ -278,6 +281,10 @@ export class LeadDaemon {
       return r ? { time: this.clock().toISOString(), body: r.at } : undefined;
     };
     this.cursors = cursorState(o.stateDir);
+    this.gate = new RunGate({
+      intervalMs: () => (leadBudget(this.cfg.project, this.lead.id) as { intervalSeconds?: number }).intervalSeconds ?? this.cfg.project.budget.minIntervalSeconds * 1000,
+      now: () => this.clock().getTime(), log: (m) => this.log(m),
+    });
     this.spend = new Spend(spendState(o.stateDir), this.clock, o.projectStateDir ? { dir: o.projectStateDir, agent: `lead-${o.lead}` } : undefined, (m) => this.log(m), `lead-${o.lead}`);
     this.threadLog = new ThreadLog(o.stateDir);
     this.guard = new SendGuard({ clock: this.clock });
@@ -332,6 +339,22 @@ export class LeadDaemon {
    * `job:work`, so a woken lead is one run that decides what to do; a lane per step would start N unordered runs,
    * each able to ask for a worker. A step that does not exist or is finished is not woken for.
    */
+  /**
+   * Every wake that is not the owner's goes through here (issue #126): the day's spend against this lead's budget decides
+   * which kinds may wake it, and the minimum interval holds the rest until a run is allowed. The owner's own messages and a
+   * direct reply do not come through here at all — they are the ones the budget must never silence.
+   */
+  private gated(kind: WakeKind, run: () => Dispatch | "ignored"): Dispatch | "ignored" | "held" {
+    const own = leadBudget(this.cfg.project, this.lead.id);
+    const budget = own.dailyCost;
+    const s = stage(this.spend.cost, budget ?? 0);
+    if (!mayWake(kind, s)) { this.log(`wake ${kind}: suppressed at stage ${s} ($${this.spend.cost.toFixed(2)} of $${(budget ?? 0).toFixed(2)} today)`); return "ignored"; }
+    const wait = this.gate.delay(false);
+    if (wait > 0) { this.gate.hold(kind, kind, () => { void run(); }); return "held"; }
+    this.gate.noteStart();
+    return run();
+  }
+
   wakeForStep(stepId: string, reason: StepWakeReason | "stalled", detail?: string): Dispatch | "ignored" {
     const s = this.ledger.step(stepId);
     if (!s || s.state === "done" || s.state === "dropped") return "ignored";
@@ -417,13 +440,17 @@ export class LeadDaemon {
   }
 
   /** One of its workers finished or died. The program knows it; the lead decides what follows. */
-  wakeForWorker(worker: string, event: "finished" | "died", detail = ""): Dispatch {
+  wakeForWorker(worker: string, event: "finished" | "died", detail = ""): Dispatch | "held" {
+    return this.gated("worker", () => this.lanes.dispatch("job:worker-events", { kind: "worker_event", text: `Worker ${worker} ${event}.${detail ? `\n${detail}` : ""}`, senderId: "program" })) as Dispatch | "held";
+  }
+
+  private wakeForWorkerUngated(worker: string, event: "finished" | "died", detail = ""): Dispatch {
     return this.lanes.dispatch("job:worker-events", { kind: "worker_event", text: `Worker ${worker} ${event}.${detail ? `\n${detail}` : ""}`, senderId: "program" });
   }
 
   /** A job of this lead has something to say: the job's id and the text (the prompt and the difference, or a subagent's result). It wakes the lead in the job's own lane. */
-  wakeForPatrol(gate: string, diff: string): Dispatch {
-    return this.lanes.dispatch(`job:${gate}`, { kind: "patrol_diff", text: `(${gate})\n${diff}`, senderId: "program" });
+  wakeForPatrol(gate: string, diff: string): Dispatch | "held" {
+    return this.gated("patrol", () => this.lanes.dispatch(`job:${gate}`, { kind: "patrol_diff", text: `(${gate})\n${diff}`, senderId: "program" })) as Dispatch | "held";
   }
 
   /** The ten-minute check of its own ledger: settles what the world settled, wakes for what is ready or stalled. */
