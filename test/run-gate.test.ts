@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { RunGate, mayWake, stage } from "../src/run-gate.js";
+import { RunGate, mayWake, stage, trickleAllowed } from "../src/run-gate.js";
 
 describe("the minimum interval between runs (#126)", () => {
   it("holds a non-urgent wake until the interval has passed, and never holds the owner", () => {
@@ -45,5 +45,18 @@ describe("the daily budget narrows instead of stopping (#126)", () => {
     expect(mayWake("worker", 80)).toBe(true);
     expect(mayWake("worker", 100)).toBe(false);
     expect(mayWake("stall", 80)).toBe(false);
+  });
+});
+
+describe("a spent day slows down, it does not freeze (#126)", () => {
+  it("lets one program wake an hour through at the last stage, and always the owner", () => {
+    // spent: only the trickle
+    expect(trickleAllowed("dispatch", 100, 0, 3_600_000)).toBe(false);
+    expect(trickleAllowed("dispatch", 100, 3_600_000, 3_600_000)).toBe(true);
+    expect(trickleAllowed("owner", 100, 0, 3_600_000)).toBe(true);
+    expect(trickleAllowed("reply", 100, 0, 3_600_000)).toBe(true);
+    // below the last stage the stage rule decides, not the trickle
+    expect(trickleAllowed("digest", 60, 0, 3_600_000)).toBe(false);
+    expect(trickleAllowed("worker", 80, 0, 3_600_000)).toBe(true);
   });
 });

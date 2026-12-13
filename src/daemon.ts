@@ -16,7 +16,7 @@ import { loadKinds } from "./ledger/kinds.js";
 import { Ledger } from "./ledger/ledger.js";
 import { leadLedgers } from "./ledger/peers.js";
 import { LedgerView } from "./ledger/ledger.js";
-import { RunGate, mayWake, stage, type WakeKind } from "./run-gate.js";
+import { RunGate, mayWake, stage, trickleAllowed, type WakeKind } from "./run-gate.js";
 import { PROBE_EVERY_MS, probeProvider, readHealth, recovered, writeHealth } from "./provider-health.js";
 import { stallCheck } from "./ledger/stall.js";
 import { MatrixPort, Mention } from "./matrix/types.js";
@@ -523,9 +523,15 @@ export class Daemon {
    */
   private gatedWake(kind: WakeKind, run: () => unknown): "started" | "held" | "suppressed" {
     const st = stage(this.spend.cost, this.cfg.project.budget.dailyCost);
-    if (!mayWake(kind, st)) { this.log(`wake ${kind}: suppressed at stage ${st} ($${this.spend.cost.toFixed(2)} of $${this.cfg.project.budget.dailyCost.toFixed(2)} today)`); return "suppressed"; }
+    const trickle = (this.cfg.project.budget.trickleSeconds ?? 3600) * 1000;
+    if (!trickleAllowed(kind, st, this.gate.sinceProgram(), trickle)) {
+      this.log(`wake ${kind}: suppressed at stage ${st} ($${this.spend.cost.toFixed(2)} of $${this.cfg.project.budget.dailyCost.toFixed(2)} today)`);
+      return "suppressed";
+    }
+    if (st >= 100) this.log(`wake ${kind}: the day's budget is spent; the hourly trickle lets this one through`);
     if (this.gate.delay() > 0) { this.gate.hold(kind, kind, () => { void run(); }); return "held"; }
     this.gate.noteStart();
+    this.gate.noteProgram();
     run();
     return "started";
   }

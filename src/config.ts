@@ -110,6 +110,8 @@ export interface ProjectConfig {
     lead: Record<string, LeadBudget>;
   /** The least time between two runs of one agent, in seconds (#126). Owner messages bypass it. */
   minIntervalSeconds: number;
+  /** At the last budget stage, one program wake an hour still goes through, so a spent day does not freeze the swarm (#126). */
+  trickleSeconds?: number;
   };
   /** Hand over when the context reaches this fraction of the model's window. */
   handoverFraction: number;
@@ -390,6 +392,7 @@ export function parseProject(text: string): ProjectConfig {
       // before noon and answered nothing for the rest of the day.
       dailyCost: t.budget?.daily_cost ?? 20,
       minIntervalSeconds: t.budget?.min_interval_seconds ?? 600,
+      trickleSeconds: t.budget?.trickle_seconds ?? 3600,
       subagentsPerThreadPerDay: t.budget?.subagents_per_thread_per_day ?? 5,
       ...(t.budget?.project_daily_cost !== undefined ? { projectDailyCost: budgetNumber(t.budget.project_daily_cost, "budget.project_daily_cost") } : {}),
       lead: parseLeadBudgets(t.budget?.lead),

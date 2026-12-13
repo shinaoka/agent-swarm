@@ -32,6 +32,18 @@ export function mayWake(kind: WakeKind, s: Stage): boolean {
   return true;
 }
 
+/**
+ * At the last stage the day's budget is spent, and the swarm must not freeze: one **program** wake an hour still goes through,
+ * so dispatch and a worker that ended keep moving slowly, while the digest, the patrols and the agent-to-agent chatter wait for
+ * tomorrow. The owner and a direct reply are never treated as a program wake (#126: a flat cap that silenced the owner was
+ * removed on 2026-12-09, and this must not reintroduce it).
+ */
+export function trickleAllowed(kind: WakeKind, s: Stage, sinceLastProgramMs: number, trickleMs: number): boolean {
+  if (kind === "owner" || kind === "reply") return true;
+  if (s < 100) return mayWake(kind, s);
+  return sinceLastProgramMs >= trickleMs;
+}
+
 export interface GateOptions {
   /** The least time between two runs of this agent. 0 disables the gate. */
   intervalMs: () => number;
@@ -45,6 +57,8 @@ export interface GateOptions {
  */
 export class RunGate {
   private lastStart = 0;
+  /** When a program wake (not the owner's) last started a run: the trickle at the last stage counts from here. */
+  private lastProgram = 0;
   /** Items held for the interval: the lane they belong to and when they came, so the oldest is sent first. */
   private held: Array<{ lane: string; item: unknown; urgent?: boolean }> = [];
   private timer?: ReturnType<typeof setTimeout>;
@@ -52,6 +66,10 @@ export class RunGate {
 
   /** Mark a run as started now: the interval counts from here. */
   noteStart(at = this.o.now()): void { this.lastStart = at; }
+  /** Mark a program wake's run: the trickle at the last stage counts from here. */
+  noteProgram(at = this.o.now()): void { this.lastProgram = at; }
+  /** How long since the last program run started (a trickle at the last stage). */
+  sinceProgram(at = this.o.now()): number { return at - this.lastProgram; }
 
   /** The wait before a run may start: 0 means now. An urgent item (the owner) never waits. */
   delay(urgent = false): number {

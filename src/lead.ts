@@ -24,7 +24,7 @@ import { defaultResolveModel } from "./daemon.js";
 import { leadPrompt } from "./prompt.js";
 import { resolveWithPlan } from "./model.js";
 import { relayedFrom } from "./matrix/relay.js";
-import { RunGate, mayWake, stage, type WakeKind } from "./run-gate.js";
+import { RunGate, mayWake, stage, trickleAllowed, type WakeKind } from "./run-gate.js";
 import { InboundItem, executeRun, mentionToRun } from "./run.js";
 import { costFnFor } from "./cost.js";
 import { buildContext, memoryText } from "./session.js";
@@ -348,10 +348,16 @@ export class LeadDaemon {
     const own = leadBudget(this.cfg.project, this.lead.id);
     const budget = own.dailyCost;
     const s = stage(this.spend.cost, budget ?? 0);
-    if (!mayWake(kind, s)) { this.log(`wake ${kind}: suppressed at stage ${s} ($${this.spend.cost.toFixed(2)} of $${(budget ?? 0).toFixed(2)} today)`); return "ignored"; }
+    const trickle = (this.cfg.project.budget.trickleSeconds ?? 3600) * 1000;
+    if (!trickleAllowed(kind, s, this.gate.sinceProgram(), trickle)) {
+      this.log(`wake ${kind}: suppressed at stage ${s} ($${this.spend.cost.toFixed(2)} of $${(budget ?? 0).toFixed(2)} today)`);
+      return "ignored";
+    }
+    if (s >= 100) this.log(`wake ${kind}: the day's budget is spent; the hourly trickle lets this one through`);
     const wait = this.gate.delay(false);
     if (wait > 0) { this.gate.hold(kind, kind, () => { void run(); }); return "held"; }
     this.gate.noteStart();
+    this.gate.noteProgram();
     return run();
   }
 
