@@ -130,7 +130,11 @@ export type MergeMethod = "merge" | "squash" | "rebase";
 
 /** Where a login stands relative to a repository; `outside` is the only class that asks the owner (issue #64). */
 export interface ContributorClass {
-  class: "owner" | "member" | "prior-contributor" | "outside";
+  /**
+   * `unreadable`: the membership could not be read (a 403, a rate limit, a network failure) and no merged PR turned up. It is
+   * **not** `outside` — saying that turns a member into an outsider and lets `pr_merge` merge on the wrong ground (#138).
+   */
+  class: "owner" | "member" | "prior-contributor" | "outside" | "unreadable";
   login: string;
   repo: string;
   /** What decided it: the API that answered, in words the agent can repeat. */
@@ -412,12 +416,16 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
     // 204 means a member. 404 means "not a member" **or** "this token cannot see the membership" (a private membership
     // needs read:org), and the two must not be confused: only 204 is authoritative.
     let member: "yes" | "no" | "unknown" = "unknown";
+    let membership = "";
     try {
       await this.gh(["api", `orgs/${org}/members/${encodeURIComponent(login)}`, "--silent"]);
       member = "yes";
     } catch (e) {
       const msg = (e as Error).message ?? "";
+      // 404 is "not a member, or a private membership this token cannot see". Everything else — a 403, a rate limit, a
+      // network error — is *unreadable*, and must never be reported as `outside` (#138).
       member = /HTTP 404|Not Found/.test(msg) ? "no" : "unknown";
+      if (member === "unknown" && /rate limit|HTTP 403|forbidden/i.test(msg)) membership = `the membership could not be read: ${msg.split("\n")[0].slice(0, 120)}`;
     }
     if (member === "yes") return { class: "member", login, repo, evidence: `orgs/${org}/members/${login} answered 204` };
     // Merged PRs across the organisation (`is:pr`, not `type:pr`: the search API ignores the latter, which is why it
@@ -436,7 +444,8 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
       if (merged > 0) return { class: "prior-contributor", login, repo, evidence: `${merged} merged PR(s) matched ${where}` };
     } catch { /* the search failed too: say what is unknown rather than guessing "outside" */ }
     if (member === "no") return { class: "outside", login, repo, evidence: `not a member of ${org} and no merged PR there` };
-    return { class: "outside", login, repo, evidence: `the membership of ${login} in ${org} could not be read (the token needs read:org) and no merged PR was found; treated as outside` };
+    // Unreadable is its own answer: the caller must treat it as "ask, do not assume" (#138).
+    return { class: "unreadable", login, repo, evidence: `${membership || `the membership of ${login} in ${org} could not be read`}, and no merged PR was found; this is not an answer, ask the owner or retry later` };
   }
 
   async isOutsideContributor(repo: string, login: string) {

@@ -489,3 +489,15 @@ describe("the dispatcher chooses the slot when none is asked (#134)", () => {
     expect(String(all.message)).toContain("w1, w2, w3");
   });
 });
+
+describe("a details file is inlined for a slot on another host (#137)", () => {
+  it("replaces the Mac path with the text", async () => {
+    const { withLeadDetails } = await import("../src/dispatcher/dispatcher.js");
+    const dir = tmp();
+    const file = join(dir, "brief.md");
+    writeFileSync(file, "# The brief\n\nDo the thing.");
+    const out = withLeadDetails(`Fix the flaky test.\n\ndetails: ${file}`, undefined, undefined);
+    expect(out).toContain("Do the thing.");
+    expect(out).not.toContain("details:");
+  });
+});

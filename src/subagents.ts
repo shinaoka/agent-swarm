@@ -148,7 +148,11 @@ export class SubagentRunner implements SubagentStarter {
             // The shared predicate: a comment counts only with both lines (Verdict + Head reviewed), so a status report
             // that mentions the head and the word "approve" no longer blocks the real verdict (#72).
             const at = verdictAtHead(head, { comments, reviews: (pr?.reviews ?? []) as any, recorded: verdicts as any });
-            if (at) throw new Error(`refused: ${a.repo}#${a.pr} already has a verdict at this head (${head.slice(0, 8)}): ${at.by} (${at.source}, ${at.kind}). Posting a second one confuses the merge gate and the author; if the head moved, review the new one.`);
+            // A comment is not a review: it moves no label, so `pr_merge` still refuses the head for `xreview:requested`. Refusing
+            // here as well leaves the head with no agent-reachable merge path at all (#139), so a comment is superseded and only
+            // a review or a recorded verdict blocks the second one.
+            if (at && at.source !== "comment") throw new Error(`refused: ${a.repo}#${a.pr} already has a verdict at this head (${head.slice(0, 8)}): ${at.by} (${at.source}, ${at.kind}). Posting a second one confuses the merge gate and the author; if the head moved, review the new one.`);
+            if (at) this.d.log?.(`review_post: a comment verdict by ${at.by} at ${head.slice(0, 8)} is superseded by this review (a comment moves no label, so the merge gate could not otherwise open)`);
           }
           const body = `${p.body}\n\n— AI-generated review (subagent ${id})`;
           try {

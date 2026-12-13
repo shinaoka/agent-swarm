@@ -547,6 +547,18 @@ export class Dispatcher {
  * Idempotent: a brief that already quotes the file is returned unchanged.
  */
 export function withLeadDetails(brief: string, memory: string | undefined, step: string | undefined): string {
+  // A `details:` path is a path on the machine that wrote the request — the Mac — and a slot on another host cannot read it
+  // (#137). The dispatcher runs where the file is, so it inlines the text and the worker gets the brief, not a pointer.
+  const inline = (text: string): string => {
+    const m = /^\s*details:\s*(\S+)\s*$/m.exec(text);
+    if (!m) return text;
+    try {
+      const body = readFileSync(m[1], "utf8").trim();
+      if (!body) return text;
+      return text.replace(m[0], `## The lead's full instructions (${m[1].split("/").pop()})\n${body}`);
+    } catch { return text; }
+  };
+  brief = inline(brief);
   if (!memory || !step || brief.includes("## The lead's full instructions")) return brief;
   try {
     const file = readdirSync(join(memory, "reports")).filter((f) => f.startsWith(`${step}-`) && f.endsWith(".md")).sort().pop();

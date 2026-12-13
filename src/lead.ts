@@ -811,6 +811,8 @@ export class LeadDaemon {
         reopen: (r, k, n) => this.gh.reopen(r, k, n),
         // Read-only, and about the author rather than the PR: the merge gate asks whether the author is an insider.
         isOutsideContributor: (r, l) => this.gh.isOutsideContributor?.(r, l) ?? Promise.resolve(false),
+        // The class itself, so a merge can refuse when the membership could not be read (#138).
+        contributorClass: (r, l) => this.gh.contributorClass?.(r, l) ?? Promise.resolve({ class: "unreadable" as const, login: l, repo: r, evidence: "this program cannot read memberships" }),
         approveRun: (r, id) => this.gh.approveRun?.(r, id) ?? Promise.reject(new Error("this program cannot approve runs")),
         prEvents: (r, n) => this.gh.prEvents?.(r, n) ?? Promise.resolve([]),
         commitDate: (r, sha) => this.gh.commitDate?.(r, sha) ?? Promise.resolve(""),

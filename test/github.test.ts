@@ -224,3 +224,25 @@ describe("a ci_green at a ref with no push run (#112)", () => {
     expect(await gh.latestRun("org/repo", "other", "CI_rs")).toBeUndefined();
   });
 });
+
+describe("an unreadable membership is not an outsider (#138)", () => {
+  it("answers unreadable when the membership call fails for a reason other than 404", async () => {
+    const gh = new GhCli(1000, async (args) => {
+      if (args[1]?.includes("/members/")) throw new Error("Command failed: gh api orgs/org/members/x — HTTP 403: rate limit exceeded");
+      if (args[1]?.startsWith("search/issues")) return JSON.stringify({ total_count: 0 });
+      return "{}";
+    });
+    const r = await gh.contributorClass("org/repo", "someone");
+    expect(r.class).toBe("unreadable");
+    expect(r.evidence).toMatch(/could not be read/);
+  });
+
+  it("still answers outside for a 404 with no merged PR", async () => {
+    const gh = new GhCli(1000, async (args) => {
+      if (args[1]?.includes("/members/")) throw new Error("Command failed: gh api … HTTP 404: Not Found");
+      if (args[1]?.startsWith("search/issues")) return JSON.stringify({ total_count: 0 });
+      return "{}";
+    });
+    expect((await gh.contributorClass("org/repo", "someone")).class).toBe("outside");
+  });
+});
