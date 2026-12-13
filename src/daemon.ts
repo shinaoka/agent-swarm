@@ -341,6 +341,16 @@ export class Daemon {
       // messages are never held.
       // A question is never held: the colleague is waiting for it.
       const asking = /\?/.test(msg.body);
+      // The gate first: an agent's message is program-to-program traffic and waits out the interval with everything else. Only
+      // the owner (and a question from a colleague, which someone is waiting on) skips it (#127).
+      if (!fromOwner && !asking) {
+        const held = this.gate.delay() > 0;
+        if (held) {
+          this.gate.hold(lane, item, (l, i) => { if (this.lanes.dispatch(l, i as never, { urgent: false }) === "started") this.lastRunAt.set(l, this.clock().getTime()); });
+          this.cursors.value.handled.push(m.eventId);
+          return this.finish(entry);
+        }
+      }
       const wait = fromOwner || asking ? 0 : this.coalesceFor(lane);
       if (wait > 0) {
         this.log(`mention ${m.eventId}: held ${Math.round(wait / 1000)}s to read it with the next report`);
@@ -348,7 +358,7 @@ export class Daemon {
         this.cursors.value.handled.push(m.eventId);
         return this.finish(entry);
       }
-      if (this.lanes.dispatch(lane, item, { urgent: fromOwner }) === "started") this.lastRunAt.set(lane, this.clock().getTime());
+      if (this.lanes.dispatch(lane, item, { urgent: fromOwner }) === "started") { this.lastRunAt.set(lane, this.clock().getTime()); this.gate.noteStart(); }
     } catch (e) {
       // Still pending: the cursor does not move past it, and it is tried again with a growing delay.
       // (After a restart the persisted cursor is before it, so the feed returns it again.)
@@ -531,7 +541,9 @@ export class Daemon {
     this.dispatchWake = true;
     this.dispatchSeen = new Set(this.requests.pending().map((r) => r.id));
     this.lastDispatchRunAt = this.clock().toISOString();
-    return this.lanes.dispatch(DISPATCH_LANE, { kind: "dispatch", text: `Worker requests are waiting (${reason}). Take them all at once, most urgent first, and answer every one.\n${this.requests.pending().map((r) => describeRequest(r, this.cfg.project.timezone)).join("\n")}` });
+    const text = `Worker requests are waiting (${reason}). Take them all at once, most urgent first, and answer every one.\n${this.requests.pending().map((r) => describeRequest(r, this.cfg.project.timezone)).join("\n")}`;
+    const r = this.gatedWake("dispatch", () => this.lanes.dispatch(DISPATCH_LANE, { kind: "dispatch", text }));
+    return r === "started" ? "started" : r === "held" ? "queued" : "idle";
   }
 
   /** A worker ended: waiting requests may now be satisfiable. The entry point of the program's worker events. */
@@ -659,7 +671,7 @@ export class Daemon {
       this.lastStallText.set(lane, text);
       const stalled = lines.some((l) => l.startsWith("STALLED"));
       if (lane === DISPATCH_LANE) { this.dispatchWake = true; this.dispatchSeen = new Set(this.requests.pending().map((r) => r.id)); }
-      this.lanes.dispatch(lane, { kind: lane === DISPATCH_LANE ? "dispatch" : stalled ? "stall" : "step_ready", text: (lane === DISPATCH_LANE ? "The stall check reports worker requests without a proper answer. Answer each now (dispatch_answer), after taking every pending request:\n" : stalled ? "The stall check reports. For each stalled step: act, set waiting with a reason and until, or move it to needs_owner with one question.\n" : "") + text });
+      this.gatedWake(lane === DISPATCH_LANE ? "dispatch" : stalled ? "stall" : "step", () => this.lanes.dispatch(lane, { kind: lane === DISPATCH_LANE ? "dispatch" : stalled ? "stall" : "step_ready", text: (lane === DISPATCH_LANE ? "The stall check reports worker requests without a proper answer. Answer each now (dispatch_answer), after taking every pending request:\n" : stalled ? "The stall check reports. For each stalled step: act, set waiting with a reason and until, or move it to needs_owner with one question.\n" : "") + text }));
     }
   }
 

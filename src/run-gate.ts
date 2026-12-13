@@ -16,7 +16,7 @@ export function stage(spent: number, budget: number): Stage {
   return pct >= 100 ? 100 : pct >= 80 ? 80 : pct >= 60 ? 60 : 0;
 }
 /** What kind of wake it is: who asked, and what it would cost to answer. */
-export type WakeKind = "owner" | "reply" | "worker" | "step" | "dispatch" | "stall" | "digest" | "patrol" | "schedule";
+export type WakeKind = "owner" | "reply" | "agent" | "worker" | "step" | "dispatch" | "stall" | "digest" | "patrol" | "schedule";
 
 /**
  * May a wake of this kind start a run at `s`? The owner and a direct reply always may; a schedule, a patrol, a stall report and
@@ -25,6 +25,8 @@ export type WakeKind = "owner" | "reply" | "worker" | "step" | "dispatch" | "sta
 export function mayWake(kind: WakeKind, s: Stage): boolean {
   if (kind === "owner" || kind === "reply") return true;
   if (s >= 100) return false;
+  // Above 80% the program's own decisions and a worker that ended still matter; another agent's message and a step becoming
+  // ready wait for the next day (#121, #127).
   if (s >= 80) return kind === "worker" || kind === "dispatch";
   if (s >= 60) return kind !== "digest" && kind !== "patrol" && kind !== "schedule";
   return true;

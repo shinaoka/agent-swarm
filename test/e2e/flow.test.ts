@@ -163,6 +163,7 @@ as_token_env = "SA_AS"
 hs_token_env = "SA_HS"
 [budget]
 tool_calls_per_message = 8
+min_interval_seconds = 0
 `,
       "leads/a.toml": `name = "lead-a"\nrepos = ["org/repo"]\nmodel = "faux/m"\naskers = ["${SA}"]\nwork_room = "${WORK}"\nlisten = "127.0.0.1:0"\n`,
     });

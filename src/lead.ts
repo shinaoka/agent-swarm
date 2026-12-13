@@ -355,7 +355,11 @@ export class LeadDaemon {
     return run();
   }
 
-  wakeForStep(stepId: string, reason: StepWakeReason | "stalled", detail?: string): Dispatch | "ignored" {
+  wakeForStep(stepId: string, reason: StepWakeReason | "stalled", detail?: string): Dispatch | "ignored" | "held" {
+    return this.gated("step", () => this.wakeForStepNow(stepId, reason, detail)) as Dispatch | "ignored" | "held";
+  }
+
+  private wakeForStepNow(stepId: string, reason: StepWakeReason | "stalled", detail?: string): Dispatch | "ignored" {
     const s = this.ledger.step(stepId);
     if (!s || s.state === "done" || s.state === "dropped") return "ignored";
     const why = reason === "stalled" ? "" : STEP_WAKE_TEXT[reason];

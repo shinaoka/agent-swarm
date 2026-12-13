@@ -26,6 +26,9 @@ owner_room = "!owner:x"
 work_room = "!work:x"
 [budget]
 tool_calls_per_message = 6
+# The minimum interval between an agent's runs has its own test (test/run-gate.test.ts): these tests are about what a message
+# does, so they run without the gate.
+min_interval_seconds = 0
 `);
   writeFileSync(join(dir, "rules", "r.md"), "R1. Be brief.\n");
   writeFileSync(join(dir, "subagents", "reviewer.toml"), `role = "Review a PR."
