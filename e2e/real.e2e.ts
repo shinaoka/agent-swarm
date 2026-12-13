@@ -145,6 +145,8 @@ as_token_env = "SA_AS"
 hs_token_env = "SA_HS"
 [budget]
 tool_calls_per_message = 8
+# The e2e scenarios are about what a message does, in seconds, not about the ten-minute interval (test/run-gate.test.ts).
+min_interval_seconds = 0
 `,
       "leads/a.toml": `name = "lead-a"\nrepos = ["org/repo"]\nmodel = "faux/m"\naskers = ["${SA}"]\nwork_room = "${WORK}"\nlisten = "127.0.0.1:${ports.lead}"\n`,
     });
