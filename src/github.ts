@@ -302,8 +302,13 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
    * the rest is kept for the error, so a failure says what the output was.
    */
   private ghJson = async (args: string[]) => parseFirstJson(await this.gh(args), `gh ${args.slice(0, 2).join(" ")}`);
-  async pr(repo: string, n: number) { return toPr(repo, await this.ghJson(["pr", "view", String(n), "-R", checkRepo(repo), "--json", PR_FIELDS])); }
-  async issue(repo: string, n: number) { return toIssue(repo, await this.ghJson(["issue", "view", String(n), "-R", checkRepo(repo), "--json", ISSUE_FIELDS])); }
+  /** A number below 1 cannot name a PR or an issue: the call would fail, and a check makes it every tick (#130). */
+  private static num(n: number, what: string) {
+    if (!Number.isInteger(n) || n < 1) throw new Error(`${what} number must be a positive integer, not ${JSON.stringify(n)}`);
+    return String(n);
+  }
+  async pr(repo: string, n: number) { return toPr(repo, await this.ghJson(["pr", "view", GhCli.num(n, "PR"), "-R", checkRepo(repo), "--json", PR_FIELDS])); }
+  async issue(repo: string, n: number) { return toIssue(repo, await this.ghJson(["issue", "view", GhCli.num(n, "issue"), "-R", checkRepo(repo), "--json", ISSUE_FIELDS])); }
   async listOpen(repo: string) {
     const [prs, issues] = await Promise.all([
       this.ghJson(["pr", "list", "-R", checkRepo(repo), "--state", "open", "--limit", "100", "--json", PR_FIELDS]),
