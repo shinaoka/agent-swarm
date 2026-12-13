@@ -862,3 +862,15 @@ describe("the compact reads of #128", () => {
     expect(out.length).toBeLessThan(9_500);
   });
 });
+
+describe("a verdict at the head outranks a lingering request label (#140)", () => {
+  it("merges when a verdict comment names the head although xreview:requested is still set", async () => {
+    const ctx = leadCtx({ merges: { merge: async () => "merged" } });
+    const gh = ctx.gh as unknown as FakeGh;
+    (gh as any).protection = async () => ({ requiredChecks: [], requiredApprovals: 0, conversationResolution: false });
+    (gh as any).issueKind = async () => "pr";
+    gh.prs.set(167, { number: 167, author: "shinaoka", labels: ["xreview:requested"], headSha: "5e2ce737", reviewHeads: ["5e2ce737"], reviews: [] } as any);
+    gh.comments.set(167, [{ author: "shinaoka", at: "2026-12-13T17:55:25Z", body: "Verdict: APPROVE 5e2ce737\nBlocking: 0\nHead reviewed: 5e2ce737" }]);
+    expect((await callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 167 })).content[0].text).toBe("merged");
+  });
+});

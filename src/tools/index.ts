@@ -768,8 +768,11 @@ const prMerge = (ctx: LeadContext) =>
         const record = comments.find((c) => /ci-override/i.test(c.body) && /\b(missing|red|required|failing|check)\b/i.test(c.body) && /\b(because|since|reason|why)\b/i.test(c.body));
         if (!record) throw new Error(`refused: ${a.repo}#${a.number} carries ci-override without a comment that names the missing required check and the reason. One comment, then merge: the label alone leaves no audit trail.`);
       }
-      if (labels.has("xreview:requested") && !labels.has("xreview:done")) {
-        throw new Error(`refused: ${a.repo}#${a.number} still carries xreview:requested: the cross-provider review is not done. Ask for it, then merge after the verdict.`);
+      // Computed here as well as below: the label gate needs it, and the same predicate answers both questions.
+      const vComments = await ctx.gh.issueComments?.(a.repo, a.number).catch(() => []) ?? [];
+      const headVerdict = verdictAtHead(pr.headSha, { comments: vComments as any, reviews: (pr.reviews ?? []) as any, recorded: ctx.ledger.verdicts(a.repo, a.number) as any });
+      if (labels.has("xreview:requested") && !labels.has("xreview:done") && !headVerdict) {
+        throw new Error(`refused: ${a.repo}#${a.number} still carries xreview:requested, and no verdict names this head (${pr.headSha.slice(0, 8)}): the cross-provider review is not done. Ask for it, then merge after the verdict. A verdict comment at the head satisfies this even when the label lingers (this refusal names the label because the verdict was missing, not because the label is authority).`);
       }
       // An outside contributor is someone who has never contributed to the organisation (not a member, no merged PR
       // before). A student or colleague who has contributed is an insider: the review gate above is enough for them.
