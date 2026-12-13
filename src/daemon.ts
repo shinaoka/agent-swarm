@@ -63,7 +63,8 @@ export interface DaemonOptions {
  */
 export function withGrants(w: WorkerPort, onSpawn: (slot: string) => void): WorkerPort {
   return {
-    spawn: async (a) => { const r = await w.spawn(a); onSpawn(a.slot); return r; },
+    // The dispatcher may choose the slot (#134): the answer names it, and that is what the grant records.
+    spawn: async (a) => { const r = await w.spawn(a); const m = /\b([a-z0-9-]+-w\d+)\b/i.exec(String(r)); onSpawn(a.slot ?? m?.[1] ?? ""); return r; },
     list: () => w.list(), tail: (a) => w.tail(a), send: (a) => w.send(a), kill: (a) => w.kill(a),
   };
 }

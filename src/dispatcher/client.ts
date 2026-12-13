@@ -63,7 +63,7 @@ export class DispatcherClient implements WorkerPort {
     });
   }
 
-  async spawn(a: { kind: string; slot: string; repos?: string[]; approval?: string; lead?: string; step?: string; brief?: string }) {
+  async spawn(a: { kind: string; slot?: string; repos?: string[]; approval?: string; lead?: string; step?: string; brief?: string }) {
     const r = await this.call("worker_spawn", a);
     return spawnText(r);
   }

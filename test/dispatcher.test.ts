@@ -463,3 +463,29 @@ describe("idle capacity is a number the lead can read (#132)", () => {
     expect(r.result.occupancy).toMatchObject({ running: 0 });
   });
 });
+
+describe("the dispatcher chooses the slot when none is asked (#134)", () => {
+  it("takes the first free one, skips a busy one, and names the kind's slots in a refusal", async () => {
+    const ask = (over: Record<string, unknown> = {}) => d.handle("superagent", "worker_spawn", { kind: "claude", ...over }) as Promise<any>;
+    const first = await ask();
+    expect(first.outcome).toBe("granted");
+    expect(first.result.name).toBe("w1");
+    // w1 runs a worker now, so the next request takes w2 without being told
+    const second = await ask();
+    expect(second.outcome).toBe("granted");
+    expect(second.result.name).toBe("w2");
+    // an explicit slot still behaves as before, and the refusal names what the kind has
+    const wrong = await ask({ slot: "nope-w9" });
+    expect(wrong).toMatchObject({ outcome: "refused", reason: "unknown_slot" });
+    expect(String(wrong.message)).toContain("w1");
+  });
+
+  it("refuses no_free_slot when every slot of the kind runs a worker", async () => {
+    // the fixture allows two concurrent workers of this kind; three slots free them all
+    const wide = new Dispatcher({ cfg: parseDispatch(BASE.replace("{ claude = 2 }", "{ claude = 3 }"), { home: HOME }), owner, agentd, book: new WorkerBook(tmp()), approvals, home: HOME });
+    for (const slot of ["w1", "w2", "w3"]) expect((await wide.handle("superagent", "worker_spawn", { kind: "claude", slot })) as any).toMatchObject({ outcome: "granted" });
+    const all = await wide.handle("superagent", "worker_spawn", { kind: "claude" }) as any;
+    expect(all).toMatchObject({ outcome: "refused", reason: "no_free_slot" });
+    expect(String(all.message)).toContain("w1, w2, w3");
+  });
+});

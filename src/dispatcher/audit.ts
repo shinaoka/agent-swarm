@@ -12,6 +12,8 @@ export interface AuditLine {
   args: Record<string, unknown>;
   outcome: Outcome;
   reason: string;
+  /** What the refusal said (its first 300 characters): the reason code alone does not name the valid slots (#134). */
+  detail?: string;
 }
 
 /**

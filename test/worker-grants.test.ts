@@ -4,7 +4,7 @@ import type { WorkerPort } from "../src/tools/context.js";
 
 /** A port as the real one is: a class, its methods on the prototype. */
 class ClassPort implements WorkerPort {
-  async spawn(a: { slot: string }) { return `spawned ${a.slot}`; }
+  async spawn(a: { slot?: string }) { return `spawned ${a.slot ?? "chosen"}`; }
   async list() { return "list"; }
   async tail(a: { name: string }) { return `tail ${a.name}`; }
   async send(a: { name: string; text: string }) { return `send ${a.name} ${a.text}`; }

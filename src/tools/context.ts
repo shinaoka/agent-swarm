@@ -10,7 +10,8 @@ import { SendGuard } from "../chatter.js";
 import { Clock } from "../util.js";
 
 export interface WorkerPort {
-  spawn(a: { kind: string; slot: string; repos?: string[]; approval?: string; lead?: string; step?: string; brief?: string }): Promise<string>;
+  /** `slot` absent: the dispatcher chooses the first free slot of the kind and names it in the answer (#134). */
+  spawn(a: { kind: string; slot?: string; repos?: string[]; approval?: string; lead?: string; step?: string; brief?: string }): Promise<string>;
   /** Free slots per kind and this agent's own occupancy, when the port can say (#132). */
   capacity?(): Promise<{ capacity: Record<string, number>; occupancy: { running: number; target?: number } }>;
   list(): Promise<string>;

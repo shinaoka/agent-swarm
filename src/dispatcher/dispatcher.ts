@@ -176,8 +176,13 @@ export class Dispatcher {
   }
 
   private async spawn(caller: string, a: Record<string, unknown>): Promise<Verdict> {
-    const kind = str(a.kind), slot = str(a.slot);
-    if (!kind || !slot) return asVerdict(refuse("bad_request", "worker_spawn needs kind and slot"));
+    const kind = str(a.kind);
+    if (!kind) return asVerdict(refuse("bad_request", "worker_spawn needs kind"));
+    // The slot is the dispatcher's choice unless the caller needs a particular one (#134): picking it by hand was wrong in four
+    // of eighteen requests on 2026-12-13, and each wrong pick cost a run and left a step unstaffed.
+    const asked = str(a.slot);
+    const slot = asked || this.freeSlot(kind);
+    if (!slot) return asVerdict(refuse("no_free_slot", `kind ${kind} on ${this.d.cfg.kinds[kind]?.machine ?? "?"} has no free slot: ${(this.d.cfg.kinds[kind]?.slots ?? []).map((x: string) => x.slice(1, x.indexOf(":"))).join(", ") || "(no slots configured)"} — every one of them runs a worker. Wait for one to end, or kill it with worker_kill.`));
     if (a.lead !== undefined && typeof a.lead !== "string") return asVerdict(refuse("bad_request", "lead must be a string"));
     if (a.repos !== undefined && (!Array.isArray(a.repos) || a.repos.some((r) => typeof r !== "string"))) return asVerdict(refuse("bad_request", "repos must be a list of owner/name"));
     const lead = a.lead as string | undefined;
@@ -434,6 +439,18 @@ export class Dispatcher {
    * What a lead's program asks: which workers work for it, whoever started them. The caller is the lead's own, named
    * `lead-<lead>` after a `[lead.<lead>]` (with its own secret and no right to start anything), and it sees the workers of that lead only.
    */
+  /** The first free slot of `kind`, in dispatch.toml order: the lookup the request check would have done anyway (#134). */
+  private freeSlot(kind: string): string | undefined {
+    const k = this.d.cfg.kinds[kind];
+    if (!k) return undefined;
+    const busy = new Set(this.d.book.list().filter((w) => !w.endedAt).map((w) => w.name));
+    for (const account of k.slots) {
+      const name = account.slice(1, account.indexOf(":"));
+      if (!busy.has(name)) return name;
+    }
+    return undefined;
+  }
+
   private async leadWorkers(caller: string): Promise<Verdict> {
     const lead = caller.startsWith("lead-") ? caller.slice(5) : undefined;
     if (!lead || !this.d.cfg.leads[lead]) return asVerdict(refuse("not_a_lead", `${caller} is not the caller of a configured lead (lead-<name>)`));

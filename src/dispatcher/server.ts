@@ -140,7 +140,11 @@ export class DispatcherServer {
       }
     }
     const outcome: Outcome = v.outcome;
-    this.log({ caller, request: request.slice(0, 40), args: safeArgs(request, args), outcome, reason: v.outcome === "granted" ? (v.reason ?? "ok") : v.reason });
+    this.log({
+      caller, request: request.slice(0, 40), args: safeArgs(request, args), outcome,
+      reason: v.outcome === "granted" ? (v.reason ?? "ok") : v.reason,
+      ...(v.outcome !== "granted" && typeof (v as { message?: string }).message === "string" ? { detail: (v as { message: string }).message.slice(0, 300) } : {}),
+    });
     send(v.outcome === "granted" ? { id, ok: true, result: v.result } : { id, ok: false, reason: v.reason, message: v.message });
   }
 }
