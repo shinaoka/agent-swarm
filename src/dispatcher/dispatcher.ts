@@ -445,9 +445,12 @@ export class Dispatcher {
     const target = undefined as number | undefined;
     // `capacity` is the free slots per kind this lead may start, and `occupancy` is its own count against the target (#132): an
     // idle swarm is then a number the lead reads, not something it discovers an hour later.
+    // A lead starts no worker itself (the superagent places them), so the capacity it needs to see is what the *superagent*
+    // could start: free slots per kind across the whole book, which is the number that says "there is room for more work".
+    const kinds = this.d.cfg.callers.superagent?.mayStart ?? Object.keys(this.d.cfg.kinds);
     const capacity: Record<string, number> = {};
-    for (const k of this.d.cfg.callers[caller]?.mayStart ?? []) {
-      const busy = mineRows.filter((w) => !w.endedAt && w.kind === k).length;
+    for (const k of kinds) {
+      const busy = this.d.book.list().filter((w) => !w.endedAt && w.kind === k).length;
       capacity[k] = Math.max(0, this.d.cfg.kinds[k].slots.length - busy);
     }
     const occupancy = { running: mineRows.filter((w) => !w.endedAt).length, ...(target !== undefined ? { target } : {}) };
