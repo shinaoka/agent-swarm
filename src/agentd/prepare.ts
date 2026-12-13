@@ -363,8 +363,11 @@ function instructions(factsDir: string | null, clones: Clone[]): string {
     "# Instructions for this worker slot",
     "",
     factsDir
-      ? "The cluster's facts (machines, tools, conventions) are in `.agent/facts/` in this directory. They are read-only. Read them before asking anyone about the cluster."
+      ? "The cluster's facts (machines, tools, conventions) are in `.agent/facts/` in this directory. They are read-only. Read them before asking anyone about the cluster, and read `.agent/facts/github.md` before your first `gh` call: the GitHub token is shared by the whole swarm."
       : "No cluster facts were provided for this slot (`.agent/facts/` does not exist). Ask your lead if you need to know about the cluster.",
+    // Not every slot gets the facts, so the one rule that costs the whole swarm when it is missed is written here as well.
+    "Do not poll CI; push and end the turn — the GitHub API quota is shared by every agent, every worker and the owner. `gh pr checks --watch` and `gh run watch` are never run from a slot: one watcher took the quota and every `gh` call in the swarm failed until it reset.",
+    "",
     "",
     ...(clones.length
       ? [

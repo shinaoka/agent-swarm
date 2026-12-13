@@ -484,3 +484,19 @@ describe("the slot's review-post command (#103)", () => {
     expect(out.stderr).toContain("verdict must be");
   });
 });
+
+describe("the standing text of a slot (#135)", () => {
+  it("tells the worker not to poll CI, and names the shared GitHub facts", () => {
+    // a slot with facts: the line that names `github.md` only appears when the facts are there
+    const facts = join(tmp, "facts");
+    mkdirSync(facts, { recursive: true });
+    writeFileSync(join(facts, "github.md"), "# GitHub");
+    prep({ facts });
+    const agents = readFileSync(join(root, "s1", "AGENTS.md"), "utf8");
+    // the rule is read even when the facts are not
+    expect(agents).toContain("Do not poll CI");
+    expect(agents).toContain("gh pr checks --watch");
+    // and the facts file is named where the rule lives
+    expect(agents).toContain(".agent/facts/github.md");
+  });
+});
