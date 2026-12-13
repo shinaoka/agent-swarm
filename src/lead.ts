@@ -282,7 +282,7 @@ export class LeadDaemon {
     };
     this.cursors = cursorState(o.stateDir);
     this.gate = new RunGate({
-      intervalMs: () => (leadBudget(this.cfg.project, this.lead.id) as { intervalSeconds?: number }).intervalSeconds ?? this.cfg.project.budget.minIntervalSeconds * 1000,
+      intervalMs: () => ((leadBudget(this.cfg.project, this.lead.id) as { intervalSeconds?: number }).intervalSeconds ?? this.cfg.project.budget.minIntervalSeconds) * 1000,
       now: () => this.clock().getTime(), log: (m) => this.log(m),
     });
     this.spend = new Spend(spendState(o.stateDir), this.clock, o.projectStateDir ? { dir: o.projectStateDir, agent: `lead-${o.lead}` } : undefined, (m) => this.log(m), `lead-${o.lead}`);
@@ -397,7 +397,12 @@ export class LeadDaemon {
     return queueCandidatesFor({ issues, planned: [...planned], owner: this.cfg.project.github.owner ?? "", want, todo });
   }
 
-  private wakeForWork(w: { finished: Step[]; ready: Step[]; own: OwnWork[]; queue?: string[] }): Dispatch | "ignored" {
+  private wakeForWork(w: { finished: Step[]; ready: Step[]; own: OwnWork[]; queue?: string[] }): Dispatch | "ignored" | "held" {
+    const kind: WakeKind = w.finished.length ? "worker" : w.ready.length ? "step" : "stall";
+    return this.gated(kind, () => this.wakeForWorkNow(w)) as Dispatch | "ignored" | "held";
+  }
+
+  private wakeForWorkNow(w: { finished: Step[]; ready: Step[]; own: OwnWork[]; queue?: string[] }): Dispatch | "ignored" {
     const ready = w.ready.map((s, i) => ({ s, i })).sort((x, y) => Date.parse(x.s.updated) - Date.parse(y.s.updated) || x.i - y.i).map((x) => x.s);
     const parts: string[] = [];
     if (w.finished.length) parts.push(`The program settled these steps as done (the world met their condition): report what matters in #sir.\n${w.finished.map((s) => `- ${s.id} "${s.title}" (plan ${s.plan})`).join("\n")}`);
@@ -468,7 +473,7 @@ export class LeadDaemon {
     const text = `The stall check reports. For each stalled step: act, set waiting with a reason and until, or move it to needs_owner with one question. For an instruction without a task, plan it or decline it.\n${lines.join("\n")}`;
     if (text === this.lastStallText && this.lanes.isBusy("job:stall")) return;
     this.lastStallText = text;
-    this.lanes.dispatch("job:stall", { kind: "stall", text });
+    this.gated("stall", () => this.lanes.dispatch("job:stall", { kind: "stall", text }));
   }
 
   /** The jobs this lead runs: its own from the configuration (`owner = "lead:<id>"`), the ones it made, and the check of its ledger. */
@@ -565,7 +570,20 @@ export class LeadDaemon {
       this.retries.delete(m.eventId);
       // A hand-off, and a worker's report that asks nothing, are not owed a reply: the work is the answer (the superagent reads the ledger).
       const noReply = kind === "ask" && !fromOwner && (!!handOff || (agentKind(m.senderId) === "worker" && !text.includes("?")));
-      this.lanes.dispatch(`thread:${root}`, { kind, text: note ? `${note}\n\n${text}` : text, eventId: m.eventId, senderId: m.senderId, roomId: m.roomId, ...(dm ? { dm: true } : {}), ...(noReply ? { noReply: true } : {}), thread: root, receivedMs: m.receivedMs });
+      const item = { kind, text: note ? `${note}\n\n${text}` : text, eventId: m.eventId, senderId: m.senderId, roomId: m.roomId, ...(dm ? { dm: true } : {}), ...(noReply ? { noReply: true } : {}), thread: root, receivedMs: m.receivedMs };
+      // An agent's message — a worker's report, a lead's or the superagent's — is program-to-program traffic: it waits out the
+      // interval with everything else, and the next run reads it. The owner's own message, and a question somebody is waiting
+      // on, go straight through (#127).
+      if (!fromOwner && !(kind === "ask" && String(msg.body).includes("?"))) {
+        if (this.gate.delay() > 0) {
+          const thread = `thread:${root}`;
+          this.gate.hold(thread, item, (lane, it) => { void this.lanes.dispatch(lane, it as never, { urgent: false }); });
+          this.cursors.value.handled.push(m.eventId);
+          return this.finish(entry);
+        }
+      }
+      const sent = this.lanes.dispatch(`thread:${root}`, item);
+      if (sent === "started") this.gate.noteStart();
     } catch (e) {
       if (!m.eventId) return this.finish(entry);
       this.dispatched.delete(m.eventId);

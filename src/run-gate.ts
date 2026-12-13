@@ -66,7 +66,8 @@ export class RunGate {
     this.held.push({ lane, item, urgent });
     if (this.timer) return;
     const wait = Math.max(1, this.delay(urgent));
-    this.o.log?.(`run gate: ${this.held.length} wake(s) held for ${Math.round(wait / 1000)}s of a ${Math.round(this.o.intervalMs() / 1000)}s interval`);
+    const lanes = [...new Set(this.held.map((h) => h.lane))].join(", ");
+    this.o.log?.(`run gate: ${this.held.length} wake(s) held for ${Math.round(wait / 1000)}s of a ${Math.round(this.o.intervalMs() / 1000)}s interval (${lanes})`);
     this.timer = setTimeout(() => {
       this.timer = undefined;
       const batch = this.held.splice(0);
