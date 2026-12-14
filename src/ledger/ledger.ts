@@ -121,6 +121,14 @@ export class LedgerView {
   events(sinceSeq = 0): LedgerEvent[] {
     return this.rawEvents().filter((e) => e.seq > sinceSeq);
   }
+  /**
+   * The evidence of the step's last `done` transition: for an `owner_confirms` step, `owner confirmed in <event>` (with the
+   * handler when it was relayed). A Step does not carry it, so a reader that needs the words asks here (#152).
+   */
+  doneEvidence(stepId: string): string | undefined {
+    const e = [...this.rawEvents()].reverse().find((x: any) => x.type === "state_changed" && x.step === stepId && x.to === "done") as any;
+    return e?.evidence;
+  }
   verdicts(repo: string, pr: number): Verdict[] {
     return this.verdictsL.filter((v) => v.repo === repo && v.pr === pr);
   }
@@ -655,6 +663,10 @@ export class Ledger extends LedgerView {
   relayOf: (id: string) => string | undefined = () => undefined;
   private isOwnerEvent(id?: string): boolean {
     return !!id && this.ownerEvents(id);
+  }
+  /** The owner's message with that id, when this process can see the owner's room (used to check what was confirmed). */
+  ownerMessage(id: string): string | undefined {
+    return this.ownerEventInfo(id)?.body;
   }
   private ownerEventInfo(id: string) {
     return this.ownerEvents(id) ? this.ownerEventLookup(id) : undefined;

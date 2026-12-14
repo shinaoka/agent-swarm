@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { AppserviceMatrix } from "../matrix/appservice.js";
 import { namespaceRegexes, reEscape, serverNameOf } from "../matrix/wake.js";
 import { Agentd } from "./agentd.js";
@@ -55,8 +55,25 @@ export async function dispatcherMain(o: { configDir: string; stateDir?: string; 
     return;
   }
   const { owner, runner } = buildOwner(cfg, stateDir);
+  // The owner's message is in the lead's own transcripts (`<state>/lead-<name>/threads/*.jsonl`); the dispatcher reads the
+  // file to see what a done `owner_confirms` step actually confirmed (#152), since it has no Matrix account of its own.
+  const ownerMessage = (lead: string, eventId: string): string | undefined => {
+    const mem = cfg.leads[lead]?.memory;
+    if (!mem) return undefined;
+    const dir = join(dirname(mem), "..", "state", basename(mem), "threads");
+    try {
+      for (const f of readdirSync(dir)) {
+        if (!f.endsWith(".jsonl")) continue;
+        for (const l of readFileSync(join(dir, f), "utf8").split("\n")) {
+          if (!l.includes(eventId)) continue;
+          try { const e = JSON.parse(l); if (e.eventId === eventId && typeof e.body === "string") return e.body; } catch { /* a line being written */ }
+        }
+      }
+    } catch { /* no transcripts: the token path stays */ }
+    return undefined;
+  };
   const d = new Dispatcher({
-    cfg, owner, ...(runner ? { runner } : {}), agentd: new Agentd({ machines: cfg.machines }), book: new WorkerBook(stateDir), approvals: new Approvals(stateDir),
+    cfg, owner, ...(runner ? { runner } : {}), agentd: new Agentd({ machines: cfg.machines }), book: new WorkerBook(stateDir), approvals: new Approvals(stateDir), ownerMessage,
     // A worker that vanished is written to the audit with its lead and step: the lead reads it in its stall check (`worker_gone`)
     // and the superagent's dispatch run sees it in `dispatch.jsonl`, so neither has to poll the table to find out (#123).
     onEnded: (w) => console.error(`[dispatcher] worker ${w.name} (${w.lead ?? "no lead"} ${w.step ?? ""}) ended without a finish: its session was gone`),

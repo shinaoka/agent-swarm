@@ -50,6 +50,8 @@ export interface DispatcherDeps {
   log?: (m: string) => void;
   /** A worker whose session vanished and which was not finished: the lead is told, in one line, instead of polling (#123). */
   onEnded?: (w: WorkerRecord) => void;
+  /** The owner's message with that id, when this process can read the lead's threads: what the confirmation actually said. */
+  ownerMessage?: (lead: string, eventId: string) => string | undefined;
 }
 
 /**
@@ -244,13 +246,32 @@ export class Dispatcher {
     if (step && lead) {
       const mem = leadOf(this.d.cfg, lead)?.memory;
       let publishes = false;
+      let confirmedByOwner = false;
       try {
         const lv = mem ? new LedgerView(mem, `lead:${lead}`) : undefined;
         const st = lv?.step(step);
         publishes = !!st && st.done_when.type === "package_published";
+        // #152: the owner's own message already settled an `owner_confirms` step for the same release; asking for a token
+        // would repeat that same yes. The evidence is the same one `crate_publish` requires: a done owner_confirms
+        // predecessor whose evidence names the crate and the version (or the tag).
+        if (publishes && st && st.done_when.type === "package_published") {
+          const name = st.done_when.name, version = st.done_when.version, tag = `v${version}`;
+          for (const pred of st.after ?? []) {
+            const ps = lv?.step(pred);
+            if (!ps || ps.done_when.type !== "owner_confirms" || ps.state !== "done") continue;
+            const ev = /^owner confirmed in (\S+)/.exec(String(lv?.doneEvidence(pred) ?? ""))?.[1];
+            if (!ev) continue;
+            // The owner's words: the confirmation itself says which crate and version (#152). Without them the dispatcher
+            // cannot tell this release from another, so it refuses and the token path stays.
+            const said = this.d.ownerMessage?.(lead, ev) ?? "";
+            if (!said.includes(name) || !(said.includes(version) || said.includes(tag))) continue;
+            confirmedByOwner = true;
+            break;
+          }
+        }
       } catch { /* a ledger that cannot be read does not lift the rule */ }
-      if (publishes && !approved) {
-        return asVerdict(refuse("publish_needs_owner", `${lead} ${step} ends when a crate is published, and publishing needs the owner's approval: ask for an approval token (agentd --approve ${kind}:${slot}) and pass it as approval. A publish step started without one is how tlinalg 0.16.0 and t4a-cuda-runtime 0.1.2 were released on 2026-12-12.`));
+      if (publishes && !approved && !confirmedByOwner) {
+        return asVerdict(refuse("publish_needs_owner", `${lead} ${step} ends when a crate is published, and publishing needs the owner's approval: a done owner_confirms step for the same crate and version in its after, or an approval token. For a token run superagent --dispatcher --config <config dir> --state <state dir> --approve ${kind}:${slot} and pass the printed token as approval. A publish step started without either is how tlinalg 0.16.0 and t4a-cuda-runtime 0.1.2 were released on 2026-12-12.`));
       }
     }
     let replacee: WorkerRecord | undefined;

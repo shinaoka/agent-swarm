@@ -8,7 +8,7 @@ import { Dispatcher, withLeadDetails } from "../src/dispatcher/dispatcher.js";
 import { OwnerSurfaceError, OwnerUnreachable } from "../src/dispatcher/koushi-owner.js";
 import { declareProcess, resetProcessRole } from "../src/dispatcher/process.js";
 import { Approvals, WorkerBook } from "../src/dispatcher/state.js";
-import { Ledger } from "../src/ledger/ledger.js";
+import { Ledger, LedgerView } from "../src/ledger/ledger.js";
 import { FakeAgentd, FakeOwner } from "./dispatcher-fakes.js";
 import { DISPATCH_BASE as BASE, tmp } from "./helpers.js";
 
@@ -499,5 +499,56 @@ describe("a details file is inlined for a slot on another host (#137)", () => {
     const out = withLeadDetails(`Fix the flaky test.\n\ndetails: ${file}`, undefined, undefined);
     expect(out).toContain("Do the thing.");
     expect(out).not.toContain("details:");
+  });
+});
+
+describe("a publish step whose owner_confirms predecessor is done needs no token (#152)", () => {
+  const memFor = (name: string) => {
+    const mem = join(stateDir, name);
+    mkdirSync(join(mem, "tasks"), { recursive: true });
+    return mem;
+  };
+  const dispatcherFor = (mem: string, ownerMessage?: (lead: string, id: string) => string | undefined) => new Dispatcher({ cfg: parseDispatch(`${BASE}\n[lead.lead-a]\nrepos = ["org/repo-a"]\nmemory = "${mem}"\n`, { home: HOME }), owner, agentd, book: new WorkerBook(stateDir), approvals, home: HOME, ...(ownerMessage ? { ownerMessage } : {}) });
+
+  it("starts without a token when the predecessor is done from the owner's own message for the same version", async () => {
+    const mem = memFor("mem-lead-a");
+    const l = new Ledger(mem, () => new Date("2026-12-12T06:00:00Z"), { scope: "lead:a" });
+    l.ownerEvents = () => true;
+    l.ownerEventLookup = () => ({ thread: "$t", time: "2026-12-12T06:30:00.000Z", body: "owner: publish t4a-cuda-runtime 0.1.2 (p1.1 OK)" });
+    const { plan, steps: first } = l.createPlan({ title: "publish", thread: "$t", steps: [
+      { title: "owner agrees", done_when: { type: "owner_confirms" } },
+    ] }, "lead:a");
+    l.confirmByOwner(first[0].id, "$ev1");
+    // the publish step names the confirmed step as its predecessor
+    l.addStep(plan.id, { title: "publish t4a", after: [first[0].id], done_when: { type: "package_published", registry: "crates", name: "t4a-cuda-runtime", version: "0.1.2", repo: "tensor4all/t4a-cuda-kernels" } } as any, "lead:a");
+    d = dispatcherFor(mem, (_lead, id) => (id === "$ev1" ? "owner: publish t4a-cuda-runtime 0.1.2" : undefined));
+    expect(await spawn({ lead: "lead-a", step: "p1.2", repos: ["org/repo-a"] })).toMatchObject({ outcome: "granted" });
+  });
+
+  it("still refuses without a predecessor, and when the predecessor names another version", async () => {
+    const mem1 = memFor("mem-lead-b");
+    const l1 = new Ledger(mem1, () => new Date("2026-12-12T06:00:00Z"), { scope: "lead:a" });
+    l1.ownerEvents = () => true;
+    l1.ownerEventLookup = () => ({ thread: "$t", time: "2026-12-12T06:30:00.000Z", body: "owner: publish (p1.1 OK)" });
+    const p1 = l1.createPlan({ title: "publish", thread: "$t", steps: [
+      { title: "owner agrees", done_when: { type: "owner_confirms" } },
+    ] }, "lead:a");
+    l1.confirmByOwner(p1.steps[0].id, "$ev2");
+    l1.addStep(p1.plan.id, { title: "publish t4a", done_when: { type: "package_published", registry: "crates", name: "t4a-cuda-runtime", version: "0.1.2", repo: "tensor4all/t4a-cuda-kernels" } } as any, "lead:a");
+    const noPred = dispatcherFor(mem1, (_lead, id) => (id === "$ev2" ? "owner: publish 0.1.2" : undefined));
+    expect(await noPred.handle("superagent", "worker_spawn", { kind: "claude", slot: "w1", lead: "lead-a", step: "p1.2", repos: ["org/repo-a"] })).toMatchObject({ outcome: "refused", reason: "publish_needs_owner" });
+
+    // predecessor names 0.1.3, the publish is 0.1.2
+    const mem2 = memFor("mem-lead-c");
+    const l2 = new Ledger(mem2, () => new Date("2026-12-12T06:00:00Z"), { scope: "lead:a" });
+    l2.ownerEvents = () => true;
+    l2.ownerEventLookup = () => ({ thread: "$t", time: "2026-12-12T06:30:00.000Z", body: "owner: publish 0.1.3 (p1.1 OK)" });
+    const p2 = l2.createPlan({ title: "publish", thread: "$t", steps: [
+      { title: "owner agrees", done_when: { type: "owner_confirms" } },
+    ] }, "lead:a");
+    l2.confirmByOwner(p2.steps[0].id, "$ev3");
+    l2.addStep(p2.plan.id, { title: "publish", after: [p2.steps[0].id], done_when: { type: "package_published", registry: "crates", name: "t4a-cuda-runtime", version: "0.1.2", repo: "tensor4all/t4a-cuda-kernels" } } as any, "lead:a");
+    const wrong = dispatcherFor(mem2, (_lead, id) => (id === "$ev3" ? "owner: publish 0.1.3" : undefined));
+    expect(await wrong.handle("superagent", "worker_spawn", { kind: "claude", slot: "w1", lead: "lead-a", step: "p1.2", repos: ["org/repo-a"] })).toMatchObject({ outcome: "refused", reason: "publish_needs_owner" });
   });
 });

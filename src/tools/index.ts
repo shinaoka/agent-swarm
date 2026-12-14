@@ -950,6 +950,10 @@ export const TOOL_TABLE: Record<string, ToolEntry> = {
   scratch_write: { superagent: of(superagentOnly, "scratch_write"), lead: (c) => scratchAndConfig(c).find((t) => t.name === "scratch_write")! },
   scratch_read: { superagent: of(superagentOnly, "scratch_read"), lead: (c) => scratchAndConfig(c).find((t) => t.name === "scratch_read")! },
   config_read: { superagent: of(superagentOnly, "config_read"), lead: (c) => scratchAndConfig(c).find((t) => t.name === "config_read")! },
+  // The publish step is carried out by the lead itself: `crate_publish` needs the lead's ledger (the owner's confirmed
+  // step) and the crates.io token in this machine's Keychain. Until this entry existed the tool was built for nobody, so a
+  // publish step dispatched to a worker had no way to run it (#153).
+  crate_publish: { lead: (c) => taskTools(c, c.actor).find((t) => t.name === "crate_publish")! },
   worker_request: { lead: workerRequest },
   worker_list: { lead: (c) => leadWorkerTools(c).find((t) => t.name === "worker_list") as AgentTool<any> },
   worker_tail: { lead: (c) => leadWorkerTools(c).find((t) => t.name === "worker_tail") as AgentTool<any> },
@@ -1341,7 +1345,8 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
         if (!st) throw new Error(`no such step: ${a.step}`);
         if (st.done_when.type !== "owner_confirms") throw new Error(`refused: ${a.step} is done when ${st.done_when.type}, not when the owner confirms — publishing needs the owner in the path (#114)`);
         if (st.state !== "done") throw new Error(`refused: ${a.step} is ${st.state}: publishing runs only after the owner confirmed the step`);
-        const said = String((st as any).evidence ?? "");
+        const evId = /owner confirmed in (\S+)/.exec(String(ledger.doneEvidence(a.step) ?? ""))?.[1];
+        const said = evId ? String(ledger.ownerMessage(evId) ?? "") : "";
         for (const must of [a.crate, a.version]) if (said && !said.includes(must)) throw new Error(`refused: the owner's confirmation (${said}) does not name ${JSON.stringify(must)}: the approval must say which crate and version (#114)`);
         const tag = a.tag ?? `v${a.version}`;
         if (!/^[\w.-]+\/[\w.-]+$/.test(a.repo)) throw new Error(`not a repository: ${a.repo}`);
