@@ -500,3 +500,14 @@ describe("the standing text of a slot (#135)", () => {
     expect(agents).toContain(".agent/facts/github.md");
   });
 });
+
+describe("a repository whose name starts with a dot (#142)", () => {
+  it("is prepared, while a name of dots only is still refused", () => {
+    // a real org repository named `.github`: a bare clone at the path the fixture's urlFor builds
+    sh(tmp, "init", "-q", "--bare", join(origins, "org", ".github.git"));
+    expect(prep({ repos: ["org/.github"] })).toMatchObject({ slot: "s1" });
+    // a name of dots only is still a path traversal, not a repository
+    expect(() => prep({ repos: ["org/.."] })).toThrow(/must be <owner>\/<repo>/);
+    expect(() => prep({ repos: ["org/."] })).toThrow(/must be <owner>\/<repo>/);
+  });
+});

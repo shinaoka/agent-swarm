@@ -95,7 +95,9 @@ export interface PrepareResult {
 
 const SLOT_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const JOB_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
-const REPO_RE = /^([A-Za-z0-9][A-Za-z0-9_.-]*)\/([A-Za-z0-9][A-Za-z0-9_.-]*)$/;
+// The owner may start with an ordinary character; the repository may also start with a dot (`tensor4all/.github`), but not be
+// dots only — that is a path traversal, and it is refused separately below (#142).
+const REPO_RE = /^([A-Za-z0-9][A-Za-z0-9_.-]*)\/(?!\.+$)([A-Za-z0-9_.-]+)$/;
 /** What `prepare` itself writes into `<slot>/.agent`. */
 const AGENT_OWN = new Set(["facts", "env.json", "job.json", "runner.json", "bin", "lock"]);
 /** Ignored paths that are build products, not work. */
