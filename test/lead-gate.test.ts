@@ -40,3 +40,13 @@ describe("a lead's interval holds an agent's message, not the owner's (#127)", (
     f.reg.unregister();
   });
 });
+
+describe("a held relay reaches the lead whole (#149)", () => {
+  it("keeps every character of a long message in the batch", async () => {
+    const { batchText } = await import("../src/lead.js");
+    const long = `relay: ${"item of the owner's instruction. ".repeat(60)}end-of-relay`;
+    const text = batchText([{ lane: "thread:$t", item: { senderId: "@sa:x", text: long } }]);
+    expect(text).toContain(long);
+    expect(text).toContain("end-of-relay");
+  });
+});

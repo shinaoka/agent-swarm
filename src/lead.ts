@@ -184,6 +184,21 @@ type Entry = { cursor: string; eventId: string | null; done: boolean };
  */
 export type StepWakeReason = "ready" | "ball_returned" | "request_answered" | "github_event";
 
+/**
+ * What a lead reads when several wakes were held (#149): every message **whole**. A relay of an owner instruction is the shape
+ * that grows past any per-item cap, and cutting it here lost the last items of a 1,500-character relay before the lead could
+ * plan them; the 800-character cut this replaces was mine, and the report caught it.
+ */
+export function batchText(batch: Array<{ lane: string; item: unknown }>): string {
+  return [
+    "Several things arrived while the run interval was in effect; read them together, and answer each in its own thread (matrix_send thread=…).",
+    ...batch.map((h) => {
+      const i = h.item as { senderId?: string; text?: string };
+      return `- ${h.lane}${i.senderId ? ` from ${i.senderId}` : ""}:\n${String(i.text ?? "")}`;
+    }),
+  ].join("\n");
+}
+
 /** How often a lead is told that a slot stands idle (#132). */
 const FILL_WAKE_MS = 15 * 60_000;
 
@@ -613,7 +628,7 @@ export class LeadDaemon {
         if (this.gate.delay() > 0) {
           const thread = `thread:${root}`;
           this.gate.hold(thread, item, (batch) => {
-            const text = ["Several things arrived while the run interval was in effect; read them together, and answer each in its own thread (matrix_send thread=…).", ...batch.map((h) => `- ${h.lane}${(h.item as { senderId?: string }).senderId ? ` from ${(h.item as { senderId?: string }).senderId}` : ""}: ${String((h.item as { text?: string }).text ?? "").slice(0, 800)}`)].join("\n");
+            const text = batchText(batch);
             if (this.lanes.dispatch("job:batch", { kind: "batch", text, senderId: "program" } as never, { urgent: false }) === "started") this.gate.noteStart();
           });
           this.cursors.value.handled.push(m.eventId);

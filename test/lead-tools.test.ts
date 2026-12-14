@@ -874,3 +874,18 @@ describe("a verdict at the head outranks a lingering request label (#140)", () =
     expect((await callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 167 })).content[0].text).toBe("merged");
   });
 });
+
+describe("a truncated body can be read whole by event id (#149)", () => {
+  it("returns the message the truncation marker names", async () => {
+    const ctx = leadCtx();
+    const long = `relay body ${"x".repeat(1400)} end-of-relay`;
+    (ctx as any).threadLog = {
+      read: () => [{ from: "agent", senderId: "@sa:x", eventId: "$m1", body: long, timestampMs: 0 }],
+      find: (id: string) => (id === "$m1" ? { from: "agent", senderId: "@sa:x", eventId: "$m1", body: long, timestampMs: 0 } : undefined),
+    };
+    const out = String((await callTool(ctx, "matrix_read", { event: "$m1" })).content[0].text);
+    expect(out).toContain("end-of-relay");
+    expect(out).not.toContain("(+");
+    await expect(callTool(ctx, "matrix_read", { event: "$nope" })).rejects.toThrow(/no message with event id/);
+  });
+});

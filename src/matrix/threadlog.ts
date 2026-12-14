@@ -1,3 +1,4 @@
+import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { appendJsonl, readJsonl } from "../util.js";
 
@@ -11,6 +12,20 @@ export class ThreadLog {
   constructor(private dir: string) {}
   private file(root: string) { return join(this.dir, "threads", `${root.replace(/[^\w.!:$-]/g, "_")}.jsonl`); }
   add(root: string, e: ThreadEntry): void { appendJsonl(this.file(root), e); }
+  /**
+   * One message by its event id, across every transcript this agent keeps: the truncation marker in `matrix_read` names an
+   * event, and until this existed an agent that met the marker could not read the rest (#149).
+   */
+  find(eventId: string): ThreadEntry | undefined {
+    let files: string[] = [];
+    try { files = readdirSync(join(this.dir, "threads")); } catch { return undefined; }
+    for (const f of files) {
+      if (!f.endsWith(".jsonl")) continue;
+      for (const e of readJsonl<ThreadEntry>(join(this.dir, "threads", f))) if (e.eventId === eventId) return e;
+    }
+    return undefined;
+  }
+
   read(root: string, afterEventId?: string, limit = 200): ThreadEntry[] {
     const all = readJsonl<ThreadEntry>(this.file(root));
     const i = afterEventId ? all.findIndex((e) => e.eventId === afterEventId) : -1;

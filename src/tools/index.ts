@@ -124,8 +124,10 @@ function repoAllowed(ctx: ToolContext, repo: string, issueOnly = false): string 
 type Shared = Pick<SharedContext, "cfg" | "memory" | "matrix" | "threadLog" | "clock" | "runId" | "thread"> & Partial<Pick<SharedContext, "dmRoom" | "schedules" | "workRoom">>;
 
 const matrixRead = (ctx: Shared) =>
-  mk("matrix_read", "Read messages the program has seen: a thread's (default: this run's thread) or a room's recent history (room \"owner\", \"sir\" or \"work\"), oldest first. Use it for what happened before the conversation in this run's context. At most 20 messages per call, each body cut at 600 characters (the full text by event id is a later tool).",
-    Type.Object({ room: opt(Type.String({ description: '"owner" (the owner\'s conversation), "sir" (the shared room) or "work" (a lead\'s work room; name the lead)' })), lead: opt(Type.String({ description: "the lead whose work room to read (with room \"work\")" })), thread: opt(Type.String({ description: "thread root event id" })), limit: opt(Type.Integer()) }),
+  mk("matrix_read", "Read messages the program has seen: a thread's (default: this run's thread) or a room's recent history (room \"owner\", \"sir\" or \"work\"), oldest first. Use it for what happened before the conversation in this run's context. At most 20 messages per call, each body cut at 600 characters; give `event` (an id from the marker) to read one message whole.",
+    Type.Object({
+      event: opt(Type.String({ description: "read this message whole by its event id (the id the truncation marker names)" })),
+      room: opt(Type.String({ description: '"owner" (the owner\'s conversation), "sir" (the shared room) or "work" (a lead\'s work room; name the lead)' })), lead: opt(Type.String({ description: "the lead whose work room to read (with room \"work\")" })), thread: opt(Type.String({ description: "thread root event id" })), limit: opt(Type.Integer()) }),
     (a) => {
       // A body is cut at 600 characters with its event id: the whole text is one `matrix_read event=…` away, and the 1.87M
       // characters this tool returned in two hours were mostly message bodies nobody needed in full (#128).
@@ -133,6 +135,11 @@ const matrixRead = (ctx: Shared) =>
         const b = String(e.body ?? "").replace(/\s+/g, " ").trim();
         return `[${e.from} ${e.senderId} ${e.eventId}] ${b.length > 600 ? `${b.slice(0, 600)}… (+${b.length - 600} chars, event ${e.eventId})` : b}`;
       };
+      if (a.event) {
+        const one = ctx.threadLog.find(a.event);
+        if (!one) throw new Error(`no message with event id ${a.event} in this agent's transcripts`);
+        return `[${one.from} ${one.senderId} ${one.eventId}] ${one.body}`;
+      }
       const want = Math.max(1, Math.min(a.limit ?? 20, 20));
       if (a.room) {
         const m = ctx.cfg.project.matrix;
