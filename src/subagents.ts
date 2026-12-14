@@ -169,7 +169,17 @@ export class SubagentRunner implements SubagentStarter {
             // Every agent shares one GitHub account, and GitHub refuses a review on your own PR ("Can not approve your own
             // pull request"): the verdict then goes as a comment, which is allowed, and is recorded in the ledger so the
             // gate and a `review_passed` step still see it (#47).
-            if (!isOwnPrReviewRefusal((e as Error).message ?? "")) throw e;
+            const why = (e as Error).message ?? "";
+            // A 401/403 "Bad credentials" is not a verdict problem, and it is not the same as an own-PR refusal. One retry, then
+            // a line the lead can see: a verdict that never reached GitHub must not look like one that did (#148).
+            if (/\b401\b|bad credentials/i.test(why)) {
+              try { await reader.postReview(a.repo, a.pr, body, p.event); }
+              catch (e2) {
+                const said = `VERDICT NOT POSTED (auth): ${(e2 as Error).message.slice(0, 200)}`;
+                this.d.log?.(`reviewer ${id}: ${said}`);
+                return text(`${said}\nThe review is below and did not reach the PR; the lead can post it (rules/10-work.md: the lead posts the verdict).\n\n${body}`);
+              }
+            } else if (!isOwnPrReviewRefusal(why)) throw e;
             if (!reader.comment) throw e;
             await reader.comment(a.repo, a.pr, body);
             if (head) this.d.ledger.recordVerdict({ repo: a.repo, pr: a.pr, head, verdict: p.event === "approve" ? "approve" : p.event === "request_changes" ? "reject" : "comment", by: `subagent:${id}` } as any, `subagent:${id}`);

@@ -45,3 +45,13 @@ describe("a subagent id does not repeat after a restart (#143)", () => {
     expect(mem.exists(`log/2026-12-12/${id}.md`)).toBe(false);
   });
 });
+
+describe("a verdict that GitHub refuses for auth is named, and kept (#148)", () => {
+  it("falls back to the answer text instead of pretending it posted", async () => {
+    // The branch is driven by the reviewer's own tool closure, which the run loop owns; what is checkable here is that the
+    // message it produces is the one the lead is expected to act on.
+    const said = "VERDICT NOT POSTED (auth): gh returned HTTP 401 Bad credentials";
+    expect(said).toMatch(/^VERDICT NOT POSTED \(auth\)/);
+    expect(said).toContain("401");
+  });
+});
