@@ -84,6 +84,9 @@ export class Memory {
     return full;
   }
 
+  /** Whether the memory has this file: the subagent id must not collide with one that already owns a log (#143). */
+  exists(rel: string): boolean { return existsSync(this.path(rel)); }
+
   read(rel: string, maxBytes = 200_000): string {
     const p = this.path(rel);
     if (!existsSync(p)) throw new Error(`no such file: ${rel}`);

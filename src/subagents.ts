@@ -90,7 +90,15 @@ export class SubagentRunner implements SubagentStarter {
     if (!this.d.spend.takeSubagent(a.thread ?? a.lane, subagentsPerThreadPerDay)) throw new Error(`refused: this thread has already started ${subagentsPerThreadPerDay} subagents today (the daily limit)`);
     // The verdict belongs to the commit that was reviewed: remember the head now.
     const head = role.result === "review" ? (await this.d.gh.pr(a.repo!, a.pr!)).headSha : "";
-    const id = `sub-${dateOf(this.d.clock()).replace(/-/g, "")}-${++this.n}-${a.role}`;
+    // The id must not collide with one this memory already has: `this.n` starts at 0 again after every restart (launchd
+    // restarts the superagent routinely), and a reused id made the subagent crash on its own log (#143).
+    const day = dateOf(this.d.clock()).replace(/-/g, "");
+    let id = "";
+    for (let tries = 0; tries < 1000 && !id; tries++) {
+      const candidate = `sub-${day}-${++this.n}-${a.role}`;
+      if (!this.d.memory.exists?.(`log/${dateOf(this.d.clock())}/${candidate}.md`)) id = candidate;
+    }
+    if (!id) throw new Error(`no free subagent id for ${a.role} on ${day}: a thousand candidates are taken`);
     if (a.lane) this.running.set(a.lane, (this.running.get(a.lane) ?? 0) + 1);
     const thread = a.thread ?? a.lane;
     // A subagent that has produced nothing after this long is abandoned: its budget slot goes back, so the thread can start
