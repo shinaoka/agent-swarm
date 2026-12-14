@@ -809,3 +809,13 @@ describe("parked steps are settled by the program (#124)", () => {
     expect(rep.finished.some((s) => s.id === "p1.1")).toBe(true);
   });
 });
+
+describe("a schedule's gate is not a completion condition (#146)", () => {
+  it("is refused where the step is written, naming what to use instead", async () => {
+    const schedules = { active: () => [{ gate: "script:kache-watch#abc123" }] };
+    const { checkDoneWhenKind } = await import("../src/tools/index.js");
+    await expect(checkDoneWhenKind({}, { type: "gate", script: "kache-watch" }, () => {}, schedules)).rejects.toThrow(/prints state/);
+    // a gate that is not a schedule's is left alone
+    await expect(checkDoneWhenKind({}, { type: "gate", script: "release-ok" }, () => {}, schedules)).resolves.toBeUndefined();
+  });
+});

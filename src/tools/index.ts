@@ -1278,7 +1278,7 @@ function subagentTool(ctx: Shared, starter: SubagentStarter, allowRepo: (repo: s
 }
 
 /** The task tools on one ledger. `actor` is who the ledger records: `superagent` or `lead:<name>`; new steps are its own unless said otherwise. */
-function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "thread"> & { gh: Pick<GithubApi, "pr" | "issue"> & Partial<Pick<GithubApi, "issueKind">>; log?: (m: string) => void }, actor: string): AgentTool<any>[] {
+function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "thread"> & { gh: Pick<GithubApi, "pr" | "issue"> & Partial<Pick<GithubApi, "issueKind">>; schedules?: { active(): Array<{ gate: string }> }; log?: (m: string) => void }, actor: string): AgentTool<any>[] {
   const { ledger, memory } = ctx;
   const tools: AgentTool<any>[] = [];
   const ownedBy = (s: any) => ({ ...s, owner: s.owner ?? s.owner_of_step ?? actor });
@@ -1309,7 +1309,7 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
           return a.declined ? "recorded as declined" : "recorded as answered";
         }
         if (!a.title || !a.steps?.length) throw new LedgerError("title and steps are required");
-        for (const st of a.steps) await checkDoneWhenKind(ctx.gh, (st as any)?.done_when, (m) => ctx.log?.(m));
+        for (const st of a.steps) await checkDoneWhenKind(ctx.gh, (st as any)?.done_when, (m) => ctx.log?.(m), ctx.schedules);
         const hand = delegation(a.instruction);
         const { plan, steps } = ledger.createPlan({ title: a.title, thread: ctx.thread, ...(hand ? { delegated_by: { from: hand.from, event: hand.event_id } } : { instruction: a.instruction }), steps: a.steps.map((s: any) => ownedBy(s)) }, actor);
         if (a.instruction) setInstruction(a.instruction, "planned", { plan: plan.id });
@@ -1318,7 +1318,7 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
     mk("task_add", "Add a step to an existing plan.",
       Type.Object({ plan: Type.String(), ...StepSchema.properties }),
       async (a) => {
-        await checkDoneWhenKind(ctx.gh, (a as any)?.done_when, (m) => ctx.log?.(m));
+        await checkDoneWhenKind(ctx.gh, (a as any)?.done_when, (m) => ctx.log?.(m), ctx.schedules);
         return text(ledger.addStep(a.plan, ownedBy(a) as any, actor));
       }),
     mk("crate_publish", "Publish a crate to crates.io, in the only place that can. `step` must be a step of this ledger whose condition is owner_confirms and that is done (the program set it from the owner's own message), and the tag must point at `commit`. The crates.io token is read from the login Keychain and passed to that one cargo process; the published archive is checked to name the approved commit, and the result is one line to the owner's room.",
@@ -1475,7 +1475,16 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
  * checking the artifact that later takes it — both were measured on 2026-12-08 (#78). A network failure warns instead of
  * refusing, because a planning run must not depend on the API being up.
  */
-async function checkDoneWhenKind(gh: { issueKind?(repo: string, n: number): Promise<"issue" | "pr" | undefined> }, d: DoneWhen | undefined, warn: (m: string) => void): Promise<void> {
+export async function checkDoneWhenKind(gh: { issueKind?(repo: string, n: number): Promise<"issue" | "pr" | undefined> }, d: DoneWhen | undefined, warn: (m: string) => void, schedules?: { active(): Array<{ gate: string }> }): Promise<void> {
+  // A schedule's gate is a **state printer**: it prints what the world looks like and its exit status means "the printer ran",
+  // not "the acceptance is met". A step that waits on it therefore never settles (#146), so it is refused where it is written.
+  if (d?.type === "gate" && schedules) {
+    const script = String((d as any).script ?? "");
+    const used = schedules.active().filter((j) => j.gate === `script:${script}` || j.gate.startsWith(`script:${script}#`));
+    if (used.length) {
+      throw new LedgerError(`refused: ${script} is the gate of a schedule (${used.length} of them): a schedule's gate prints state, so its exit status is not an acceptance test and a step waiting on it never settles. Use a gate in gates/${script} that exits 0 when the acceptance holds (then done_when {type: gate, script: "${script}"} means exactly that), or owner_confirms if no such script can be written.`);
+    }
+  }
   if (!d || (d.type !== "issue_closed" && d.type !== "pr_merged")) return;
   const repo = (d as any).repo as string | undefined;
   const n = d.type === "issue_closed" ? (d as any).issue : (d as any).pr;
