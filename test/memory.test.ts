@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { GIT_ENV, GIT_MAX_BUFFER, GIT_TIMEOUT_MS, GitRunner, Memory } from "../src/memory.js";
@@ -188,5 +188,17 @@ describe("memory git", () => {
     expect(seen).toEqual(["superagent:add", "superagent:diff"]); // the fake reports "no change"
     await real.commit("real"); // the default runner too
     expect(syncCalls.n).toBe(0);
+  });
+});
+
+describe("an empty file reads as an empty file (#145)", () => {
+  it("says so in the result, because an empty tool result reads as an image attachment", async () => {
+    const m = new Memory(tmp());
+    m.init();
+    // a file that exists and is empty
+    writeFileSync(m.path("handoff.md"), "");
+    expect(m.read("handoff.md")).toContain("empty file");
+    // and a new memory's MEMORY.md is not empty to begin with
+    expect(m.read("MEMORY.md")).toContain("# MEMORY");
   });
 });

@@ -139,7 +139,8 @@ describe("running scripts", () => {
 
   it("the framework gates run in-process through the same runner", async () => {
     const t = runner();
-    expect(readFileSync(t.memory.path("MEMORY.md"), "utf8")).toBe("");
+    // a new memory starts with a header, not with nothing (#145)
+    expect(readFileSync(t.memory.path("MEMORY.md"), "utf8")).toContain("# MEMORY");
     const r = await t.run("github-prs --repos org/repo --idle-hours 24");
     expect(r).toEqual({ code: 0, out: "" });
     expect((await t.run("github-prs")).code).toBe(1);

@@ -50,9 +50,13 @@ export class Memory {
   init(): void {
     ensureDir(this.root);
     for (const d of DIRS) ensureDir(join(this.root, d));
-    for (const f of ["MEMORY.md", "handoff.md"]) {
-      if (!existsSync(join(this.root, f))) writeFileSync(join(this.root, f), "");
+    // A new memory starts with a line, not with nothing: an empty file reads as a broken tool (#145).
+    for (const f of ["MEMORY.md"] as const) {
+      const p = this.path(f);
+      if (!existsSync(p)) writeFileSync(p, "# MEMORY\n\nWhat this agent knows, kept short. Written by `memory_write`.\n");
     }
+    const handoff = join(this.root, "handoff.md");
+    if (!existsSync(handoff)) writeFileSync(handoff, "");
     // The state files are derived and stay out of git.
     const ign = join(this.root, ".gitignore");
     if (!existsSync(ign)) writeFileSync(ign, "tasks/state.sqlite*\nindex.sqlite*\n*.lock\n");
@@ -87,6 +91,7 @@ export class Memory {
       return readdirSync(p).sort().join("\n");
     }
     const buf = readFileSync(p, "utf8");
+    if (buf.length === 0) return `(empty file: ${rel} has no content yet — nothing was written to it)`;
     return buf.length > maxBytes ? buf.slice(0, maxBytes) + "\n[truncated]" : buf;
   }
 
