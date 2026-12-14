@@ -211,7 +211,10 @@ export class Daemon {
     this.scheduler = new Scheduler({
       memory: this.memory, state: jobState(o.stateDir), clock: this.clock, timezone: () => this.cfg.project.timezone, runGate: gateRunner, log: this.log,
       busy: (id) => this.lanes.isBusy(`job:${id}`) || this.subagents.runningFor(`job:${id}`),
-      start: ({ job, text }) => this.lanes.dispatch(`job:${job.id}`, { kind: "gate", text }),
+      start: ({ job, text }) => {
+        const r = this.gatedWake("schedule", () => this.lanes.dispatch(`job:${job.id}`, { kind: "gate", text }));
+        if (r !== "started") this.log(`schedule ${job.id}: ${r} by the run gate`);
+      },
       // The raw output goes to the subagent; its result comes back to the job's lane as an event.
       startSubagent: ({ job, text }) => this.subagents.start({ role: job.subagent!, task: text, parentRun: `job:${job.id}`, lane: `job:${job.id}` }),
     });
@@ -342,10 +345,11 @@ export class Daemon {
       // checks (a lead reports a merge, a worker answers, a slot is recycled …). The wait is short, and the owner's
       // messages are never held.
       // A question is never held: the colleague is waiting for it.
+      // The gate first: an agent's message is program-to-program traffic and waits out the interval with everything else — a
+      // question from a colleague included, because a colleague is not a person waiting at a keyboard and ten minutes is a
+      // fine answer time (#126, #127). Only the owner's own message skips the gate.
       const asking = /\?/.test(msg.body);
-      // The gate first: an agent's message is program-to-program traffic and waits out the interval with everything else. Only
-      // the owner (and a question from a colleague, which someone is waiting on) skips it (#127).
-      if (!fromOwner && !asking) {
+      if (!fromOwner) {
         const held = this.gate.delay() > 0;
         if (held) {
           this.gate.hold(lane, item, (batch) => {
