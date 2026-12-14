@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { renameSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { main } from "../../src/agentd/main.js";
-import { execGit, prepareSlot, PrepareRefused, type Git } from "../../src/agentd/prepare.js";
+import { execGit, prepareSlot, PrepareRefused, type Git, stripBuildDirs } from "../../src/agentd/prepare.js";
 import { parseWorkers } from "../../src/agentd/workers.js";
 import { FakeTmux } from "./fake-tmux.js";
 
@@ -509,5 +509,27 @@ describe("a repository whose name starts with a dot (#142)", () => {
     // a name of dots only is still a path traversal, not a repository
     expect(() => prep({ repos: ["org/.."] })).toThrow(/must be <owner>\/<repo>/);
     expect(() => prep({ repos: ["org/."] })).toThrow(/must be <owner>\/<repo>/);
+  });
+});
+
+describe("build output is found by marker, not only by git (#147)", () => {
+  it("removes a target/ that carries cargo's marker, and leaves a source directory named target", () => {
+    const base = join(tmp, "tree");
+    // cargo's build directory: a CACHEDIR.TAG
+    mkdirSync(join(base, "repo", "target", "debug"), { recursive: true });
+    writeFileSync(join(base, "repo", "target", "CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55\n");
+    writeFileSync(join(base, "repo", "target", "debug", "blob.bin"), Buffer.alloc(2048));
+    // a *source* directory that happens to be called target: no marker, so it stays
+    mkdirSync(join(base, "repo", "docs", "target", "src"), { recursive: true });
+    writeFileSync(join(base, "repo", "docs", "target", "src", "main.rs"), "fn main() {}\n");
+    // and a node_modules with a package.json
+    mkdirSync(join(base, "repo", "node_modules", "x"), { recursive: true });
+    writeFileSync(join(base, "repo", "node_modules", "package.json"), "{}");
+    const r = stripBuildDirs(base);
+    expect(r.removed).toHaveLength(2);
+    expect(existsSync(join(base, "repo", "target"))).toBe(false);
+    expect(existsSync(join(base, "repo", "node_modules"))).toBe(false);
+    expect(existsSync(join(base, "repo", "docs", "target", "src", "main.rs"))).toBe(true);
+    expect(r.bytes).toBeGreaterThan(0);
   });
 });

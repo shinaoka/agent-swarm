@@ -35,6 +35,8 @@ export interface PrepareInput {
   urlFor?: (repo: string) => string;
   /** Test hook: runs after validation, before the slot is renamed into `.trash`. */
   beforeTrash?: () => void;
+  /** One line per thing worth knowing (a strip that freed gigabytes, a strip that could not run). */
+  log?: (m: string) => void;
 }
 
 /** How long a slot's own archive is kept before a prepare removes it (issue #93: 12 h was shorter than a rescue hand-off). */
@@ -253,6 +255,13 @@ export function prepareSlot(i: PrepareInput): PrepareResult {
     } catch { /* best effort */ }
   }
 
+  // Every prepare sweeps the archive for build output by marker: a tree archived while a build was still running kept its
+  // `target/`, and the three-day TTL removes entries long after they filled the disk.
+  if (existsSync(archiveDir)) {
+    const swept = stripBuildDirs(archiveDir, 5);
+    if (swept.removed.length) i.log?.(`prepare: removed ${swept.removed.length} build director(ies) from the archive, ${Math.round(swept.bytes / 1e9)} GB`);
+  }
+
   let archived: PrepareResult["archived"];
   if (isLink(dir) || existsSync(dir)) {
     // Move the slot out of the namespace other workers can write to, in one step that never follows the last component.
@@ -391,7 +400,51 @@ function instructions(factsDir: string | null, clones: Clone[]): string {
  *
  * Returns a one-line note: where the work went, or that there was nothing to keep.
  */
-export function archiveSlotDir(o: { slotDir: string; root: string; slot: string; git: Git; now?: Date }): string {
+
+/**
+ * Build output under a slot, removed by **marker** rather than by `git ls-files` (#147): a `target/` that cargo was still
+ * writing into when the slot was archived has no git entry for the strip to find, and 372 GB of them accumulated in evo's
+ * `.archive`. A directory is build output when it is named `target` and carries cargo's `CACHEDIR.TAG` or `.rustc_info.json`,
+ * or is named `node_modules` and carries a `package.json`: source directories named `target` are left alone.
+ */
+export function stripBuildDirs(root: string, maxDepth = 4): { removed: string[]; bytes: number } {
+  const removed: string[] = [];
+  let bytes = 0;
+  const sizeOf = (p: string): number => {
+    let total = 0;
+    const walk = (q: string) => {
+      let st; try { st = lstatSync(q); } catch { return; }
+      if (!st.isDirectory()) { total += st.size; return; }
+      let es: string[] = []; try { es = readdirSync(q); } catch { return; }
+      for (const e of es) walk(join(q, e));
+    };
+    walk(p);
+    return total;
+  };
+  const visit = (dir: string, depth: number): void => {
+    if (depth > maxDepth) return;
+    let entries: string[] = [];
+    try { entries = readdirSync(dir); } catch { return; }
+    for (const name of entries) {
+      if (name === ".git" || name === ".archive" || name === ".trash") continue;
+      const p = join(dir, name);
+      let st; try { st = lstatSync(p); } catch { continue; }
+      if (!st.isDirectory() || st.isSymbolicLink()) continue;
+      const isTarget = name === "target" && (existsSync(join(p, "CACHEDIR.TAG")) || existsSync(join(p, ".rustc_info.json")));
+      const isModules = name === "node_modules" && existsSync(join(p, "package.json"));
+      if (isTarget || isModules) {
+        bytes += sizeOf(p);
+        try { rmSync(p, { recursive: true, force: true }); removed.push(p); } catch { /* leave it and say so below */ }
+        continue;
+      }
+      visit(p, depth + 1);
+    }
+  };
+  visit(root, 0);
+  return { removed, bytes };
+}
+
+export function archiveSlotDir(o: { slotDir: string; root: string; slot: string; git: Git; now?: Date; log?: (m: string) => void }): string {
   if (!existsSync(o.slotDir) && !isLink(o.slotDir)) return " (no slot directory to keep)";
   const trash = join(o.root, ".trash");
   const archive = join(o.root, ".archive");
@@ -410,8 +463,13 @@ export function archiveSlotDir(o: { slotDir: string; root: string; slot: string;
         for (const rel of o.git(["ls-files", "--others", "--ignored", "--exclude-standard", "--directory"], { cwd: p }).split("\n")) {
           if (rel && IGNORED_OK.test(rel)) rmSync(join(p, rel), { recursive: true, force: true });
         }
-      } catch { /* keep as it is */ }
+      } catch (e) {
+        // Keeping a tree silently is how 372 GB of build output survived the strip (#147): say so.
+        o.log?.(`archive: the ignored files of ${p} could not be listed (${(e as Error).message.slice(0, 120)}); the marker strip still runs`);
+      }
     }
+    const marked = stripBuildDirs(held);
+    if (marked.removed.length) o.log?.(`archive: removed ${marked.removed.length} build director(ies), ${Math.round(marked.bytes / 1e9)} GB`);
     let job = "unknown";
     try { job = String(JSON.parse(readFileSync(join(held, ".agent/job.json"), "utf8")).job ?? "unknown"); } catch { /* none */ }
     if (!JOB_RE.test(job)) job = "unknown";

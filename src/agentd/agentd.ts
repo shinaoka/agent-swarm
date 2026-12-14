@@ -65,7 +65,7 @@ export class Agentd {
     // The runner's configuration holds the slot's token: it arrives on standard input, never as a path or an argument.
     const runner = c.runnerStdin ? (stdin ?? "") : undefined;
     try {
-      const r = prepareSlot({ root, slot: c.slot, repos: c.repos, facts: c.facts, job: c.job, runner, git: this.d.git ?? execGit, now: this.d.now?.(), urlFor: (repo) => `${base}${repo}.git` });
+      const r = prepareSlot({ root, slot: c.slot, repos: c.repos, facts: c.facts, job: c.job, runner, git: this.d.git ?? execGit, now: this.d.now?.(), urlFor: (repo) => `${base}${repo}.git`, log: (m) => process.stderr.write(`agentd: ${m}\n`) });
       return JSON.stringify(r) + "\n";
     } catch (e) {
       if (e instanceof PrepareRefused) throw new Refused(`${e.reason}: ${e.message}`);
@@ -171,7 +171,7 @@ export class Agentd {
     // takes the slot (unpushed work only, no build output). The note says where, so the lead can pick it up.
     const root = resolve(this.d.home ?? homedir(), "projects", "workers");
     const slotDir = join(root, name);
-    const kept = archiveSlotDir({ slotDir, root, slot: name, git: this.d.git ?? execGit, now: this.d.now?.() });
+    const kept = archiveSlotDir({ slotDir, root, slot: name, git: this.d.git ?? execGit, now: this.d.now?.(), log: (m) => process.stderr.write(`agentd: ${m}\n`) });
     return `killed ${name}${kept}\n`;
   }
 }
