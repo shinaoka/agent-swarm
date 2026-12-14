@@ -30,6 +30,7 @@ import { Spend } from "./spend.js";
 import { cursorState, jobState, spendState } from "./state.js";
 import { SubagentRunner } from "./subagents.js";
 import { WorkerPort } from "./tools/context.js";
+import { aiReadyRefusal, missingAiReady } from "./ai-ready.js";
 import { REQUEST_HEADER, RequestBook, parseRequest, parseCancel, describeRequest, firstFreeSlot, formatAnswer } from "./worker-requests.js";
 import { Clock, dateOf, sleep, systemClock } from "./util.js";
 
@@ -506,6 +507,23 @@ export class Daemon {
     // the lane decides — that is the case where a model is worth a run.
     let table: string;
     try { table = await this.o.workers.list(); } catch (e) { this.log(`plain grant for ${id}: the worker table is unreadable (${(e as Error).message.slice(0, 80)})`); return false; }
+    // #151: an implementation request bound to an issue the owner has not marked `ai-ready` is refused here, before a slot
+    // is spent on a worker whose own AGENTS.md forbids the work (it ended with zero lines on 2026-12-13 and 2026-12-15).
+    const briefText = (() => {
+      if (r.details) { try { return readFileSync(r.details, "utf8") || r.brief; } catch { /* the path is on another host: check the brief */ } }
+      return r.brief;
+    })();
+    const missing = await missingAiReady(this.gh, r.repo, briefText);
+    if (missing.length) {
+      const why = aiReadyRefusal(missing);
+      this.requests.close(id, "refused", why, this.clock());
+      this.log(`plain grant ${id} refused: ${missing.map((m) => `${m.repo}#${m.n}`).join(", ")} not ai-ready`);
+      try {
+        await this.o.matrix.send({ roomId: r.room ?? this.cfg.project.matrix.ownerRoom, threadRoot: id, body: formatAnswer(id, "refused", why), mentions: [r.sender] });
+        this.cursors.value.handled.push(id);
+      } catch (e) { this.log(`plain grant ${id}: the refusal could not be sent (${(e as Error).message})`); }
+      return true;
+    }
     const slot = firstFreeSlot(table, r.kind);
     if (!slot) return false;
     let text: string;

@@ -16,6 +16,7 @@ import { formatIn } from "../time.js";
 import { RequestBook } from "../worker-requests.js";
 import { LeadContext, SubagentStarter, NotAvailableYet, SharedContext, ToolContext, WorkerPort } from "./context.js";
 import { VERDICT_CHECK, verdictAtHead, verdictCheck } from "../verdicts.js";
+import { aiReadyRefusal, missingAiReady } from "../ai-ready.js";
 import { RELAY_PREFIX } from "../matrix/relay.js";
 import { cargoPublish, verifyPublished } from "../release.js";
 
@@ -1563,6 +1564,12 @@ export function workerTools(w: WorkerPort & { ledger?: { workerRequests(): Array
             return text(`spawned with the one-line brief: the details file could not be read here (tried ${tried.join(", ")}), and the dispatcher appends the lead's reports/<step>-*.md for step ${a.step} itself.`);
           }
           throw new Error(`refused: ${a.brief_file ? `the details file ${a.brief_file} could not be read (tried ${tried.join(", ")})` : `no details for request ${a.request}`}; pass the full brief instead, and say so, or the worker starts with no instructions`);
+        }
+        // #151: an implementation request bound to an issue the owner has not marked `ai-ready` would end in a zero-line
+        // turn (the worker's AGENTS.md forbids it). Refuse before a slot is spent, and say which issue and labels.
+        if (a.pr === undefined && a.repos?.[0] && gh) {
+          const missing = await missingAiReady(gh, a.repos[0], long ?? a.brief ?? "");
+          if (missing.length) throw new Error(aiReadyRefusal(missing));
         }
         return w.spawn(long && !a.brief ? { ...a, brief: long } : a);
       }),
