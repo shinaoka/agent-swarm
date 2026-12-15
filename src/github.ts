@@ -25,6 +25,8 @@ export interface PrMeta {
   closes?: string[];
   /** The base branch the PR targets: "base is #2329" was a wrong claim about a PR based on main (#89). */
   base?: string;
+  /** GitHub's mergeability: MERGEABLE | CONFLICTING | UNKNOWN (a conflicting PR cannot be merged, #159). */
+  mergeable?: string;
 }
 export interface IssueMeta {
   repo: string; number: number; title: string; url: string;
@@ -206,7 +208,7 @@ function rollup(items: any[] | undefined): PrMeta["checks"] {
   return pending ? "pending" : "success";
 }
 
-const PR_FIELDS = "number,title,url,state,isDraft,headRefOid,mergeCommit,author,labels,reviewDecision,statusCheckRollup,comments,updatedAt,closingIssuesReferences,mergedBy,mergedAt,reviews,body,baseRefName";
+const PR_FIELDS = "number,title,url,state,isDraft,headRefOid,mergeCommit,author,labels,reviewDecision,statusCheckRollup,comments,updatedAt,closingIssuesReferences,mergedBy,mergedAt,reviews,body,baseRefName,mergeable";
 const ISSUE_FIELDS = "number,title,url,state,stateReason,author,labels,comments,updatedAt,body,assignees";
 
 export const toPr = (repo: string, j: any): PrMeta => ({
@@ -222,6 +224,7 @@ export const toPr = (repo: string, j: any): PrMeta => ({
   // as a comment (#44).
   ...(typeof j.body === "string" ? { body: j.body } : {}),
   ...(typeof j.baseRefName === "string" ? { base: j.baseRefName } : {}),
+  ...(typeof j.mergeable === "string" ? { mergeable: j.mergeable } : {}),
   ...(Array.isArray(j.reviews) && j.reviews.length ? { reviews: j.reviews.map((r: any) => ({ author: r?.author?.login ?? "", state: String(r?.state ?? ""), commit: r?.commit?.oid ?? "", at: String(r?.submittedAt ?? ""), body: String(r?.body ?? "") })) } : {}),
   closes: Array.isArray(j.closingIssuesReferences) ? j.closingIssuesReferences.map((c: any) => `${c.repository?.nameWithOwner ?? repo}#${c.number}`) : undefined,
 });
@@ -319,6 +322,11 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
       this.ghJson(["issue", "list", "-R", checkRepo(repo), "--state", "open", "--limit", "100", "--json", ISSUE_FIELDS]),
     ]);
     return { prs: prs.map((j: any) => toPr(repo, j)), issues: issues.map((j: any) => toIssue(repo, j)) };
+  }
+  /** A GraphQL query with variables (the stall patrol's search per owner, #159). */
+  async graphqlJson<T = any>(query: string, vars: Record<string, string> = {}): Promise<T> {
+    const out = await this.gh(["api", "graphql", "-f", `query=${query}`, ...Object.entries(vars).flatMap(([k, v]) => ["-F", `${k}=${v}`])]);
+    return JSON.parse(out) as T;
   }
   async apiJson(path: string, o: { method?: string; body?: Record<string, unknown> } = {}) {
     return this.ghJson(["api", ...(o.method ? ["-X", o.method] : []), path, ...Object.entries(o.body ?? {}).flatMap(([k, v]) => ["-f", `${k}=${String(v)}`])]);

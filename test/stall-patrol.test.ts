@@ -45,3 +45,22 @@ describe("the stall patrol reports green work and untouched ai-ready issues (#15
     expect(p).toContain("Closes #n");
   });
 });
+
+describe("the patrol reads one search per owner and reports conflicts (#159)", () => {
+  it("uses the GraphQL search when the client has it, and reports a conflicting PR", async () => {
+    const queries: string[] = [];
+    const gh = {
+      listOpen: async () => { throw new Error("listOpen must not be used when GraphQL is available"); },
+      graphqlJson: async (q: string, vars: Record<string, string> = {}) => {
+        queries.push(`${q} ${JSON.stringify(vars)}`);
+        if (q.includes("PullRequest")) return { data: { search: { nodes: [{ __typename: "PullRequest", repository: { nameWithOwner: "org/repo" }, number: 3, title: "c", isDraft: false, updatedAt: ago(20), mergeable: "CONFLICTING", reviewDecision: "", author: { login: "shinaoka" }, labels: { nodes: [] }, commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }] }, closingIssuesReferences: { nodes: [] } }] } } };
+        return { data: { search: { nodes: [] } } };
+      },
+    } as any;
+    const items = await findStalls(gh, ["org/repo"], { now: NOW });
+    expect(queries.some((q) => q.includes("is:pr is:open user:org"))).toBe(true);
+    expect(queries.some((q) => q.includes("is:issue is:open label:ai-ready user:org"))).toBe(true);
+    expect(items.some((i) => i.kind === "conflict" && i.number === 3)).toBe(true);
+    expect(items.find((i) => i.kind === "conflict")!.action).toContain("rebase");
+  });
+});

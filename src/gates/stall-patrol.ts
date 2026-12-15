@@ -49,14 +49,68 @@ export interface StallOptions {
 
 const DAY = 24 * 3600_000;
 
+/** One search per owner (the owner's stall-scan shape): everything open in that owner's repository set at once. */
+const PR_SEARCH = `query($q:String!){search(query:$q,type:ISSUE,first:100){nodes{__typename ... on PullRequest{repository{nameWithOwner} number title isDraft updatedAt mergeable reviewDecision author{login} labels(first:20){nodes{name}} commits(last:1){nodes{commit{statusCheckRollup{state}}}} closingIssuesReferences(first:20){nodes{number repository{nameWithOwner}}}}}}}`;
+const ISSUE_SEARCH = `query($q:String!){search(query:$q,type:ISSUE,first:100){nodes{__typename ... on Issue{repository{nameWithOwner} number title updatedAt labels(first:20){nodes{name}}}}}}`;
+
+type OpenGh = Pick<GithubApi, "listOpen"> & { graphqlJson?: (query: string, vars?: Record<string, string>) => Promise<{ data?: { search?: { nodes?: unknown[] } } }> };
+
+function checksOf(state: unknown): "success" | "failure" | "pending" | "none" {
+  const s = String(state ?? "");
+  if (s === "SUCCESS") return "success";
+  if (s === "FAILURE" || s === "ERROR") return "failure";
+  if (s === "PENDING" || s === "EXPECTED") return "pending";
+  return "none";
+}
+
+/**
+ * The open PRs and issues per repository. With a GraphQL client the patrol runs **one search per owner** (two queries:
+ * the open PRs and the ai-ready issues), the same shape the owner's own scan used; without one it falls back to
+ * `listOpen` per repository (#159). The fallback is for tests and for a client that has no GraphQL.
+ */
+async function loadOpen(gh: OpenGh, repos: string[]): Promise<Map<string, { prs: any[]; issues: any[] }>> {
+  const map = new Map(repos.map((r) => [r, { prs: [] as any[], issues: [] as any[] }]));
+  if (!gh.graphqlJson) {
+    for (const repo of repos) { const { prs, issues } = await gh.listOpen(repo); map.set(repo, { prs, issues }); }
+    return map;
+  }
+  const owners = [...new Set(repos.map((r) => r.split("/")[0]))].sort();
+  for (const owner of owners) {
+    const prs = (await gh.graphqlJson(PR_SEARCH, { q: `is:pr is:open user:${owner}` })).data?.search?.nodes ?? [];
+    for (const n of prs as any[]) {
+      if (!n || (n.__typename && n.__typename !== "PullRequest")) continue;
+      const repo = n.repository?.nameWithOwner;
+      const slot = map.get(repo);
+      if (!slot) continue;
+      const closes = (n.closingIssuesReferences?.nodes ?? []).map((c: any) => `${c.repository?.nameWithOwner ?? repo}#${c.number}`);
+      slot.prs.push({
+        repo, number: n.number, title: n.title, draft: !!n.isDraft, checks: checksOf(n.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state),
+        reviewDecision: n.reviewDecision === "APPROVED" || n.reviewDecision === "CHANGES_REQUESTED" || n.reviewDecision === "REVIEW_REQUIRED" ? n.reviewDecision : "",
+        labels: (n.labels?.nodes ?? []).map((l: any) => l.name).sort(), updatedAt: n.updatedAt, mergeable: n.mergeable,
+        author: n.author?.login ?? "", ...(closes.length ? { closes } : {}),
+      });
+    }
+    const issues = (await gh.graphqlJson(ISSUE_SEARCH, { q: `is:issue is:open label:ai-ready user:${owner}` })).data?.search?.nodes ?? [];
+    for (const n of issues as any[]) {
+      if (!n || (n.__typename && n.__typename !== "Issue")) continue;
+      const repo = n.repository?.nameWithOwner;
+      const slot = map.get(repo);
+      if (!slot) continue;
+      slot.issues.push({ repo, number: n.number, title: n.title, labels: (n.labels?.nodes ?? []).map((l: any) => l.name), updatedAt: n.updatedAt });
+    }
+  }
+  return map;
+}
+
 /** The items that are due now, in a stable order (lead, then kind, then number). */
-export async function findStalls(gh: Pick<GithubApi, "listOpen">, repos: string[], o: StallOptions = {}): Promise<StallFinding[]> {
+export async function findStalls(gh: OpenGh, repos: string[], o: StallOptions = {}): Promise<StallFinding[]> {
   const now = (o.now ?? new Date()).getTime();
   const th = { ...STALL_THRESHOLDS, ...(o.thresholds ?? {}) };
   const out: StallFinding[] = [];
   const hours = (s: string | undefined) => (s ? (now - Date.parse(s)) / 3600_000 : 0);
+  const opened = await loadOpen(gh, repos);
   for (const repo of [...repos].sort()) {
-    const { prs, issues } = await gh.listOpen(repo);
+    const { prs, issues } = opened.get(repo) ?? { prs: [], issues: [] };
     // A bundle PR covers every issue its `Closes` lines name: the ai-ready queue counts those as started (#159).
     const covered = new Set<string>();
     for (const p of prs) for (const c of p.closes ?? []) { const m = /^([^#]+)#(\d+)$/.exec(c); if (m) covered.add(`${m[1]}#${m[2]}`); }
@@ -67,14 +121,15 @@ export async function findStalls(gh: Pick<GithubApi, "listOpen">, repos: string[
       if (!p.draft && p.checks === "success" && verdicted && age >= th.greenHours) {
         out.push({ key: `green:${repo}#${p.number}`, repo, kind: "green-unmerged", number: p.number, ageHours: age, title: p.title, action: `merge it (the lead with pr_merge; an outside contributor's PR is the owner's) — ${label}` });
       }
+      if (!p.draft && p.mergeable === "CONFLICTING" && age >= th.conflictHours) {
+        out.push({ key: `conflict:${repo}#${p.number}`, repo, kind: "conflict", number: p.number, ageHours: age, title: p.title, action: "rebase it on the base branch (a conflicting PR cannot be merged) — " + label });
+      }
       if (!p.draft && p.checks === "failure" && age >= th.redHours) {
         out.push({ key: `red:${repo}#${p.number}`, repo, kind: "red", number: p.number, ageHours: age, title: p.title, action: "fix the red checks or drop the PR — " + label });
       }
       if (p.draft && age >= th.draftHours) {
         out.push({ key: `draft:${repo}#${p.number}`, repo, kind: "draft-idle", number: p.number, ageHours: age, title: p.title, action: "ready it or say what it waits on" });
       }
-      // A conflicting PR is reported through the same age rule the owner's scan used (mergeable is not in PrMeta; the check
-      // is the `conflict` label a patrol adds, or a red check). Kept out of `findStalls` until a source carries it.
     }
     for (const t of issues) {
       if (!t.labels.includes("ai-ready")) continue;
@@ -127,7 +182,7 @@ export function leadOfFromConfig(configDir: string): (repo: string) => string | 
 }
 
 /** The gate entry point: runs `findStalls` and `stallReport`, keeping the seen map in the agent's memory. */
-export async function stallPatrol(args: string[], gh: Pick<GithubApi, "listOpen">, o: { now?: Date; leadOf?: (repo: string) => string | undefined; readSeen?: () => Record<string, string>; writeSeen?: (s: Record<string, string>) => void } = {}): Promise<string> {
+export async function stallPatrol(args: string[], gh: OpenGh, o: { now?: Date; leadOf?: (repo: string) => string | undefined; readSeen?: () => Record<string, string>; writeSeen?: (s: Record<string, string>) => void } = {}): Promise<string> {
   const repos = reposArg(args);
   if (!repos.length) throw new Error("stall-patrol needs --repos owner/name[,owner/name]");
   const items = await findStalls(gh, repos, { ...(o.now ? { now: o.now } : {}), ...(o.leadOf ? { leadOf: o.leadOf } : {}) });
