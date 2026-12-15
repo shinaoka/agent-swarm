@@ -96,7 +96,9 @@ export class Agentd {
     let n = 0;
     for (const [owner, token] of Object.entries(j)) {
       if (!/^[A-Za-z0-9_.-]+$/.test(owner)) continue;
-      if (typeof token !== "string" || !/^ghs_[A-Za-z0-9_]+$/.test(token)) continue;
+      // GitHub's installation tokens are `ghs_` plus the token body; the body may contain `.` and `-` (the 383-char format
+      // returned for this App on 2026-12-15, not only the 40-char one).
+      if (typeof token !== "string" || !/^ghs_[A-Za-z0-9_.-]+$/.test(token)) continue;
       const f = join(dir, `gh-app-token-${owner.toLowerCase()}`);
       writeFileSync(f, `${token}\n`, { mode: 0o600 });
       chmodSync(f, 0o600);
