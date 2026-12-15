@@ -37,10 +37,15 @@ describe("publishing a crate in one place (#114)", () => {
     const seen: Array<{ args: string[]; env: NodeJS.ProcessEnv }> = [];
     const out = cargoPublish({
       crate: "demo", version: "1.2.3", commit: "abc", workdir: "/tmp",
-      deps: { keychain: () => "token-123", run: (_cmd, args, o) => { seen.push({ args, env: o.env ?? {} }); return "published demo v1.2.3\n"; } },
+      deps: {
+        keychain: () => "token-123",
+        meta: () => JSON.stringify({ packages: [{ name: "demo", version: "1.2.3" }, { name: "other", version: "0.1.0" }] }),
+        run: (_cmd, args, o) => { seen.push({ args, env: o.env ?? {} }); return "published demo v1.2.3\n"; },
+      },
     });
     expect(out).toBe("published demo v1.2.3");
-    expect(seen[0].args).toEqual(["publish", "--locked"]);
+    // the crate named by the caller is the one cargo publishes (#157)
+    expect(seen[0].args).toEqual(["publish", "--locked", "-p", "demo"]);
     expect(seen[0].env.CARGO_REGISTRY_TOKEN).toBe("token-123");
   });
 
@@ -54,5 +59,23 @@ describe("publishing a crate in one place (#114)", () => {
     expect(none).toMatchObject({ ok: false });
     expect(none.why).toContain("no .cargo_vcs_info.json");
     expect(vcsSha(crate("deadbeef"))).toBe("deadbeef");
+  });
+});
+
+describe("publishing the crate the caller named (#157)", () => {
+  const meta = () => JSON.stringify({ packages: [{ name: "cbrng", version: "0.14.0" }, { name: "tenferro-linalg", version: "0.14.0" }, { name: "tenferro-core-ops", version: "0.14.0" }] });
+
+  it("refuses before upload when the workspace has no such crate or another version", () => {
+    const calls: string[][] = [];
+    const run = (_cmd: string, args: string[]) => { calls.push(args); return "ok"; };
+    expect(() => cargoPublish({ crate: "nosuch", version: "0.14.0", commit: "abc", workdir: "/tmp", deps: { keychain: () => "t", meta, run } })).toThrow(/has no package nosuch/);
+    expect(() => cargoPublish({ crate: "cbrng", version: "0.13.0", commit: "abc", workdir: "/tmp", deps: { keychain: () => "t", meta, run } })).toThrow(/is 0.14.0, not 0.13.0/);
+    expect(calls).toEqual([]);
+  });
+
+  it("publishes a middle crate of a workspace release by name", () => {
+    const calls: string[][] = [];
+    cargoPublish({ crate: "tenferro-core-ops", version: "0.14.0", commit: "abc", workdir: "/tmp", deps: { keychain: () => "t", meta, run: (_c, args) => { calls.push(args); return "ok"; } } });
+    expect(calls[0]).toEqual(["publish", "--locked", "-p", "tenferro-core-ops"]);
   });
 });

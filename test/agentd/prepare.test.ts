@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { renameSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { main } from "../../src/agentd/main.js";
-import { execGit, prepareSlot, PrepareRefused, type Git, stripBuildDirs } from "../../src/agentd/prepare.js";
+import { execGit, prepareSlot, PrepareRefused, type Git, stripBuildDirs, GH_WRAPPER } from "../../src/agentd/prepare.js";
 import { parseWorkers } from "../../src/agentd/workers.js";
 import { FakeTmux } from "./fake-tmux.js";
 
@@ -302,8 +302,10 @@ describe("mirror and clone", () => {
 describe("build output", () => {
   it("stays in the worktree: no CARGO_TARGET_DIR is set and no cache is made outside it", async () => {
     const r = prep();
-    // cargo's default: <clone>/target, which goes away with the tree (kache shares compiled crates, not target copies)
-    expect(r.env).toEqual({});
+    // cargo's default: <clone>/target, which goes away with the tree (kache shares compiled crates, not target copies).
+    // The slot PATH carries .agent/bin first (the slot's own `gh`); no CARGO_TARGET_DIR is set (#158).
+    expect(r.env.CARGO_TARGET_DIR).toBeUndefined();
+    expect(String(r.env.PATH)).toContain(join(root, "s1", ".agent", "bin"));
     expect(existsSync(join(root, ".cache", "s1"))).toBe(false);
 
     const tmux = new FakeTmux();
@@ -531,5 +533,34 @@ describe("build output is found by marker, not only by git (#147)", () => {
     expect(existsSync(join(base, "repo", "node_modules"))).toBe(false);
     expect(existsSync(join(base, "repo", "docs", "target", "src", "main.rs"))).toBe(true);
     expect(r.bytes).toBeGreaterThan(0);
+  });
+});
+
+describe("the slot's gh refuses a merge or an approval (#158)", () => {
+  const runWrapper = (args: string[]) => {
+    const dir = mkdtempSync(join(tmpdir(), "slotgh-"));
+    const bin = join(dir, "bin");
+    const fake = join(dir, "fake");
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(fake, { recursive: true });
+    writeFileSync(join(bin, "gh"), GH_WRAPPER, { mode: 0o755 });
+    writeFileSync(join(fake, "gh"), "#!/bin/sh\necho REAL \"$@\"\n", { mode: 0o755 });
+    try {
+      return { out: execFileSync("/bin/sh", [join(bin, "gh"), ...args], { env: { ...process.env, PATH: `${bin}:${fake}:/usr/bin:/bin` }, encoding: "utf8" }), err: "" };
+    } catch (e: any) {
+      return { out: String(e.stdout ?? ""), err: String(e.stderr ?? "") };
+    }
+  };
+  it("refuses gh pr merge naming pr_merge, and passes a read through", () => {
+    const r = runWrapper(["pr", "merge", "1", "-R", "o/r"]);
+    expect(r.err).toContain("pr_merge");
+    expect(r.err).toContain("does not merge");
+    const ok = runWrapper(["pr", "view", "1", "-R", "o/r"]);
+    expect(ok.out).toContain("REAL pr view 1 -R o/r");
+  });
+  it("refuses gh pr review --approve and gh api merge/review requests", () => {
+    expect(runWrapper(["pr", "review", "1", "--approve"]).err).toContain("review-post");
+    expect(runWrapper(["api", "repos/o/r/pulls/1/merge", "-X", "PUT"]).err).toContain("does not merge");
+    expect(runWrapper(["api", "repos/o/r/pulls/1/reviews", "-f", "event=APPROVE"]).err).toContain("review-post");
   });
 });

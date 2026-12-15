@@ -52,6 +52,17 @@ export async function missingAiReady(gh: Pick<GithubApi, "issue">, repo: string,
   return out;
 }
 
+/**
+ * A review, not an implementation (#155): the ai-ready label authorizes implementation, and a review is the only thing an
+ * agent can do on a draft or a PR whose decision is pending. A step kind `review`, a `review_passed` condition, or a brief
+ * that says it only reads and reports is a review.
+ */
+export function reviewOnly(text: string, step?: { kind?: string; doneWhen?: string }): boolean {
+  if (step?.kind === "review" || step?.doneWhen === "review_passed") return true;
+  const b = String(text ?? "");
+  return /\b(review[- ]only|no push|do not push|don't push|no commits?|do not commit|verdict in the job thread)\b/i.test(b);
+}
+
 /** The refusal text a worker request gets at the lane, naming the issue, its labels, and what the lead can do. */
 export function aiReadyRefusal(missing: NotReady[]): string {
   const who = missing.map((m) => `${m.repo}#${m.n} (${m.labels.length ? `labels: ${m.labels.join(", ")}` : "no labels"})`).join("; ");

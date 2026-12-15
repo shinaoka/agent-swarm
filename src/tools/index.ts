@@ -16,9 +16,10 @@ import { formatIn } from "../time.js";
 import { RequestBook } from "../worker-requests.js";
 import { LeadContext, SubagentStarter, NotAvailableYet, SharedContext, ToolContext, WorkerPort } from "./context.js";
 import { VERDICT_CHECK, verdictAtHead, verdictCheck } from "../verdicts.js";
-import { aiReadyRefusal, missingAiReady } from "../ai-ready.js";
+import { aiReadyRefusal, missingAiReady, reviewOnly } from "../ai-ready.js";
 import { RELAY_PREFIX } from "../matrix/relay.js";
 import { cargoPublish, verifyPublished } from "../release.js";
+import { approvalRefusal } from "../release-approval.js";
 
 function mk<T extends TSchema>(name: string, description: string, parameters: T, run: (a: Static<T>) => Promise<string> | string): AgentTool<T> {
   return {
@@ -1347,7 +1348,11 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
         if (st.state !== "done") throw new Error(`refused: ${a.step} is ${st.state}: publishing runs only after the owner confirmed the step`);
         const evId = /owner confirmed in (\S+)/.exec(String(ledger.doneEvidence(a.step) ?? ""))?.[1];
         const said = evId ? String(ledger.ownerMessage(evId) ?? "") : "";
-        for (const must of [a.crate, a.version]) if (said && !said.includes(must)) throw new Error(`refused: the owner's confirmation (${said}) does not name ${JSON.stringify(must)}: the approval must say which crate and version (#114)`);
+        const refusal = await approvalRefusal({
+          said, crate: a.crate, version: a.version, tag: a.tag ?? `v${a.version}`,
+          readFile: (path) => (ctx.gh as any).repoFile?.(a.repo, path, a.commit) ?? Promise.resolve(undefined),
+        });
+        if (refusal) throw new Error(refusal);
         const tag = a.tag ?? `v${a.version}`;
         if (!/^[\w.-]+\/[\w.-]+$/.test(a.repo)) throw new Error(`not a repository: ${a.repo}`);
         const r = a.repo;
@@ -1562,27 +1567,27 @@ export function workerTools(w: WorkerPort & { ledger?: { workerRequests(): Array
           ?? (a.request && w.ledger ? briefFromRequest(w.ledger, a.request) : undefined);
         if (long === undefined && (a.brief_file || a.request) && !a.brief) {
           // Name the paths that were tried: "could not be read" alone sent the same refusal twice with no way to tell a
-          // wrong base directory from a missing file (#65). When the lead and the step are named, the dispatcher appends the
-          // lead's own reports file anyway, so the spawn goes ahead with the one-line brief instead of failing.
+          // wrong base directory from a missing file (#65). This is a refusal that starts nothing: the old answer said
+          // "spawned with the one-line brief" and returned without a spawn, so the run believed a worker ran (#154).
           const tried = a.brief_file ? (readBriefFile(a.brief_file) === undefined ? triedPaths(memoryBase, a.lead, a.brief_file) : []) : [];
-          if (a.brief_file && a.lead && a.step) {
-            return text(`spawned with the one-line brief: the details file could not be read here (tried ${tried.join(", ")}), and the dispatcher appends the lead's reports/<step>-*.md for step ${a.step} itself.`);
-          }
-          throw new Error(`refused: ${a.brief_file ? `the details file ${a.brief_file} could not be read (tried ${tried.join(", ")})` : `no details for request ${a.request}`}; pass the full brief instead, and say so, or the worker starts with no instructions`);
+          throw new Error(`refused: ${a.brief_file ? `the details file ${a.brief_file} could not be read (tried ${tried.join(", ")})` : `no details for request ${a.request}`}; no worker was started. Pass the full brief instead, or the request's details path as the lead wrote it`);
         }
         // #151: an implementation request bound to an issue the owner has not marked `ai-ready` would end in a zero-line
         // turn (the worker's AGENTS.md forbids it). Refuse before a slot is spent, and say which issue and labels.
         if (a.pr === undefined && a.repos?.[0] && gh) {
           // The step's handle issue is the work; the brief may cite PRs and other issues as context (#156).
           let target: { repo?: string; n: number } | undefined;
+          let step: { kind?: string; done_when?: { type?: string }; handle?: Record<string, string | number> } | undefined;
           if (a.lead && a.step && memoryBase) {
             try {
               const lv = new LedgerView(join(memoryBase, `lead-${a.lead.replace(/^lead:/, "")}`), `lead:${a.lead.replace(/^lead:/, "")}`);
-              const h = lv.step(a.step)?.handle;
+              step = lv.step(a.step);
+              const h = step?.handle;
               if (h && typeof h.issue === "number") target = { ...(typeof h.repo === "string" ? { repo: h.repo } : {}), n: h.issue };
             } catch { /* no ledger here: the Closes lines carry the target */ }
           }
-          const missing = await missingAiReady(gh, a.repos[0], long ?? a.brief ?? "", target);
+          const briefText = long ?? a.brief ?? "";
+          const missing = reviewOnly(briefText, { kind: step?.kind, doneWhen: step?.done_when?.type }) ? [] : await missingAiReady(gh, a.repos[0], briefText, target);
           if (missing.length) throw new Error(aiReadyRefusal(missing));
         }
         return w.spawn(long && !a.brief ? { ...a, brief: long } : a);

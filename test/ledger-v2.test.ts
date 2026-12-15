@@ -210,8 +210,8 @@ describe("kinds are files", () => {
     return new Ledger(tmp(), () => T0, { kinds: loadKinds(dir) });
   };
 
-  it("the framework ships pr, issue, release, job, gate and decision", () => {
-    expect(loadKinds().names()).toEqual(["decision", "gate", "issue", "job", "pr", "release"]);
+  it("the framework ships pr, issue, release, job, gate, decision and review", () => {
+    expect(loadKinds().names()).toEqual(["decision", "gate", "issue", "job", "pr", "release", "review"]);
   });
 
   it("a step of a kind with no file is refused with the reason, and nothing is written", () => {
@@ -555,7 +555,11 @@ describe("a migrated step is adopted: its kind is set once", () => {
     expect(() => l.setKind("p1.1", "nosuch", "lead:demo")).toThrow(/kind refused/);
     expect(() => l.setKind("p1.1", "gate", "lead:demo")).toThrow(/cannot be completed by pr_merged/);
     l.setKind("p1.1", "pr", "lead:demo");
-    expect(() => l.setKind("p1.1", "job", "lead:demo")).toThrow("already has kind pr");
+    // a kind may be re-declared while no worker serves the step (#155); with a worker on it, the brief's kind stays
+    l.setKind("p1.1", "job", "lead:demo");
+    expect(l.step("p1.1")!.kind).toBe("job");
+    l.setHandle("p1.1", { repo: "org/repo", pr: 5, worker: "w1" }, "lead:demo");
+    expect(() => l.setKind("p1.1", "pr", "lead:demo")).toThrow(/a worker \(w1\) serves it/);
   });
 });
 const MIN_ = 60_000;

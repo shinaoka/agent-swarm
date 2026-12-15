@@ -200,7 +200,7 @@ export class LedgerView {
           s.question = e.to === "needs_owner" ? e.question : undefined;
         });
         break;
-      case "kind_set": touch(e.step, (s) => { if (!s.kind) s.kind = e.kind; }); break;
+      case "kind_set": touch(e.step, (s) => { s.kind = e.kind; }); break;
       case "handle_set": touch(e.step, (s) => { s.handle = { ...s.handle, ...e.handle }; }); break;
       case "artifact_added": touch(e.step, (s) => { s.artifacts = [...s.artifacts, e.artifact]; }); break;
       case "step_edited": touch(e.step, (s) => { const { extra, ...f } = e.fields; Object.assign(s, f); if (extra) s.extra = { ...s.extra, ...extra }; }); break;
@@ -536,7 +536,10 @@ export class Ledger extends LedgerView {
     const s = this.step(stepId);
     if (!s) throw new LedgerError(`no such step: ${stepId}`);
     if (s.state === "done" || s.state === "dropped") throw new LedgerError(`${stepId} is ${s.state} and cannot change`);
-    if (s.kind) throw new LedgerError(`${stepId} already has kind ${s.kind}; a kind is set once`);
+    if (s.kind === kindName) return s;
+    // A kind may be re-declared while no worker serves the step (#155): a review request on a `pr` step had no way to say
+    // "this is a review". A worker's brief was written against the old kind, so while one holds the step the kind stays.
+    if (s.kind && s.handle?.worker) throw new LedgerError(`${stepId} already has kind ${s.kind}, and a worker (${s.handle.worker}) serves it: the kind cannot change while that worker runs`);
     try {
       const kind = this.kinds.get(kindName);
       if (!kind.doneWhen.includes(s.done_when.type)) throw new KindError(`kind ${kind.name} cannot be completed by ${s.done_when.type} (it allows: ${kind.doneWhen.join(", ")})`);

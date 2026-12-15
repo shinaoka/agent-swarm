@@ -203,7 +203,7 @@ export class RequestBook {
 export function describeRequest(r: QueuedRequest, tz = "UTC"): string {
   const at = formatIn(Date.parse(r.at), tz);
   const until = r.until ? `; told to wait until ${formatIn(Date.parse(r.until), tz)}` : "";
-  return `- ${r.id} [priority ${r.priority}] ${r.lead} wants a ${r.kind} for ${r.repo}${r.step ? `, step ${r.step}` : ""} (asked ${at}${until})\n  brief: ${r.brief.replace(/\n/g, "\n  ")}`;
+  return `- ${r.id} [priority ${r.priority}] ${r.lead} wants a ${r.kind} for ${r.repo}${r.step ? `, step ${r.step}` : ""} (asked ${at}${until})${r.details ? `\n  details: ${r.details}` : ""}\n  brief: ${r.brief.replace(/\n/g, "\n  ")}`;
 }
 
 /**

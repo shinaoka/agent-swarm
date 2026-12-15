@@ -1,0 +1,11 @@
+# A review of a pull request, with no change to the branch. Its own kind so a lead can say "this step is a review" and the
+# ai-ready gate (which authorizes implementation) does not apply (#155).
+description = "A review of a pull request."
+observe = ["pr", "worker"]
+default_done_when = "review_passed"
+done_when = ["review_passed"]
+
+[handle]
+repo = "string"
+pr = "integer"
+worker = "string?"

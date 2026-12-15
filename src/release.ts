@@ -18,6 +18,8 @@ export interface PublishDeps {
   keychain?: (name: string) => string;
   /** Run a command and return stdout; tests pass a fake. */
   run?: (cmd: string, args: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv }) => string;
+  /** `cargo metadata` of the workspace (tests pass a synthetic JSON): which packages exist at which versions. */
+  meta?: () => string;
   /** Fetch the published archive for verification (tests return a synthetic tarball). */
   fetchCrate?: (crate: string, version: string) => Promise<Buffer>;
 }
@@ -78,7 +80,17 @@ export function cargoPublish(a: PublishArgs): string {
   const d = a.deps ?? {};
   const token = (d.keychain ?? keychainToken)("crates-io-token");
   const run = d.run ?? sh;
-  return run("cargo", ["publish", "--locked"], { cwd: a.workdir, env: { ...process.env, CARGO_REGISTRY_TOKEN: token } }).trim();
+  // Which crate does this workspace have at this version? Without `-p`, cargo publishes whatever crate the directory is
+  // (a workspace root publishes the first member), so the lead's `crate` argument chose nothing (#157).
+  const metaText = d.meta ? d.meta() : run("cargo", ["metadata", "--no-deps", "--format-version", "1"], { cwd: a.workdir }).trim();
+  let packages: Array<{ name?: string; version?: string }> = [];
+  try { packages = (JSON.parse(metaText) as { packages?: Array<{ name?: string; version?: string }> }).packages ?? []; } catch { /* no metadata: -p still names the crate below */ }
+  if (packages.length) {
+    const at = packages.find((p) => p.name === a.crate);
+    if (!at) throw new Error(`refused: the workspace in ${a.workdir} has no package ${a.crate} (it has: ${packages.map((p) => p.name).filter(Boolean).join(", ")}): nothing is published`);
+    if (at.version !== a.version) throw new Error(`refused: ${a.crate} in ${a.workdir} is ${at.version}, not ${a.version}: nothing is published`);
+  }
+  return run("cargo", ["publish", "--locked", "-p", a.crate], { cwd: a.workdir, env: { ...process.env, CARGO_REGISTRY_TOKEN: token } }).trim();
 }
 
 /** Does the published archive name the approved commit? The last check of the chain, and the one that catches a wrong tag. */

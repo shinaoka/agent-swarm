@@ -78,6 +78,59 @@ gh pr review "$pr" -R "$repo" --"$event" --body "Verdict: $verdict at $short (se
 echo "posted $verdict at $short on $repo#$pr"
 `;
 
+/**
+ * The slot's `gh` (#158): everything passes through except the two acts a worker must not take with the shared account —
+ * merging a PR (the lead's `pr_merge` checks the verdict at the head, CI and the owner's rule; `gh pr merge` bypassed all
+ * of it on tensor4all/docker-images#1 and #2, 2026-12-15) and approving a review (`.agent/bin/review-post` is the one path
+ * that keeps the one-verdict-per-head rule). The real `gh` is the first one after this directory on PATH.
+ */
+export const GH_WRAPPER = `#!/bin/sh
+set -eu
+case "$0" in
+  */*) self_dir=$(cd "$(dirname "$0")" && pwd) ;;
+  *) self_dir=$(cd "$(dirname "$(command -v "$0" 2>/dev/null || echo "$0")")" && pwd) ;;
+esac
+real=""
+IFS=:
+for d in $PATH; do
+  [ -n "$d" ] || continue
+  [ "$(cd "$d" 2>/dev/null && pwd)" = "$self_dir" ] && continue
+  if [ -x "$d/gh" ]; then real="$d/gh"; break; fi
+done
+IFS='
+'
+[ -n "$real" ] || { echo "gh: not found on PATH" >&2; exit 127; }
+case "$1 $2" in
+  "pr merge")
+    echo "refused: a worker does not merge a PR from its slot: the lead merges with pr_merge after the cross-provider verdict, the required checks and (where the repository requires it) the owner's go-ahead. Reply to the lead in the job thread and let it merge." >&2
+    exit 1 ;;
+  "pr review")
+    for a in "$@"; do
+      case "$a" in --approve|-a|--request-changes|-r)
+        echo "refused: a worker does not approve or request changes with gh pr review from its slot: post a verdict with .agent/bin/review-post (one verdict per head); the lead records it." >&2
+        exit 1 ;;
+      esac
+    done ;;
+  "api "*)
+    for a in "$@"; do
+      case "$a" in *"/pulls/"*"/merge"|*"/merges"|*"/merges/"*)
+        echo "refused: a worker does not merge a PR from its slot (gh api merge): the lead merges with pr_merge after the verdict and the checks." >&2
+        exit 1 ;;
+      esac
+    done
+    case "$*" in
+      *"/reviews"*)
+        for a in "$@"; do
+          case "$a" in event=APPROVE|event=REQUEST_CHANGES|*"\"event\":\"APPROVE\""*|*"\"event\":\"REQUEST_CHANGES\""*)
+            echo "refused: a worker posts a verdict with .agent/bin/review-post, not gh api: one verdict per head." >&2
+            exit 1 ;;
+          esac
+        done ;;
+    esac ;;
+esac
+exec "$real" "$@"
+`;
+
 /** A driver lock older than this is ignored, so a crashed driver cannot block its slot for ever (#99). */
 export const DRIVER_LOCK_MS = 24 * 3600_000;
 
@@ -340,7 +393,11 @@ export function prepareSlot(i: PrepareInput): PrepareResult {
   try {
     mkdirSync(join(dir, ".agent", "bin"), { recursive: true });
     writeFileSync(join(dir, ".agent", "bin", "review-post"), REVIEW_POST, { mode: 0o755 });
+    // The slot's `gh` comes first on PATH, so a merge or an approval from the slot is refused there (#158).
+    writeFileSync(join(dir, ".agent", "bin", "gh"), GH_WRAPPER, { mode: 0o755 });
+    env.PATH = `${join(dir, ".agent", "bin")}:${process.env.PATH ?? "/usr/bin:/bin"}`;
   } catch { /* a read-only slot keeps no command */ }
+  writeFileSync(join(dir, ".agent", "env.json"), JSON.stringify(env, null, 2) + "\n");
   writeFileSync(join(dir, ".agent", "job.json"), JSON.stringify({ job, preparedAt: now.toISOString(), clones, factsDir }, null, 2) + "\n");
   return result;
 }
@@ -378,6 +435,8 @@ function instructions(factsDir: string | null, clones: Clone[]): string {
       : "No cluster facts were provided for this slot (`.agent/facts/` does not exist). Ask your lead if you need to know about the cluster.",
     // Not every slot gets the facts, so the one rule that costs the whole swarm when it is missed is written here as well.
     "Do not poll CI; push and end the turn — the GitHub API quota is shared by every agent, every worker and the owner. `gh pr checks --watch` and `gh run watch` are never run from a slot: one watcher took the quota and every `gh` call in the swarm failed until it reset.",
+    // #158: the slot's gh refuses these, and the text says why so a worker does not fight it.
+    "Do not merge a PR and do not approve one: the slot's `gh` refuses `pr merge` and `pr review --approve` — the lead merges with pr_merge after the verdict and the checks. A review verdict goes through `.agent/bin/review-post` (one verdict per head).",
     "",
     "",
     ...(clones.length

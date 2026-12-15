@@ -889,3 +889,23 @@ describe("a truncated body can be read whole by event id (#149)", () => {
     await expect(callTool(ctx, "matrix_read", { event: "$nope" })).rejects.toThrow(/no message with event id/);
   });
 });
+
+describe("an unreadable details file starts nothing (#154)", () => {
+  it("refuses loudly and never says a worker was spawned", async () => {
+    const spawned: string[] = [];
+    const w = {
+      spawn: async (a: any) => { spawned.push(a.kind); return "started worker w1"; },
+      list: async () => "no workers", tail: async () => "", send: async () => "", kill: async () => "killed",
+    } as any;
+    const tools = workerTools(w, tmp(), new FakeGh());
+    const spawnTool = tools.find((t) => t.name === "worker_spawn")!;
+    await expect((spawnTool as any).execute("id", { kind: "pi-evo", lead: "lead-a", step: "p620.2", repos: ["org/repo-a"], brief_file: "reports/p620.2-missing.md" })).rejects.toThrow(/could not be read.*no worker was started/s);
+    expect(spawned).toEqual([]);
+  });
+
+  it("dispatch_pending shows the request's details path", async () => {
+    const { describeRequest } = await import("../src/worker-requests.js");
+    const text = describeRequest({ id: "$1", lead: "lead-a", kind: "pi-evo", repo: "org/repo-a", step: "p1.1", priority: 5, at: "2026-12-15T00:00:00.000Z", brief: "short\nline", details: "reports/p1.1-123.md" } as any);
+    expect(text).toContain("details: reports/p1.1-123.md");
+  });
+});

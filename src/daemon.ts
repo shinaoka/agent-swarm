@@ -30,7 +30,7 @@ import { Spend } from "./spend.js";
 import { cursorState, jobState, spendState } from "./state.js";
 import { SubagentRunner } from "./subagents.js";
 import { WorkerPort } from "./tools/context.js";
-import { aiReadyRefusal, missingAiReady } from "./ai-ready.js";
+import { aiReadyRefusal, missingAiReady, reviewOnly } from "./ai-ready.js";
 import { REQUEST_HEADER, RequestBook, parseRequest, parseCancel, describeRequest, firstFreeSlot, formatAnswer } from "./worker-requests.js";
 import { Clock, dateOf, sleep, systemClock } from "./util.js";
 
@@ -514,12 +514,14 @@ export class Daemon {
       return r.brief;
     })();
     let target: { repo?: string; n: number } | undefined;
+    let step: { kind?: string; done_when?: { type?: string }; handle?: Record<string, string | number> } | undefined;
     try {
       const view = this.ledger.peerViews().find((v) => v.scope === `lead:${r.lead}`);
-      const h = view?.step(r.step ?? "")?.handle;
+      step = view?.step(r.step ?? "");
+      const h = step?.handle;
       if (h && typeof h.issue === "number") target = { ...(typeof h.repo === "string" ? { repo: h.repo } : {}), n: h.issue };
     } catch { /* the Closes lines still carry the target */ }
-    const missing = await missingAiReady(this.gh, r.repo, briefText, target);
+    const missing = reviewOnly(briefText, { kind: step?.kind, doneWhen: step?.done_when?.type }) ? [] : await missingAiReady(this.gh, r.repo, briefText, target);
     if (missing.length) {
       const why = aiReadyRefusal(missing);
       this.requests.close(id, "refused", why, this.clock());
