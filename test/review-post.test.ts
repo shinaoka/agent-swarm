@@ -14,7 +14,7 @@ describe("review-post: the jq filter survives the shell (#150)", () => {
     const log = join(dir, "gh.log");
     // a fake gh: records its arguments, answers the two reads the script makes
     writeFileSync(join(dir, "gh"), `#!/bin/sh
-echo "ARGS: $*" >> ${log}
+for a in "$@"; do printf 'ARG: %s\\n' "$a" >> ${log}; done
 case "$1 $2" in
   "pr view") echo "2fc2414800000000000000000000000000000000";;
   *) echo "";;
@@ -24,8 +24,9 @@ esac
     writeFileSync(join(dir, "body.md"), "Verdict body\n");
     execFileSync("sh", [script, "tensor4all/campaign-toolkit", "156", "APPROVE", join(dir, "body.md")], { env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, DRY: "1" } });
     const args = readFileSync(log, "utf8");
-    // the filter reached gh whole, not split at the sha
+    // the filter reached gh as ONE argument, with the sha and the join separator quoted for the shell (#150, #160)
     expect(args).toContain('select(.commit_id == "2fc2414800000000000000000000000000000000")');
+    expect(args).toContain('join(",")');
     expect(args).not.toContain('select(.commit_id == )');
   });
 });

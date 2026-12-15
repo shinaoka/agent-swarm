@@ -56,12 +56,12 @@ case "$verdict" in APPROVE|REJECT|COMMENTS) ;; *) echo "verdict must be APPROVE,
 head=$(gh pr view "$pr" -R "$repo" --json headRefOid --jq .headRefOid)
 [ -n "$head" ] || { echo "could not read the head of $repo#$pr" >&2; exit 1; }
 short=$(printf '%s' "$head" | cut -c1-8)
-seen=$(gh api "repos/$repo/pulls/$pr/reviews" --jq "[.[] | select(.commit_id == \\"$head\\") | .user.login] | unique | join(\",\")")
+seen=$(gh api "repos/$repo/pulls/$pr/reviews" --jq "[.[] | select(.commit_id == \\"$head\\") | .user.login] | unique | join(\\",\\")")
 if [ -n "$seen" ]; then
   echo "refused: $repo#$pr already has a review at $short (by $seen): one verdict per head." >&2
   exit 2
 fi
-said=$(gh api "repos/$repo/issues/$pr/comments?per_page=100" --jq "[.[] | select(.body | test(\\"Head reviewed: $short|Head: $short\\")) | .user.login] | unique | join(\",\")" 2>/dev/null || true)
+said=$(gh api "repos/$repo/issues/$pr/comments?per_page=100" --jq "[.[] | select(.body | test(\\"Head reviewed: $short|Head: $short\\")) | .user.login] | unique | join(\\",\\")" 2>/dev/null || true)
 if [ -n "$said" ]; then
   echo "refused: $repo#$pr already has a verdict comment at $short (by $said): one verdict per head." >&2
   exit 2
@@ -437,6 +437,10 @@ function instructions(factsDir: string | null, clones: Clone[]): string {
     "Do not poll CI; push and end the turn — the GitHub API quota is shared by every agent, every worker and the owner. `gh pr checks --watch` and `gh run watch` are never run from a slot: one watcher took the quota and every `gh` call in the swarm failed until it reset.",
     // #158: the slot's gh refuses these, and the text says why so a worker does not fight it.
     "Do not merge a PR and do not approve one: the slot's `gh` refuses `pr merge` and `pr review --approve` — the lead merges with pr_merge after the verdict and the checks. A review verdict goes through `.agent/bin/review-post` (one verdict per head).",
+    // #161: a host restart can kill the slot at any moment, and a worker that never pushed loses its branch with it.
+    "Push your branch within the first 15 minutes, before the work is finished: a host restart or a kill can end this slot at any moment, and an unpushed branch goes with it. Commit early; push often.",
+    // The user manager on a host is one process: a broad kill takes every worker and the swarm's access to the host with it.
+    "Never kill processes you did not start: no `pkill`, `killall`, `kill -9 -1` or bare `kill -9`. Those can take down the whole user session on this host, including every other worker and the swarm's access to it. Stop only the process you started, by its pid.",
     "",
     "",
     ...(clones.length

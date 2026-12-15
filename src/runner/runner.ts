@@ -75,6 +75,16 @@ export class Runner {
     return join(this.o.stateDir!, `answered-${key}-${this.cfg.threadRoot}.jsonl`);
   }
 
+  /**
+   * The brief of the turn in flight (#161). A worker whose host kills the user manager and is then respawned starts with
+   * no message (the brief was already delivered, and the answered-ids file remembers it), so it waits 15 minutes and is
+   * released with the work half-done and nobody told. The text is kept here so a respawn can replay it.
+   */
+  private resumePath(): string {
+    const key = createHash("sha256").update(resolve(process.cwd())).digest("hex").slice(0, 12);
+    return join(this.o.stateDir!, `resume-${key}-${this.cfg.threadRoot}.json`);
+  }
+
   /** The decision for one synced event. Exposed for `run`; returns true if it was queued as a turn. */
   private accept(ev: MatrixEvent): boolean {
     if (!isMessageInThread(ev, this.cfg.threadRoot) || this.seen.has(ev.event_id)) return false;
@@ -149,6 +159,21 @@ export class Runner {
       let turn: { timer: NodeJS.Timeout; watch?: NodeJS.Timeout } | null = null;
       let release: NodeJS.Timeout | null = null;
       let finished = false;
+      // #161: a previous process that died during a turn leaves the state `running`/`hung`; its saved brief is replayed.
+      let resume: string | undefined;
+      let lostJob = false;
+      try {
+        const st = readFileSync(join(process.cwd(), ".agent", "state"), "utf8").trim();
+        if (st === "running" || st === "hung") {
+          try {
+            const saved = JSON.parse(readFileSync(this.resumePath(), "utf8")) as { text?: string; at?: string };
+            if (saved.text) {
+              resume = saved.text;
+              this.log(`resuming after a host restart: the previous process died during a turn (state ${st}); replaying the brief of ${saved.at ?? "unknown time"}`);
+            } else lostJob = true;
+          } catch { lostJob = true; }
+        }
+      } catch { /* a fresh slot: no state file, nothing to resume */ }
       // What the world can see of this turn: `running`, then `hung` when the watchdog fires, then `idle` (agentd reports it).
       const statePath = join(process.cwd(), ".agent", "state");
       const setState = (s: string) => { try { mkdirSync(dirname(statePath), { recursive: true }); writeFileSync(statePath, s); } catch { /* the slot may be gone */ } };
@@ -180,6 +205,9 @@ export class Runner {
         if (turn || finished || this.queue.length === 0) return;
         const batch = this.queue.splice(0);
         const text = batch.map((m) => `[message from ${m.sender}, event ${m.id}]\n${m.body}`).join("\n\n");
+        if (this.o.stateDir) {
+          try { mkdirSync(this.o.stateDir, { recursive: true }); writeFileSync(this.resumePath(), JSON.stringify({ text, at: new Date().toISOString() })); } catch { /* best effort */ }
+        }
         const ms = this.o.turnTimeoutMs ?? 30 * 60_000;
         turn = { timer: setTimeout(() => void finish(1, `a turn took longer than ${ms / 1000} s and was cut off`, stderrNote), ms), watch: undefined };
         lastEventAt = Date.now();
@@ -264,6 +292,18 @@ export class Runner {
         if (!finished && !turn && this.queue.length === 0) void finish(0, `no message came within ${Math.round((this.o.idleStartMs ?? 15 * 60_000) / 60_000)} minutes of starting; the worker is released`);
       }, this.o.idleStartMs ?? 15 * 60_000);
       idleStart.unref?.();
+
+      if (resume) {
+        this.queue.push({
+          sender: "program", id: "resume",
+          body: `This worker's host restarted and the previous process was killed in the middle of its turn. Your brief is below; continue the same job in the same work tree (check git status and the branch) instead of starting over, and push the branch soon.\n\n${resume}`,
+        });
+        pump();
+      } else if (lostJob) {
+        // The brief was not kept (an older runner, or a lost state dir): say so instead of releasing the slot as if idle.
+        this.log("the previous process died during a turn and no brief was saved: the slot cannot resume; the lead is told");
+        void this.post(`This worker's host restarted while it was working and its brief was not saved here, so the job is not resumed. A new message or worker_request is needed; the work tree is kept at ${process.cwd()}.`, true);
+      }
 
       void pollRoom(this.matrix, async (ev) => { if (this.accept(ev)) pump(); }, stop.signal, {
         pollTimeoutMs: this.o.pollTimeoutMs, retryMs: this.o.retryMs, maxRetryMs: this.o.maxRetryMs, log: (l) => this.log(`matrix: ${l}`),
