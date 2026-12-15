@@ -472,6 +472,8 @@ function instructions(factsDir: string | null, clones: Clone[]): string {
     "Do not merge a PR and do not approve one: the slot's `gh` refuses `pr merge` and `pr review --approve` — the lead merges with pr_merge after the verdict and the checks. A review verdict goes through `.agent/bin/review-post` (one verdict per head).",
     // #161: a host restart can kill the slot at any moment, and a worker that never pushed loses its branch with it.
     "Push your branch within the first 15 minutes, before the work is finished: a host restart or a kill can end this slot at any moment, and an unpushed branch goes with it. Commit early; push often.",
+    // #165: a second PR for an issue that already has an open one costs a review and a paid CI run.
+    "One open PR per issue: before opening a PR, look for an open PR that already closes the same issue (gh pr list -R <repo> --state open --json number,title,body). If one exists, push to its branch or report it — do not open a second; a duplicate PR is closed unmerged.",
     // The user manager on a host is one process: a broad kill takes every worker and the swarm's access to the host with it.
     "Never kill processes you did not start: no `pkill`, `killall`, `kill -9 -1` or bare `kill -9`. Those can take down the whole user session on this host, including every other worker and the swarm's access to it. Stop only the process you started, by its pid.",
     "",
