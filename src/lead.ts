@@ -4,6 +4,7 @@ import { StreamFn } from "@mariozechner/pi-agent-core";
 import { Model } from "@mariozechner/pi-ai";
 import { LeadConfig, LoadedConfig, ScheduleJob, leadBudget, leadUserId, loadConfig, loadLead, scheduleProblems } from "./config.js";
 import { ScheduleBook } from "./agent-schedules.js";
+import { primeAppTokens } from "./gh-app-prime.js";
 import { GateRunner, gateExitCode, makeGateRunner } from "./gates/run.js";
 import { OwnRepoMerger } from "./merge.js";
 import { GhCli, GithubApi, GithubMerger, GithubReader, GithubWriter, HttpRegistry, PackageRegistry } from "./github.js";
@@ -234,6 +235,7 @@ export class LeadDaemon {
   readonly book: ScheduleBook;
   private fingerprint: string;
   private stopTicks?: () => void;
+  private stopAppTokens?: () => void;
   private ticking = false;
   private lastStallText = "";
   private lastOwnScan = -Infinity;
@@ -902,6 +904,9 @@ export class LeadDaemon {
   async start(): Promise<void> {
     ensureDir(this.o.stateDir);
     this.log(`lead "${this.lead.name}" of "${this.cfg.project.name}", memory ${this.memory.root}`);
+    // #166: the App's installation tokens for the owners this lead reads (the key is on this Mac); refreshed while it runs.
+    const owners = [...new Set([...this.lead.repos, ...this.lead.upstream].map((r) => r.split("/")[0]))];
+    this.stopAppTokens = await primeAppTokens(owners, { log: (m) => this.log(m) }).catch((e) => { this.log(`GitHub App: ${(e as Error).message}`); return () => {}; });
     await this.scheduler.catchUp();
     this.stopTicks = (this.o.interval ?? ((fn, ms) => { const t = setInterval(fn, ms); return () => clearInterval(t); }))(() => { void this.tickSafe(); }, 30_000);
     void this.feedLoop();
@@ -909,6 +914,7 @@ export class LeadDaemon {
 
   async stop(): Promise<void> {
     this.abort.abort();
+    this.stopAppTokens?.();
     this.stopTicks?.();
     await this.lanes.idle();
     await this.memory.commit("stop");

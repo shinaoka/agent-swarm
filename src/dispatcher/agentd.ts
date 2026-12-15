@@ -41,6 +41,8 @@ export interface AgentdPort {
   tail(machine: string, name: string, lines?: number): Promise<string>;
   send(machine: string, name: string, text: string): Promise<void>;
   kill(machine: string, name: string): Promise<void>;
+  /** Write GitHub App installation tokens (a JSON object {owner: token}) on that machine (#166). */
+  putTokens?(machine: string, tokens: Record<string, string>): Promise<void>;
 }
 
 /** POSIX single-quote, for the one string `ssh` hands the remote forced command (`SSH_ORIGINAL_COMMAND`). */
@@ -85,4 +87,5 @@ export class Agentd implements AgentdPort {
   }
   async send(machine: string, name: string, text: string) { await this.run(machine, ["send", name, text]); }
   async kill(machine: string, name: string) { await this.run(machine, ["kill", name]); }
+  async putTokens(machine: string, tokens: Record<string, string>) { await this.run(machine, ["tokens"], JSON.stringify(tokens)); }
 }

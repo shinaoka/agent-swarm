@@ -640,3 +640,37 @@ echo REAL "$@"
     expect(dup.err).toContain("#3132");
   });
 });
+
+describe("the slot's gh uses the App token for the repository's owner (#166)", () => {
+  const runWith = (args: string[], token: string | undefined, ageMinutes = 0) => {
+    const dir = mkdtempSync(join(tmpdir(), "slotgh-app-"));
+    const bin = join(dir, "bin");
+    const fake = join(dir, "fake");
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(fake, { recursive: true });
+    writeFileSync(join(bin, "gh"), GH_WRAPPER, { mode: 0o755 });
+    writeFileSync(join(fake, "gh"), "#!/bin/sh\necho TOKEN=${GH_TOKEN:-none} REAL \"$@\"\n", { mode: 0o755 });
+    const home = join(dir, "home");
+    mkdirSync(join(home, ".config", "agent-swarm"), { recursive: true });
+    if (token !== undefined) {
+      const f = join(home, ".config", "agent-swarm", "gh-app-token-org");
+      writeFileSync(f, `${token}\n`, { mode: 0o600 });
+      if (ageMinutes) { const t = new Date(Date.now() - ageMinutes * 60_000); utimesSync(f, t, t); }
+    }
+    try {
+      return { out: execFileSync("/bin/sh", [join(bin, "gh"), ...args], { env: { ...process.env, HOME: home, PATH: `${bin}:${fake}:/usr/bin:/bin`, GH_TOKEN: "" }, encoding: "utf8" }), err: "" };
+    } catch (e: any) {
+      return { out: String(e.stdout ?? ""), err: String(e.stderr ?? "") };
+    }
+  };
+  it("passes a fresh owner token to the real gh and ignores a stale one", () => {
+    const fresh = runWith(["pr", "view", "1", "-R", "org/repo"], "ghs_fresh123");
+    expect(fresh.out).toContain("TOKEN=ghs_fresh123 REAL pr view 1 -R org/repo");
+    // an hour-old file is stale (the dispatcher refreshes every 20 minutes)
+    const stale = runWith(["pr", "view", "1", "-R", "org/repo"], "ghs_old123", 61);
+    expect(stale.out).not.toContain("ghs_old123");
+    // an owner with no token file falls back to the host's own login
+    const none = runWith(["pr", "view", "1", "-R", "other/repo"], "ghs_fresh123");
+    expect(none.out).not.toContain("ghs_fresh123");
+  });
+});

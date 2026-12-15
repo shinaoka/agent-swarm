@@ -3,7 +3,9 @@ import { basename, dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { AppserviceMatrix } from "../matrix/appservice.js";
-import { GhCli } from "../github.js";
+import { GhCli, setOwnerToken } from "../github.js";
+import { appCredentialsFromEnv } from "../gh-app-prime.js";
+import { installationToken } from "../gh-app.js";
 import { namespaceRegexes, reEscape, serverNameOf } from "../matrix/wake.js";
 import { Agentd } from "./agentd.js";
 import { AppserviceSlots } from "./appservice-owner.js";
@@ -75,8 +77,9 @@ export async function dispatcherMain(o: { configDir: string; stateDir?: string; 
   };
   // #165: the dispatcher reads the repository's open PRs to refuse a second worker for an issue that already has one.
   const gh = new GhCli(60_000, undefined, { logPath: join(stateDir, "gh-calls.jsonl"), agent: "dispatcher" });
+  const agentd = new Agentd({ machines: cfg.machines });
   const d = new Dispatcher({
-    cfg, owner, ...(runner ? { runner } : {}), agentd: new Agentd({ machines: cfg.machines }), book: new WorkerBook(stateDir), approvals: new Approvals(stateDir), ownerMessage, gh,
+    cfg, owner, ...(runner ? { runner } : {}), agentd, book: new WorkerBook(stateDir), approvals: new Approvals(stateDir), ownerMessage, gh,
     // A worker that vanished is written to the audit with its lead and step: the lead reads it in its stall check (`worker_gone`)
     // and the superagent's dispatch run sees it in `dispatch.jsonl`, so neither has to poll the table to find out (#123).
     onEnded: (w) => console.error(`[dispatcher] worker ${w.name} (${w.lead ?? "no lead"} ${w.step ?? ""}) ended without a finish: its session was gone`),
@@ -86,7 +89,26 @@ export async function dispatcherMain(o: { configDir: string; stateDir?: string; 
   const swept = await d.recover();
   if (swept.length) console.error(`[dispatcher] revoked ${swept.length} profile(s) no worker owned`);
   console.error(`[dispatcher] listening on ${join(stateDir, "dispatcher.sock")}; callers' secrets in ${join(stateDir, "callers")}`);
-  const quit = async () => { await server.stop(); process.exit(0); };
+  // #166: the GitHub App's installation tokens, minted here (the key stays on the Mac) and written to every machine, where
+  // the slot's `gh` wrapper uses the one for the repository's owner. Refreshed every 20 minutes; a token lasts an hour.
+  const appOwners = [...new Set(Object.values(cfg.leads).flatMap((l) => [...l.repos, ...l.upstream]).map((r) => r.split("/")[0]))];
+  const pushTokens = async () => {
+    let creds;
+    try { creds = appCredentialsFromEnv(process.env); } catch (e) { console.error(`[dispatcher] GitHub App: ${(e as Error).message}`); return; }
+    if (!creds) return;
+    const tokens: Record<string, string> = {};
+    for (const owner of appOwners) {
+      try { const t = await installationToken(creds, owner); if (t) { tokens[owner] = t; setOwnerToken(owner, t); } } catch (e) { console.error(`[dispatcher] GitHub App: ${owner}: ${(e as Error).message.slice(0, 120)}`); }
+    }
+    if (!Object.keys(tokens).length) return;
+    for (const m of Object.keys(cfg.machines)) {
+      await agentd.putTokens?.(m, tokens).catch((e) => console.error(`[dispatcher] tokens on ${m}: ${(e as Error).message.slice(0, 120)}`));
+    }
+  };
+  void pushTokens();
+  const tokenTimer = setInterval(() => void pushTokens(), 20 * 60_000);
+  tokenTimer.unref?.();
+  const quit = async () => { clearInterval(tokenTimer); await server.stop(); process.exit(0); };
   process.on("SIGTERM", quit);
   process.on("SIGINT", quit);
 }

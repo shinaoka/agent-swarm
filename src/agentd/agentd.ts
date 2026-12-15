@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync, writeFileSync, chmodSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { archiveSlotDir, execGit, prepareSlot, PrepareRefused, type Git } from "./prepare.js";
@@ -54,6 +54,7 @@ export class Agentd {
       case "send": return this.send(c.name, c.text);
       case "kill": return this.kill(c.name);
       case "prepare": return this.prepare(c, input.stdin);
+      case "tokens": return this.putTokens(input.stdin ?? "");
       case "check": return `ok: ${Object.keys(this.d.workers()).join(", ") || "(no kinds)"}\n`;
       case "serve-ssh": throw new Error("serve-ssh is handled by main");
     }
@@ -81,6 +82,27 @@ export class Agentd {
       const j = JSON.parse(readFileSync(join(cwd, ".agent", "env.json"), "utf8"));
       return Object.fromEntries(Object.entries(j).filter(([, v]) => typeof v === "string")) as Record<string, string>;
     } catch { return {}; }
+  }
+
+  /**
+   * #166: installation tokens for repository owners, written where the slot's `gh` finds them. They come over standard
+   * input (never an argument, never a log); the App's private key stays on the Mac.
+   */
+  private putTokens(stdin: string): string {
+    const j = JSON.parse(stdin) as Record<string, unknown>;
+    if (!j || typeof j !== "object" || Array.isArray(j)) throw new Error("tokens: a JSON object {owner: token}");
+    const dir = join(this.d.home ?? homedir(), ".config", "agent-swarm");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    let n = 0;
+    for (const [owner, token] of Object.entries(j)) {
+      if (!/^[A-Za-z0-9_.-]+$/.test(owner)) continue;
+      if (typeof token !== "string" || !/^ghs_[A-Za-z0-9_]+$/.test(token)) continue;
+      const f = join(dir, `gh-app-token-${owner.toLowerCase()}`);
+      writeFileSync(f, `${token}\n`, { mode: 0o600 });
+      chmodSync(f, 0o600);
+      n++;
+    }
+    return `tokens written: ${n}\n`;
   }
 
   private state(p: Pane): string {

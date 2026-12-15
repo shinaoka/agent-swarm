@@ -100,6 +100,32 @@ done
 IFS='
 '
 [ -n "$real" ] || { echo "gh: not found on PATH" >&2; exit 127; }
+# #166: use the GitHub App's installation token for the repository's owner when the dispatcher has planted a fresh one
+# (refreshed every 20 minutes; a file older than 55 minutes is stale). It is separate from the personal account's quota;
+# an owner without a token (an App that is not installed there) falls back to the host's own gh login.
+owner=""; repo_arg=""; prev=""
+for a in "$@"; do
+  case "$a" in --repo=*|-R=*) repo_arg=\${a#*=} ;; esac
+  case "$prev" in -R|--repo) repo_arg=$a ;; esac
+  prev=$a
+done
+case "$repo_arg" in
+  */*/*) owner=$(printf '%s' "$repo_arg" | awk -F/ '{print $(NF-1)}') ;;
+  */*) owner=\${repo_arg%%/*} ;;
+esac
+if [ -z "$owner" ]; then
+  url=$(git config --get remote.origin.url 2>/dev/null || true)
+  owner=$(printf '%s' "$url" | sed -n 's|.*github\\.com[:/]\\([^/]*\\)/.*|\\1|p' | head -1)
+fi
+if [ -z "$owner" ]; then
+  case "$*" in *"repos/"*) owner=$(printf '%s' "$*" | sed -n 's|.*repos/\\([^/ ]*\\)/.*|\\1|p' | head -1) ;; esac
+fi
+if [ -n "$owner" ] && [ -z "\${GH_TOKEN:-}" ]; then
+  tf="$HOME/.config/agent-swarm/gh-app-token-$(printf '%s' "$owner" | tr 'A-Z' 'a-z')"
+  if [ -f "$tf" ] && [ -n "$(find "$tf" -mmin -55 2>/dev/null || true)" ]; then
+    GH_TOKEN=$(head -n 1 "$tf"); GITHUB_TOKEN=$GH_TOKEN; export GH_TOKEN GITHUB_TOKEN
+  fi
+fi
 case "$1 $2" in
   "pr merge")
     echo "refused: a worker does not merge a PR from its slot: the lead merges with pr_merge after the cross-provider verdict, the required checks and (where the repository requires it) the owner's go-ahead. Reply to the lead in the job thread and let it merge." >&2
