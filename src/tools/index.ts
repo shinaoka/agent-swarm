@@ -1573,7 +1573,16 @@ export function workerTools(w: WorkerPort & { ledger?: { workerRequests(): Array
         // #151: an implementation request bound to an issue the owner has not marked `ai-ready` would end in a zero-line
         // turn (the worker's AGENTS.md forbids it). Refuse before a slot is spent, and say which issue and labels.
         if (a.pr === undefined && a.repos?.[0] && gh) {
-          const missing = await missingAiReady(gh, a.repos[0], long ?? a.brief ?? "");
+          // The step's handle issue is the work; the brief may cite PRs and other issues as context (#156).
+          let target: { repo?: string; n: number } | undefined;
+          if (a.lead && a.step && memoryBase) {
+            try {
+              const lv = new LedgerView(join(memoryBase, `lead-${a.lead.replace(/^lead:/, "")}`), `lead:${a.lead.replace(/^lead:/, "")}`);
+              const h = lv.step(a.step)?.handle;
+              if (h && typeof h.issue === "number") target = { ...(typeof h.repo === "string" ? { repo: h.repo } : {}), n: h.issue };
+            } catch { /* no ledger here: the Closes lines carry the target */ }
+          }
+          const missing = await missingAiReady(gh, a.repos[0], long ?? a.brief ?? "", target);
           if (missing.length) throw new Error(aiReadyRefusal(missing));
         }
         return w.spawn(long && !a.brief ? { ...a, brief: long } : a);

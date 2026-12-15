@@ -513,7 +513,13 @@ export class Daemon {
       if (r.details) { try { return readFileSync(r.details, "utf8") || r.brief; } catch { /* the path is on another host: check the brief */ } }
       return r.brief;
     })();
-    const missing = await missingAiReady(this.gh, r.repo, briefText);
+    let target: { repo?: string; n: number } | undefined;
+    try {
+      const view = this.ledger.peerViews().find((v) => v.scope === `lead:${r.lead}`);
+      const h = view?.step(r.step ?? "")?.handle;
+      if (h && typeof h.issue === "number") target = { ...(typeof h.repo === "string" ? { repo: h.repo } : {}), n: h.issue };
+    } catch { /* the Closes lines still carry the target */ }
+    const missing = await missingAiReady(this.gh, r.repo, briefText, target);
     if (missing.length) {
       const why = aiReadyRefusal(missing);
       this.requests.close(id, "refused", why, this.clock());

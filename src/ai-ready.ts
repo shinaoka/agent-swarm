@@ -11,11 +11,16 @@ export interface NotReady {
   labels: string[];
 }
 
-/** The issue references in an implementation brief: `Closes #123`, `owner/repo#123`, `issue #123`. */
-export function issueRefs(text: string): Array<{ repo?: string; n: number }> {
+/**
+ * The issue the work is **on**, not every issue the brief mentions (#156). On 2026-12-15 the gate refused 20 of 28 requests
+ * because a brief cited a merged PR or a background issue as context. Only the target counts: the `Closes`/`Fixes`/`Resolves`
+ * lines (what the PR will close), never a bare `#n` of prose. A caller that knows the step's handle can pass it as well.
+ */
+export function issueRefs(text: string, target?: { repo?: string; n: number }): Array<{ repo?: string; n: number }> {
   const out: Array<{ repo?: string; n: number }> = [];
   const seen = new Set<string>();
-  const re = /(?<![\w/])(?:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+))?#(\d{1,7})\b/g;
+  if (target?.n) { out.push({ ...(target.repo ? { repo: target.repo } : {}), n: target.n }); seen.add(`${target.repo ?? ""}#${target.n}`); }
+  const re = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+(?:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+))?#(\d{1,7})\b/gi;
   for (const m of String(text ?? "").matchAll(re)) {
     const key = `${m[1] ?? ""}#${m[2]}`;
     if (seen.has(key)) continue;
@@ -31,13 +36,16 @@ export function issueRefs(text: string): Array<{ repo?: string; n: number }> {
  * answer this program cannot get. A repository that does not use the label at all has no issue carrying it, and a request
  * that names an issue there is refused like any other — that is the safe direction, and the message says which label.
  */
-export async function missingAiReady(gh: Pick<GithubApi, "issue">, repo: string, text: string): Promise<NotReady[]> {
+export async function missingAiReady(gh: Pick<GithubApi, "issue">, repo: string, text: string, target?: { repo?: string; n: number }): Promise<NotReady[]> {
   const out: NotReady[] = [];
-  for (const ref of issueRefs(text)) {
+  for (const ref of issueRefs(text, target)) {
     const r = ref.repo ?? repo;
     if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(r)) continue;
     const issue = await gh.issue(r, ref.n).catch(() => undefined);
     if (!issue) continue;
+    // A pull request or a closed issue is not a decision to implement something: a merged PR cited as data must not refuse
+    // the request (#156). Only an open issue can need the label.
+    if ((issue as { isPullRequest?: boolean }).isPullRequest || issue.state === "closed") continue;
     if (issue.labels.includes("ai-ready")) continue;
     out.push({ repo: r, n: ref.n, labels: issue.labels });
   }
