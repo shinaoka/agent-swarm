@@ -246,3 +246,36 @@ describe("an unreadable membership is not an outsider (#138)", () => {
     expect((await gh.contributorClass("org/repo", "someone")).class).toBe("outside");
   });
 });
+
+describe("issue reads are REST (#166)", () => {
+  it("maps REST issue fields, and listOpen drops the PRs the issue endpoint returns", async () => {
+    const calls: string[][] = [];
+    const gh = new GhCli(1000, async (a) => {
+      calls.push(a);
+      if (a[1]?.endsWith("/issues/2")) return JSON.stringify({ number: 2, title: "i", html_url: "u", state: "closed", state_reason: "completed", user: { login: "b" }, labels: [{ name: "bug" }, { name: "ai-ready" }], comments: 3, updated_at: "2026-12-15T00:00:00Z", body: "text", assignees: [{ login: "c" }] });
+      if (a[1]?.includes("/issues?state=open")) return JSON.stringify([{ number: 3, title: "o", html_url: "u", state: "open", user: { login: "d" }, labels: [], comments: 0, updated_at: "2026-12-15T00:00:00Z" }, { number: 4, title: "pr hide", state: "open", pull_request: {} }]);
+      if (a[0] === "pr") return JSON.stringify([{ number: 5, title: "p", url: "u", state: "OPEN", isDraft: false, headRefOid: "abc", author: { login: "a" }, labels: [], reviewDecision: "", statusCheckRollup: [], comments: 0, updatedAt: "2026-12-15T00:00:00Z" }]);
+      return "{}";
+    });
+    const i = await gh.issue("org/repo", 2);
+    expect(calls[0]).toEqual(["api", "repos/org/repo/issues/2"]);
+    expect(i).toMatchObject({ state: "closed", completed: true, author: "b", labels: ["ai-ready", "bug"], comments: 3, body: "text", assignees: ["c"] });
+    expect(i.isPullRequest).toBeUndefined();
+    const open = await gh.listOpen("org/repo");
+    expect(open.issues.map((x) => x.number)).toEqual([3]);
+    expect(open.prs.map((x: { number: number }) => x.number)).toEqual([5]);
+  });
+});
+
+describe("a rate-limit failure names the reset (#166)", () => {
+  it("asks the free endpoint once per minute and says when the quota comes back", async () => {
+    let probes = 0;
+    const gh = new GhCli(1000, async (a) => {
+      if (a[1] === "rate_limit") { probes++; return JSON.stringify({ resources: { graphql: { used: 5000, remaining: 0, reset: 1797300000 }, core: { used: 10, remaining: 4990, reset: 1797300000 } } }); }
+      throw new Error("gh: GraphQL: API rate limit already exceeded for user ID 1");
+    });
+    await expect(gh.pr("org/repo", 1)).rejects.toThrow(/GitHub rate limit: graphql remaining 0 \(resets 2026-12-15.*core remaining 4990.*do not retry/s);
+    await expect(gh.issue("org/repo", 2)).rejects.toThrow(/do not retry/);
+    expect(probes).toBe(1);
+  });
+});

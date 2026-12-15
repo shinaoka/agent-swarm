@@ -231,10 +231,13 @@ export const toPr = (repo: string, j: any): PrMeta => ({
   closes: Array.isArray(j.closingIssuesReferences) ? j.closingIssuesReferences.map((c: any) => `${c.repository?.nameWithOwner ?? repo}#${c.number}`) : undefined,
 });
 const toIssue = (repo: string, j: any): IssueMeta => ({
-  repo, number: j.number, title: j.title, url: j.url,
-  state: j.state === "CLOSED" ? "closed" : "open", completed: j.stateReason === "COMPLETED",
-  author: j.author?.login ?? "", labels: (j.labels ?? []).map((l: any) => l.name).sort(),
-  comments: j.comments?.length ?? j.comments ?? 0, updatedAt: j.updatedAt,
+  repo, number: j.number, title: j.title, url: j.url ?? j.html_url,
+  // GraphQL: state "CLOSED", stateReason "COMPLETED", author {login}; REST: "closed", state_reason, user {login}, labels are
+  // objects. Both map to the same IssueMeta (#166: the issue read moved to REST).
+  state: String(j.state ?? "").toUpperCase() === "CLOSED" ? "closed" : "open",
+  completed: String(j.stateReason ?? j.state_reason ?? "").toUpperCase() === "COMPLETED",
+  author: (j.author ?? j.user)?.login ?? "", labels: (j.labels ?? []).map((l: any) => (typeof l === "string" ? l : l?.name)).filter(Boolean).sort(),
+  comments: Array.isArray(j.comments) ? j.comments.length : (j.comments ?? 0), updatedAt: j.updatedAt ?? j.updated_at,
   assignees: (j.assignees ?? []).map((a: any) => a.login ?? a).filter(Boolean).sort(),
   ...(j.pull_request ? { isPullRequest: true } : {}),
   ...(typeof j.body === "string" && j.body.trim() ? { body: j.body } : {}),
@@ -271,10 +274,33 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
       this.record(args, "ok", Date.now() - started);
       return out;
     } catch (e) {
-      this.record(args, `fail ${(e as Error).message.slice(0, 120).replace(/\s+/g, " ")}`, Date.now() - started);
+      const msg = (e as Error).message ?? "";
+      this.record(args, `fail ${msg.slice(0, 120).replace(/\s+/g, " ")}`, Date.now() - started);
+      // #166: a rate-limit failure says when the quota resets, so the agent does not retry into the wall. `/rate_limit` is
+      // free (it does not count against the limit), and the answer is cached for a minute: a burst of failures asks once.
+      if (/rate limit|api rate|secondary rate|abuse detection/i.test(msg)) {
+        const info = await this.rateLimit().catch(() => undefined);
+        const note = info
+          ? ` GitHub rate limit: graphql remaining ${info.graphql.remaining} (resets ${info.graphql.resetAt}), core remaining ${info.core.remaining} (resets ${info.core.resetAt}); do not retry this call before the reset — do non-GitHub work until then.`
+          : " GitHub rate limit: do not retry this call before the reset (check gh api rate_limit).";
+        throw new Error(`${msg.trim()}${note}`);
+      }
       throw e;
     }
   };
+
+  private rlCache?: { at: number; value: { graphql: { used: number; remaining: number; resetAt: string }; core: { used: number; remaining: number; resetAt: string } } };
+  /** The current rate-limit budget, from the free REST endpoint, cached for a minute (#166). */
+  async rateLimit() {
+    const now = Date.now();
+    if (this.rlCache && now - this.rlCache.at < 60_000) return this.rlCache.value;
+    const out = await this.runner(["api", "rate_limit"], this.timeoutMs, undefined);
+    const rl = parseFirstJson(out, "gh api rate_limit") as any;
+    const one = (x: any) => ({ used: Number(x?.used ?? 0), remaining: Number(x?.remaining ?? 0), resetAt: new Date(Number(x?.reset ?? 0) * 1000).toISOString() });
+    const value = { graphql: one(rl?.resources?.graphql), core: one(rl?.resources?.core) };
+    this.rlCache = { at: now, value };
+    return value;
+  }
 
   /**
    * One line per call: when, which agent, which program path (the first frame outside this file, e.g. `ledger/checks`), the
@@ -317,13 +343,20 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
     return String(n);
   }
   async pr(repo: string, n: number) { return toPr(repo, await this.ghJson(["pr", "view", GhCli.num(n, "PR"), "-R", checkRepo(repo), "--json", PR_FIELDS])); }
-  async issue(repo: string, n: number) { return toIssue(repo, await this.ghJson(["issue", "view", GhCli.num(n, "issue"), "-R", checkRepo(repo), "--json", ISSUE_FIELDS])); }
+  /**
+   * #166: issues are read with REST (the issues endpoint), not `gh issue view` — that is GraphQL and it is the single most
+   * frequent call of the swarm (134k `issue view` in the call log). Same IssueMeta shape: state and state_reason are
+   * normalised in `toIssue`, labels and assignees are objects in REST.
+   */
+  async issue(repo: string, n: number) { return toIssue(repo, await this.ghJson(["api", `repos/${checkRepo(repo)}/issues/${GhCli.num(n, "issue")}`])); }
   async listOpen(repo: string) {
     const [prs, issues] = await Promise.all([
       this.ghJson(["pr", "list", "-R", checkRepo(repo), "--state", "open", "--limit", "100", "--json", PR_FIELDS]),
-      this.ghJson(["issue", "list", "-R", checkRepo(repo), "--state", "open", "--limit", "100", "--json", ISSUE_FIELDS]),
+      // #166: the issue list is REST; the endpoint returns PRs too, which are dropped here (PRs have their own read above).
+      this.ghJson(["api", `repos/${checkRepo(repo)}/issues?state=open&per_page=100`]).catch(() => []),
     ]);
-    return { prs: prs.map((j: any) => toPr(repo, j)), issues: issues.map((j: any) => toIssue(repo, j)) };
+    const openIssues = (Array.isArray(issues) ? issues : []).filter((j: any) => j && !j.pull_request);
+    return { prs: prs.map((j: any) => toPr(repo, j)), issues: openIssues.map((j: any) => toIssue(repo, j)) };
   }
   /** A GraphQL query with variables (the stall patrol's search per owner, #159). */
   async graphqlJson<T = any>(query: string, vars: Record<string, string> = {}): Promise<T> {

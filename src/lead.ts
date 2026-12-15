@@ -542,15 +542,23 @@ export class LeadDaemon {
     ]);
   }
 
-  /** Re-read the configuration's schedules and subagent roles; the rest of the lead's configuration is read at start. */
+  /**
+   * Re-read the configuration: the schedules and subagent roles, and the **budget** ([budget] and [budget.lead.<id>]) with
+   * the rest of the lead's configuration. The superagent has re-read the whole configuration on every tick for long; a lead
+   * kept the budget it started with, so a raised ceiling or per-lead cap did not reach it until it was restarted (#170).
+   */
   private reloadSchedules(): void {
     try {
       const next = loadConfig(this.o.configDir);
       if (next.fingerprint === this.fingerprint) return;
       this.fingerprint = next.fingerprint;
+      // The lead's own budget: the global values with [budget.lead.<id>] on top (the same derivation as in the constructor).
+      const budget = leadBudget(next.project, this.lead.id);
       Object.assign(this.cfg, { schedules: next.schedules, subagents: next.subagents, leads: next.leads });
+      this.cfg.project.budget = budget;
       for (const p of scheduleProblems(next)) this.log(`ERROR ${p}`);
       this.applyJobs();
+      this.log(`configuration changed (rules ${next.rulesHash.slice(0, 12)}): schedules and budget reloaded; daily cap $${budget.dailyCost.toFixed(2)}`);
     } catch (e) { this.log(`configuration not reloaded: ${(e as Error).message}`); }
   }
 
@@ -903,7 +911,7 @@ export class LeadDaemon {
 
   async start(): Promise<void> {
     ensureDir(this.o.stateDir);
-    this.log(`lead "${this.lead.name}" of "${this.cfg.project.name}", memory ${this.memory.root}`);
+    this.log(`lead "${this.lead.name}" of "${this.cfg.project.name}", memory ${this.memory.root}, daily cap $${(leadBudget(this.cfg.project, this.lead.id).dailyCost ?? 0).toFixed(2)}`);
     // #166: the App's installation tokens for the owners this lead reads (the key is on this Mac); refreshed while it runs.
     const owners = [...new Set([...this.lead.repos, ...this.lead.upstream].map((r) => r.split("/")[0]))];
     this.stopAppTokens = await primeAppTokens(owners, { log: (m) => this.log(m) }).catch((e) => { this.log(`GitHub App: ${(e as Error).message}`); return () => {}; });

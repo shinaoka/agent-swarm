@@ -560,3 +560,20 @@ describe("a lead learns from the program that its worker is gone", () => {
     f.reg.unregister();
   });
 });
+
+describe("a lead re-reads its budget when the configuration changes (#170)", () => {
+  it("picks up a raised [budget] and its own [budget.lead.demo] cap on the next tick", () => {
+    const f = faux();
+    const dir = configWithLead();
+    const { d } = boot(f, { configDir: dir });
+    const p = join(dir, "project.toml");
+    writeFileSync(p, readFileSync(p, "utf8").replace("min_interval_seconds = 0", "min_interval_seconds = 0\ndaily_cost = 9.0") + "\n[budget.lead.demo]\ndaily_cost = 4.0\n");
+    (d as any).reloadSchedules();
+    expect((d as any).cfg.project.budget.dailyCost).toBe(4.0);
+    // and the project-wide value when the lead has no override of its own
+    writeFileSync(p, readFileSync(p, "utf8").replace("\n[budget.lead.demo]\ndaily_cost = 4.0\n", "\n"));
+    (d as any).reloadSchedules();
+    expect((d as any).cfg.project.budget.dailyCost).toBe(9.0);
+    f.reg.unregister();
+  });
+});
