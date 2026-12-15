@@ -823,3 +823,21 @@ describe("a schedule's gate is not a completion condition (#146)", () => {
     await expect(checkDoneWhenKind({}, { type: "gate", script: "release-ok" }, () => {}, schedules)).resolves.toBeUndefined();
   });
 });
+
+describe("owner_confirm resolves the superagent's relay id to the owner's event (#163)", () => {
+  it("accepts the relay event id and records the owner's own id as evidence", () => {
+    const l = new Ledger(tmp(), () => T0, { scope: "lead:demo" });
+    l.createPlan({ title: "p", thread: "$t", steps: [{ title: "publish", done_when: { type: "owner_confirms" } }] }, "lead:demo");
+    const ownerId = "$ownerEvent1";
+    l.ownerEvents = () => true;
+    l.ownerEventLookup = () => ({ thread: "$t", time: new Date(T0.getTime() + 1000).toISOString(), body: "publish p1.1 yes" });
+    l.resolveOwnerEvent = (id) => (id === "$relayEvent1" ? ownerId : undefined);
+    const s = l.confirmByOwner("p1.1", "$relayEvent1");
+    expect(s.state).toBe("done");
+    expect(l.events().find((e: any) => e.to === "done")!.evidence).toBe(`owner confirmed in ${ownerId}`);
+    // an id that is neither the owner's nor a relay's fails with the reason and where the owner has to post
+    const m = new Ledger(tmp(), () => T0, { scope: "lead:demo" });
+    m.createPlan({ title: "p", thread: "$t", steps: [{ title: "publish", done_when: { type: "owner_confirms" } }] }, "lead:demo");
+    expect(() => m.confirmByOwner("p1.1", "$unknown")).toThrow(/must post in the room of this step's plan.*#sir.*only through that relay/s);
+  });
+});

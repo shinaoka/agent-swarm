@@ -250,6 +250,8 @@ export class LeadDaemon {
   private ownerEventIds = new Set<string>();
   /** Owner decisions the superagent relayed into this room: the owner's event id, and the relay message that carried it. */
   private relayedOwner = new Map<string, { relay: string; at: string }>();
+  /** #163: the superagent's relay event id → the owner's event id it carries. */
+  private relayToOwner = new Map<string, string>();
   /** The minimum interval between this lead's runs (#126): a lead that runs every two minutes pays for its whole context twice. */
   private readonly gate: RunGate;
   /** When this lead was last told that a slot stands idle (#132): at most one of those every fifteen minutes. */
@@ -290,11 +292,14 @@ export class LeadDaemon {
         const r = JSON.parse(line) as { id: string; relay: string; at: string };
         if (!r.id) continue;
         this.relayedOwner.set(r.id, { relay: r.relay, at: r.at ?? "" });
+        this.relayToOwner.set(r.relay, r.id);
         this.ownerEventIds.add(r.id);
       }
     } catch { /* none yet */ }
     this.ledger.ownerEvents = (id) => this.ownerEventIds.has(id);
     this.ledger.relayOf = (id) => this.relayedOwner.get(id)?.relay;
+    // #163: a lead may pass the superagent's relay event id to owner_confirm; the ledger resolves it to the owner's event.
+    this.ledger.resolveOwnerEvent = (id) => this.relayToOwner.get(id);
     // A relayed event has no instruction of its own in this memory: its record is the superagent's message that carried it.
     this.ledger.ownerEventLookup = (id) => {
       const i = this.memory.instructions().find((x) => x.event_id === id);
@@ -581,6 +586,7 @@ export class LeadDaemon {
       const relayed = m.senderId === this.superagentId ? relayedFrom(msg.body) : undefined;
       if (relayed) {
         this.relayedOwner.set(relayed, { relay: m.eventId, at: msg.body ?? "" });
+        this.relayToOwner.set(m.eventId, relayed);
         this.ownerEventIds.add(relayed);
         // Written down: a lead restarts often, and a relay it saw before the restart must still confirm afterwards (#118).
         try { appendFileSync(join(this.memory.root, "owner-relays.jsonl"), JSON.stringify({ id: relayed, relay: m.eventId, at: msg.body ?? "" }) + "\n"); } catch { /* best effort */ }

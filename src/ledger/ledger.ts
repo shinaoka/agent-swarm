@@ -506,13 +506,20 @@ export class Ledger extends LedgerView {
    * decides whether that message is this step's: in the step's plan thread (or naming the step), newer than the
    * step, and not already spent on another step. Then the program writes `done`, as `program`, with that event as evidence.
    */
+  /**
+   * A relayed owner decision may be given by the superagent's relay event id instead of the owner's own: the lead's
+   * `owner_confirm` then resolves it here (#163). Set by the lead, which keeps the relay→owner map.
+   */
+  resolveOwnerEvent?: (relayEventId: string) => string | undefined;
+
   confirmByOwner(stepId: string, eventId: string): Step {
     const s = this.step(stepId);
     if (!s) throw new LedgerError(`no such step: ${stepId}`);
     if (s.state === "done" || s.state === "dropped") throw new LedgerError(`${stepId} is ${s.state} and cannot change`);
+    eventId = this.resolveOwnerEvent?.(eventId) ?? eventId;
     if (s.done_when.type !== "owner_confirms") throw new LedgerError(`${stepId} is done when ${s.done_when.type}, not when the owner confirms: the program checks that`);
     const ev = this.ownerEventInfo(eventId);
-    if (!ev) throw new LedgerError(`${eventId} is not a message of the owner`);
+    if (!ev) throw new LedgerError(`${eventId} is not a message of the owner that this program has recorded: the owner must post in the room of this step's plan (the lead's work room), or the superagent must relay the owner's message here — the relay carries its "relayed-from" line and records the owner's event id, so owner_confirm works with the owner's id or with the relay's id. A message the owner wrote in #sir reaches a lead only through that relay (#163).`);
     const thread = this.plan(s.plan)?.thread;
     const names = new RegExp(`(^|[^\\w.])${stepId.replace(/\./g, "\\.")}($|[^\\w])`).test(ev.body ?? "");
     if (!(thread !== undefined && ev.thread === thread) && !names) {

@@ -56,8 +56,20 @@ export async function checkCondition(d: DoneWhen, world: World, ledger: Ledger, 
         // #2333 and four more ledgers).
         return { met: true, evidence: `${d.repo}#${d.issue} closed${i.completed ? " as completed" : " as not planned"}` };
       }
-      case "tag_exists":
+      case "tag_exists": {
+        // A tag name alone is not the tag the publish starts from: `v0.18.1` was a workspace tag at another commit while the
+        // crate's release tag did not exist yet (#162). With `commit`, the tag's target is checked.
+        if (d.commit && world.gh.tagCommit) {
+          const at = await world.gh.tagCommit(d.repo, d.tag).catch(() => undefined);
+          if (!at) return { met: false, note: `tag ${d.tag} does not exist in ${d.repo}` };
+          const want = d.commit.toLowerCase();
+          const got = at.toLowerCase();
+          return got.startsWith(want.slice(0, 40)) || want.startsWith(got.slice(0, 40))
+            ? { met: true, evidence: `tag ${d.tag} points at ${got.slice(0, 12)} in ${d.repo}` }
+            : { met: false, note: `tag ${d.tag} points at ${got.slice(0, 12)}, not at the expected ${want.slice(0, 12)}` };
+        }
         return (await world.gh.tagExists(d.repo, d.tag)) ? { met: true, evidence: `tag ${d.tag} exists in ${d.repo}` } : { met: false };
+      }
       case "release_published":
         return (await world.gh.releasePublished(d.repo, d.tag)) ? { met: true, evidence: `release ${d.tag} published in ${d.repo}` } : { met: false };
       case "package_published": {

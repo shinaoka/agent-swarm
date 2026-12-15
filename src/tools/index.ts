@@ -35,7 +35,7 @@ const DoneWhenSchema = Type.Object({
   type: Type.String({ description: "pr_merged | issue_closed | tag_exists | release_published | package_published | ci_green | review_passed | gate | owner_confirms" }),
   repo: opt(Type.String()), pr: opt(Type.Integer()), issue: opt(Type.Integer()), tag: opt(Type.String()),
   registry: opt(Type.String()), name: opt(Type.String()), version: opt(Type.String()),
-  ref: opt(Type.String()), workflow: opt(Type.String()), script: opt(Type.String()),
+  ref: opt(Type.String()), workflow: opt(Type.String()), script: opt(Type.String()), commit: opt(Type.String({ description: "tag_exists: the commit the tag must point at; a tag at another commit does not satisfy the step" })),
 }, { description: "A typed completion condition the program can check. A step it cannot check says owner_confirms." });
 
 const StepSchema = Type.Object({

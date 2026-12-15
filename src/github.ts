@@ -72,6 +72,8 @@ export interface GithubApi {
   commitStatuses?(repo: string, ref: string): Promise<Array<{ name: string; state: string; bucket: string; link: string }>>;
   /** Whether a tag points at this commit (see `GhCli.tagAt`). */
   tagAt?(repo: string, sha: string): Promise<{ tag: string } | undefined>;
+  /** The commit a tag points at (annotated tags resolved), when the tag exists (#162). */
+  tagCommit?(repo: string, tag: string): Promise<string | undefined>;
   /** The same judgement, with its evidence (see `GhCli.contributorClass`). */
   contributorClass?(repo: string, login: string, extraMembers?: string[]): Promise<ContributorClass>;
   /** Approve a workflow run a fork's first-time contributor started (`POST /actions/runs/{id}/approve`). */
@@ -477,6 +479,16 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
     return undefined;
   }
 
+  /** The commit a tag points at (an annotated tag is resolved to its commit), or undefined when it does not exist (#162). */
+  async tagCommit(repo: string, tag: string): Promise<string | undefined> {
+    const r = checkRepo(repo);
+    const ref = (await this.ghJson(["api", `repos/${r}/git/ref/tags/${encodeURIComponent(tag)}`]).catch(() => undefined)) as any;
+    const obj = ref?.object;
+    if (!obj?.sha) return undefined;
+    if (obj.type !== "tag") return String(obj.sha);
+    const t = (await this.ghJson(["api", `repos/${r}/git/tags/${obj.sha}`]).catch(() => undefined)) as any;
+    return t?.object?.sha ? String(t.object.sha) : undefined;
+  }
   async tagExists(repo: string, tag: string) {
     try { await this.gh(["api", `repos/${checkRepo(repo)}/git/ref/tags/${encodeURIComponent(tag)}`, "--silent"]); return true; } catch { return false; }
   }

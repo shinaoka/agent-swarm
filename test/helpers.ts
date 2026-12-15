@@ -73,6 +73,9 @@ export class FakeGh implements GithubApi, GithubReader, GithubWriter, GithubMerg
   async listOpen() { return { prs: [...this.prs.values()].filter((p) => p.state === "open"), issues: [...this.issues.values()].filter((i) => i.state === "open") }; }
   async repoOwner() { this.ownerCalls++; return this.owner; }
   async tagExists(_r: string, t: string) { return this.tags.has(t); }
+  /** The commit a tag points at; tests set `tagCommits` when the target matters (#162). */
+  tagCommits = new Map<string, string>();
+  async tagCommit(_r: string, t: string) { return this.tagCommits?.get(t); }
   async releasePublished() { return false; }
   async latestRun() { return undefined; }
   red: Array<{ workflow: string; url: string }> = [];

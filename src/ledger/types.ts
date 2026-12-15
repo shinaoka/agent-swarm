@@ -5,7 +5,7 @@ export const STEP_STATES: StepState[] = ["todo", "active", "waiting", "needs_own
 export type DoneWhen =
   | { type: "pr_merged"; repo: string; pr?: number }
   | { type: "issue_closed"; repo: string; issue: number }
-  | { type: "tag_exists"; repo: string; tag: string }
+  | { type: "tag_exists"; repo: string; tag: string; /** When present, the tag must point at this commit (#162). */ commit?: string }
   | { type: "release_published"; repo: string; tag: string }
   /** `repo` is where the tag must be: a published crate whose tag is missing (or points elsewhere) is not released (#76). */
   | { type: "package_published"; registry: string; name: string; version: string; repo?: string }
