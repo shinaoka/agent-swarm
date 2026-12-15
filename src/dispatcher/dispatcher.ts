@@ -265,11 +265,20 @@ export class Dispatcher {
           ...(st?.handle && typeof st.handle.issue === "number" ? [st.handle.issue] : []),
           ...issueRefs(brief).filter((r) => !r.repo || r.repo === repo0).map((r) => r.n),
         ])];
-        if (repo0 && targets.length && this.d.gh && !/\b(rebase|re-?open|reopen|replace|supersede|duplicate|why)\b/i.test(brief)) {
+        if (repo0 && targets.length && this.d.gh) {
           const opened = await this.d.gh.listOpen(repo0).catch(() => undefined);
           const existing = opened?.prs.find((p) => targets.some((n) => p.closes?.includes(`${repo0}#${n}`)));
-          if (existing) {
-            return asVerdict(refuse("open_pr_exists", `${repo0}#${targets.join(", #")} (${lead} ${step}) already has an open PR #${existing.number} (${existing.title}): a second PR would duplicate the review and the CI. Push to that PR's branch or continue there; start a second worker only with the reason in the brief (for example a rebase of a member's PR).`));
+          // #168: a step that continues the existing PR must be able to run. The brief is the only text the dispatcher gets
+          // (a lead's request has no reason field), so it counts as the reason when it names the open PR, says "no new PR",
+          // or writes reason:/why:. The guard's own words named a reason but no spellings were accepted.
+          const reasonGiven = existing && (
+            new RegExp(`#${existing.number}\\b`).test(brief)
+            || /\b(no new pr|no second pr|no new branch|continue (on|the|with) (the )?(existing|same)|same (branch|pr)|push (only )?to (that|the same|the existing) (branch|pr))\b/i.test(brief)
+            || /\b(reason|why)\s*:/i.test(brief)
+            || /\b(rebase|re-?open|reopen|replace|supersede|duplicate)\b/i.test(brief)
+          );
+          if (existing && !reasonGiven) {
+            return asVerdict(refuse("open_pr_exists", `${repo0}#${targets.join(", #")} (${lead} ${step}) already has an open PR #${existing.number} (${existing.title}): a second PR would duplicate the review and the CI. Push to that PR's branch or continue there; start a second worker only when the brief says why — name PR #${existing.number}, say "no new PR", write a reason:/why: line, or name the reason (rebase of a member's PR).`));
           }
         }
         if (publishes && st && st.done_when.type === "package_published") {

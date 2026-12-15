@@ -79,3 +79,19 @@ describe("publishing the crate the caller named (#157)", () => {
     expect(calls[0]).toEqual(["publish", "--locked", "-p", "tenferro-core-ops"]);
   });
 });
+
+describe("an x86-only crate publishes with its metadata target (#169)", () => {
+  const run = (calls: string[][]) => (_c: string, args: string[]) => { calls.push(args); return "ok"; };
+  it("passes --target from [package.metadata.release] and keeps verify on", () => {
+    const calls: string[][] = [];
+    const meta = () => JSON.stringify({ packages: [{ name: "gemm-x86", version: "0.1.32", metadata: { release: { target: "x86_64-unknown-linux-gnu" } } }] });
+    cargoPublish({ crate: "gemm-x86", version: "0.1.32", commit: "abc", workdir: "/tmp", deps: { keychain: () => "t", meta, run: run(calls) } });
+    expect(calls[0]).toEqual(["publish", "--locked", "-p", "gemm-x86", "--target", "x86_64-unknown-linux-gnu"]);
+    expect(calls[0]).not.toContain("--no-verify");
+    // without the metadata, no --target is added
+    const calls2: string[][] = [];
+    const meta2 = () => JSON.stringify({ packages: [{ name: "plain", version: "1.0.0" }] });
+    cargoPublish({ crate: "plain", version: "1.0.0", commit: "abc", workdir: "/tmp", deps: { keychain: () => "t", meta: meta2, run: run(calls2) } });
+    expect(calls2[0]).toEqual(["publish", "--locked", "-p", "plain"]);
+  });
+});

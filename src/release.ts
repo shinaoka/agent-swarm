@@ -83,14 +83,19 @@ export function cargoPublish(a: PublishArgs): string {
   // Which crate does this workspace have at this version? Without `-p`, cargo publishes whatever crate the directory is
   // (a workspace root publishes the first member), so the lead's `crate` argument chose nothing (#157).
   const metaText = d.meta ? d.meta() : run("cargo", ["metadata", "--no-deps", "--format-version", "1"], { cwd: a.workdir }).trim();
-  let packages: Array<{ name?: string; version?: string }> = [];
-  try { packages = (JSON.parse(metaText) as { packages?: Array<{ name?: string; version?: string }> }).packages ?? []; } catch { /* no metadata: -p still names the crate below */ }
+  let packages: Array<{ name?: string; version?: string; metadata?: { release?: { target?: unknown }; publish?: { target?: unknown } } }> = [];
+  try { packages = (JSON.parse(metaText) as { packages?: Array<{ name?: string; version?: string; metadata?: { release?: { target?: unknown }; publish?: { target?: unknown } } }> }).packages ?? []; } catch { /* no metadata: -p still names the crate below */ }
+  let target: string | undefined;
   if (packages.length) {
     const at = packages.find((p) => p.name === a.crate);
     if (!at) throw new Error(`refused: the workspace in ${a.workdir} has no package ${a.crate} (it has: ${packages.map((p) => p.name).filter(Boolean).join(", ")}): nothing is published`);
     if (at.version !== a.version) throw new Error(`refused: ${a.crate} in ${a.workdir} is ${at.version}, not ${a.version}: nothing is published`);
+    // #169: an x86-only crate cannot pass cargo publish's verify on an aarch64 Mac. The target comes from the crate's own
+    // metadata (`[package.metadata.release] target = "x86_64-unknown-linux-gnu"`), never from the caller's words; verify stays on.
+    const t = at.metadata?.release?.target ?? at.metadata?.publish?.target;
+    if (typeof t === "string" && /^[A-Za-z0-9_.-]+$/.test(t)) target = t;
   }
-  return run("cargo", ["publish", "--locked", "-p", a.crate], { cwd: a.workdir, env: { ...process.env, CARGO_REGISTRY_TOKEN: token } }).trim();
+  return run("cargo", ["publish", "--locked", "-p", a.crate, ...(target ? ["--target", target] : [])], { cwd: a.workdir, env: { ...process.env, CARGO_REGISTRY_TOKEN: token } }).trim();
 }
 
 /** Does the published archive name the approved commit? The last check of the chain, and the one that catches a wrong tag. */

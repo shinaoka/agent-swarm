@@ -558,15 +558,23 @@ describe("one open PR per issue (#165)", () => {
     const mem = join(stateDir, "mem-lead-a");
     mkdirSync(join(mem, "tasks"), { recursive: true });
     const l = new Ledger(mem, () => new Date("2026-12-15T09:00:00Z"), { scope: "lead:a" });
-    l.createPlan({ title: "work", steps: [{ title: "fix issue", kind: "issue", handle: { repo: "org/repo-a", issue: 5 }, done_when: { type: "issue_closed", repo: "org/repo-a", issue: 5 } }] }, "lead:a");
-    const gh = { listOpen: async () => ({ prs: [{ number: 3132, title: "fix: zero-dim validation", closes: ["org/repo-a#5"] }] }) };
+    // three issues, each with its own open PR (the ledger refuses two steps on one issue)
+    l.createPlan({ title: "work", steps: [5, 6, 7].map((i) => ({ title: `fix issue ${i}`, kind: "issue", handle: { repo: "org/repo-a", issue: i }, done_when: { type: "issue_closed", repo: "org/repo-a", issue: i } })) }, "lead:a");
+    const gh = { listOpen: async () => ({ prs: [
+      { number: 3132, title: "fix: zero-dim validation", closes: ["org/repo-a#5"] },
+      { number: 3201, title: "fix: the second one", closes: ["org/repo-a#6"] },
+      { number: 3301, title: "fix: the third one", closes: ["org/repo-a#7"] },
+    ] }) };
     const d2 = new Dispatcher({ cfg: parseDispatch(`${BASE}\n[lead.lead-a]\nrepos = ["org/repo-a"]\nmemory = "${mem}"\n`, { home: HOME }), owner, agentd, book: new WorkerBook(stateDir), approvals, home: HOME, gh });
     const no = await d2.handle("superagent", "worker_spawn", { kind: "claude", slot: "w1", lead: "lead-a", step: "p1.1", repos: ["org/repo-a"], brief: "implement the fix" });
     expect(no).toMatchObject({ outcome: "refused", reason: "open_pr_exists" });
     expect((no as any).message).toContain("#3132");
     expect((no as any).message).toContain("fix: zero-dim validation");
-    // the reason in the brief lets it through (a rebase of a member's PR)
-    const ok = await d2.handle("superagent", "worker_spawn", { kind: "claude", slot: "w1", lead: "lead-a", step: "p1.1", repos: ["org/repo-a"], brief: "rebase the member's PR onto main" });
+    // #168: the brief the lane actually writes counts as the reason when it names the open PR, says no new PR, or has a
+    // reason:/why: line — a lead's request has no reason field of its own.
+    const ok = await d2.handle("superagent", "worker_spawn", { kind: "claude", slot: "w2", lead: "lead-a", step: "p1.2", repos: ["org/repo-a"], brief: "continue on the existing PR #3201 branch — do NOT open a new PR" });
     expect(ok).toMatchObject({ outcome: "granted" });
+    const ok2 = await d2.handle("superagent", "worker_spawn", { kind: "claude", slot: "w3", lead: "lead-a", step: "p1.3", repos: ["org/repo-a"], brief: "reason: finish the remaining commits on the same branch; no new PR" });
+    expect(ok2).toMatchObject({ outcome: "granted" });
   });
 });
