@@ -1,13 +1,14 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { GithubApi, GithubReader } from "../github.js";
 import { Memory } from "../memory.js";
 import { Clock, systemClock, withTimeout } from "../util.js";
 import { forkHeld } from "./approvals.js";
 import { requiredContexts } from "./contexts.js";
 import { githubPatrol } from "./patrol.js";
+import { leadOfFromConfig, stallPatrol } from "./stall-patrol.js";
 import { githubPrs } from "./prs.js";
 import { runProcess } from "./process.js";
 import { GateRef, parseGateRef } from "./ref.js";
@@ -68,7 +69,13 @@ export function makeGateRunner(configDir: string, gh: GithubApi & Partial<Pick<G
     try {
       const ref = parseGateRef(gate);
       if (ref.kind === "framework") {
-        const run = ref.name === "github-patrol" ? githubPatrol(ref.args, gh, o.members ?? [])
+        const run = ref.name === "stall-patrol" ? stallPatrol(ref.args, gh, {
+          now: clock(),
+          leadOf: leadOfFromConfig(configDir),
+          readSeen: () => { try { return JSON.parse(readFileSync(o.memory!.path("gates/stall-patrol.json"), "utf8")) as Record<string, string>; } catch { return {}; } },
+          writeSeen: (next) => { try { const p = o.memory!.path("gates/stall-patrol.json"); mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, JSON.stringify(next, null, 2) + "\n"); } catch { /* the next patrol reports again */ } },
+        })
+          : ref.name === "github-patrol" ? githubPatrol(ref.args, gh, o.members ?? [])
           : ref.name === "github-prs" ? githubPrs(ref.args, gh, clock)
           : ref.name === "fork-held" ? forkHeld(ref.args, gh)
           : requiredContexts(ref.args, gh);
