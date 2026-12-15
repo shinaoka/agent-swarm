@@ -586,3 +586,57 @@ describe("the slot's pkill and killall refuse a kill by user (#161 follow-up)", 
     expect(runKiller("pkill", ["-9", "kache"]).out).toContain("REAL -9 kache");
   });
 });
+
+describe("the slot's gh refuses a duplicate PR for an issue (#165)", () => {
+  const runCreate = (args: string[], prs: unknown[] = [], headPrs: Record<string, number> = {}) => {
+    const dir = mkdtempSync(join(tmpdir(), "slotgh-pr-"));
+    const bin = join(dir, "bin");
+    const fake = join(dir, "fake");
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(fake, { recursive: true });
+    writeFileSync(join(bin, "gh"), GH_WRAPPER, { mode: 0o755 });
+    // a fake gh: pr list answers the two queries the wrapper makes; others echo
+    writeFileSync(join(fake, "gh"), `#!/bin/sh
+case "$1 $2" in
+  "repo view") echo "org/repo"; exit 0 ;;
+  "pr list")
+    head=""
+    prev=""
+    for a in "$@"; do [ "$prev" = "--head" ] && head=$a; prev=$a; done
+    if [ -n "$head" ]; then
+      case "$head" in ${Object.keys(headPrs).map((k) => `"${k}") echo '[{"number":${headPrs[k]}}]'; exit 0 ;;`).join("\n        ")} esac
+      echo '[]'; exit 0
+    fi
+    echo '${JSON.stringify(prs)}'
+    exit 0 ;;
+esac
+echo REAL "$@"
+`);
+    chmodSync(join(fake, "gh"), 0o755);
+    try {
+      return { out: execFileSync("/bin/sh", [join(bin, "gh"), ...args], { env: { ...process.env, PATH: `${bin}:${fake}:/usr/bin:/bin` }, encoding: "utf8" }), err: "" };
+    } catch (e: any) {
+      return { out: String(e.stdout ?? ""), err: String(e.stderr ?? "") };
+    }
+  };
+  const open = [{ number: 3132, headRefName: "fix/3130-validate", body: "Closes #3130" }, { number: 9, headRefName: "other", body: "Refs #3130" }];
+
+  it("refuses when an open PR already closes the issue, naming it", () => {
+    const r = runCreate(["pr", "create", "-R", "org/repo", "--head", "fix/3130-a", "--title", "t", "--body", "Closes #3130"], open);
+    expect(r.err).toMatch(/already has an open PR #3132 \(fix\/3130-validate\) closing issue #3130/);
+    expect(r.err).toContain("#165");
+  });
+
+  it("refuses when the head branch already has an open PR", () => {
+    const r = runCreate(["pr", "create", "-R", "org/repo", "--head", "fix/other", "--title", "t", "--body", "new work"], [], { "fix/other": 77 });
+    expect(r.err).toMatch(/already has an open PR #77 for branch fix\/other/);
+  });
+
+  it("passes a new issue's PR through, and the repo comes from the checkout when -R is absent", () => {
+    const ok = runCreate(["pr", "create", "--head", "fix/3131", "--title", "t", "--body", "Closes #3131"], []);
+    expect(ok.out).toContain("REAL pr create");
+    // no -R: repo view fills it, and an existing PR closing #3130 is still found
+    const dup = runCreate(["pr", "create", "--head", "fix/x", "--title", "t", "--body", "Fixes #3130"], open);
+    expect(dup.err).toContain("#3132");
+  });
+});

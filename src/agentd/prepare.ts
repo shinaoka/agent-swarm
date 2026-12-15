@@ -111,6 +111,46 @@ case "$1 $2" in
         exit 1 ;;
       esac
     done ;;
+  "pr create")
+    # #165: one open PR per issue. A second PR for an issue that already has one costs a review and a paid CI run; the
+    # worker is told the PR that exists so it can push to that branch or comment there instead.
+    repo=""; head=""; body=""; prev=""
+    for a in "$@"; do
+      case "$a" in
+        --repo=*|-R=*) repo=\${a#*=} ;;
+        --head=*|-H=*) head=\${a#*=} ;;
+        --body=*|-b=*) body=\${a#*=} ;;
+        --body-file=*|-F=*) f=\${a#*=}; [ -f "$f" ] && body=$(cat "$f") ;;
+      esac
+      case "$prev" in
+        -R|--repo) repo=$a ;;
+        --head|-H) head=$a ;;
+        --body|-b) body=$a ;;
+        --body-file|-F) [ -f "$a" ] && body=$(cat "$a") ;;
+      esac
+      prev=$a
+    done
+    if [ -z "$repo" ]; then repo=$("$real" repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null || true); fi
+    if [ -n "$repo" ]; then
+      issues=$(printf '%s\n' "$body" | grep -oiE '(closes|fixes|resolves)[[:space:]]+([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#[0-9]+' | grep -oE '[0-9]+$' | sort -u || true)
+      for n in $issues; do
+        json=$("$real" pr list -R "$repo" --state open --json number,headRefName,body 2>/dev/null || true)
+        hit=$(printf '%s' "$json" | jq -r --arg n "$n" '.[] | select((.body // "") | test("(?i)(closes|fixes|resolves)\\\\s+(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#" + $n + "\\\\b")) | "#\\(.number) (\\(.headRefName))"' 2>/dev/null | head -1 || true)
+        if [ -n "$hit" ]; then
+          echo "refused: $repo already has an open PR $hit closing issue #$n: push to that branch or comment there instead of opening a second PR (a duplicate is closed unmerged) (#165)." >&2
+          exit 1
+        fi
+      done
+      if [ -z "$head" ]; then head=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true); fi
+      if [ -n "$head" ]; then
+        json=$("$real" pr list -R "$repo" --state open --head "$head" --json number 2>/dev/null || true)
+        hit=$(printf '%s' "$json" | jq -r '.[0].number // empty' 2>/dev/null | head -1 || true)
+        if [ -n "$hit" ]; then
+          echo "refused: $repo already has an open PR #$hit for branch $head: push to that PR instead of opening a second one (#165)." >&2
+          exit 1
+        fi
+      fi
+    fi ;;
   "api "*)
     for a in "$@"; do
       case "$a" in *"/pulls/"*"/merge"|*"/merges"|*"/merges/"*)
@@ -473,7 +513,7 @@ function instructions(factsDir: string | null, clones: Clone[]): string {
     // #161: a host restart can kill the slot at any moment, and a worker that never pushed loses its branch with it.
     "Push your branch within the first 15 minutes, before the work is finished: a host restart or a kill can end this slot at any moment, and an unpushed branch goes with it. Commit early; push often.",
     // #165: a second PR for an issue that already has an open one costs a review and a paid CI run.
-    "One open PR per issue: before opening a PR, look for an open PR that already closes the same issue (gh pr list -R <repo> --state open --json number,title,body). If one exists, push to its branch or report it — do not open a second; a duplicate PR is closed unmerged.",
+    "One open PR per issue: the slot's gh refuses `gh pr create` when an open PR already closes the same issue (Closes/Fixes #n in the body) or when the head branch already has an open PR, and names it. Push to that branch or report it instead of opening a second; a duplicate PR is closed unmerged.",
     // The user manager on a host is one process: a broad kill takes every worker and the swarm's access to the host with it.
     "Never kill processes you did not start: no `pkill`, `killall`, `kill -9 -1` or bare `kill -9`. Those can take down the whole user session on this host, including every other worker and the swarm's access to it. Stop only the process you started, by its pid.",
     "",

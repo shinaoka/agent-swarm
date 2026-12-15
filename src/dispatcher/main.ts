@@ -3,6 +3,7 @@ import { basename, dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { AppserviceMatrix } from "../matrix/appservice.js";
+import { GhCli } from "../github.js";
 import { namespaceRegexes, reEscape, serverNameOf } from "../matrix/wake.js";
 import { Agentd } from "./agentd.js";
 import { AppserviceSlots } from "./appservice-owner.js";
@@ -72,8 +73,10 @@ export async function dispatcherMain(o: { configDir: string; stateDir?: string; 
     } catch { /* no transcripts: the token path stays */ }
     return undefined;
   };
+  // #165: the dispatcher reads the repository's open PRs to refuse a second worker for an issue that already has one.
+  const gh = new GhCli(60_000, undefined, { logPath: join(stateDir, "gh-calls.jsonl"), agent: "dispatcher" });
   const d = new Dispatcher({
-    cfg, owner, ...(runner ? { runner } : {}), agentd: new Agentd({ machines: cfg.machines }), book: new WorkerBook(stateDir), approvals: new Approvals(stateDir), ownerMessage,
+    cfg, owner, ...(runner ? { runner } : {}), agentd: new Agentd({ machines: cfg.machines }), book: new WorkerBook(stateDir), approvals: new Approvals(stateDir), ownerMessage, gh,
     // A worker that vanished is written to the audit with its lead and step: the lead reads it in its stall check (`worker_gone`)
     // and the superagent's dispatch run sees it in `dispatch.jsonl`, so neither has to poll the table to find out (#123).
     onEnded: (w) => console.error(`[dispatcher] worker ${w.name} (${w.lead ?? "no lead"} ${w.step ?? ""}) ended without a finish: its session was gone`),

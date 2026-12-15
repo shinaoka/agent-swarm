@@ -552,3 +552,21 @@ describe("a publish step whose owner_confirms predecessor is done needs no token
     expect(await wrong.handle("superagent", "worker_spawn", { kind: "claude", slot: "w1", lead: "lead-a", step: "p1.2", repos: ["org/repo-a"] })).toMatchObject({ outcome: "refused", reason: "publish_needs_owner" });
   });
 });
+
+describe("one open PR per issue (#165)", () => {
+  it("refuses a worker for an issue whose PR is already open, naming the PR; a reason in the brief passes", async () => {
+    const mem = join(stateDir, "mem-lead-a");
+    mkdirSync(join(mem, "tasks"), { recursive: true });
+    const l = new Ledger(mem, () => new Date("2026-12-15T09:00:00Z"), { scope: "lead:a" });
+    l.createPlan({ title: "work", steps: [{ title: "fix issue", kind: "issue", handle: { repo: "org/repo-a", issue: 5 }, done_when: { type: "issue_closed", repo: "org/repo-a", issue: 5 } }] }, "lead:a");
+    const gh = { listOpen: async () => ({ prs: [{ number: 3132, title: "fix: zero-dim validation", closes: ["org/repo-a#5"] }] }) };
+    const d2 = new Dispatcher({ cfg: parseDispatch(`${BASE}\n[lead.lead-a]\nrepos = ["org/repo-a"]\nmemory = "${mem}"\n`, { home: HOME }), owner, agentd, book: new WorkerBook(stateDir), approvals, home: HOME, gh });
+    const no = await d2.handle("superagent", "worker_spawn", { kind: "claude", slot: "w1", lead: "lead-a", step: "p1.1", repos: ["org/repo-a"], brief: "implement the fix" });
+    expect(no).toMatchObject({ outcome: "refused", reason: "open_pr_exists" });
+    expect((no as any).message).toContain("#3132");
+    expect((no as any).message).toContain("fix: zero-dim validation");
+    // the reason in the brief lets it through (a rebase of a member's PR)
+    const ok = await d2.handle("superagent", "worker_spawn", { kind: "claude", slot: "w1", lead: "lead-a", step: "p1.1", repos: ["org/repo-a"], brief: "rebase the member's PR onto main" });
+    expect(ok).toMatchObject({ outcome: "granted" });
+  });
+});

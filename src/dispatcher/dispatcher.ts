@@ -5,6 +5,7 @@ import { DispatchConfig } from "./config.js";
 import { AgentdPort, PrepareReport } from "./agentd.js";
 import { OwnerPort, OwnerSurfaceError } from "./koushi-owner.js";
 import { LedgerView } from "../ledger/ledger.js";
+import { issueRefs } from "../ai-ready.js";
 import { checkOwnership, checkSpawn, leadOf, refuse, Refusal, WorkerRecord } from "./rules.js";
 import { Verdict } from "./server.js";
 import { Approvals, WorkerBook } from "./state.js";
@@ -52,6 +53,8 @@ export interface DispatcherDeps {
   onEnded?: (w: WorkerRecord) => void;
   /** The owner's message with that id, when this process can read the lead's threads: what the confirmation actually said. */
   ownerMessage?: (lead: string, eventId: string) => string | undefined;
+  /** The open PRs of a repository, for the one-open-PR-per-issue rule (#165). Absent: the check cannot run. */
+  gh?: { listOpen(repo: string): Promise<{ prs: Array<{ number: number; title: string; closes?: string[] }> }> };
 }
 
 /**
@@ -254,6 +257,21 @@ export class Dispatcher {
         // #152: the owner's own message already settled an `owner_confirms` step for the same release; asking for a token
         // would repeat that same yes. The evidence is the same one `crate_publish` requires: a done owner_confirms
         // predecessor whose evidence names the crate and the version (or the tag).
+        // #165: one open PR per issue. A worker for a step whose issue already has an open PR would open a second one
+        // (4 of 24 PRs in tenferro-rs on 2026-12-14 were duplicates of an open swarm PR). The open PR is named; a second
+        // worker only with a reason in the brief (a rebase of a member's PR, a reopen).
+        const repo0 = (typeof st?.handle?.repo === "string" ? st.handle.repo : undefined) ?? repos[0];
+        const targets = [...new Set([
+          ...(st?.handle && typeof st.handle.issue === "number" ? [st.handle.issue] : []),
+          ...issueRefs(brief).filter((r) => !r.repo || r.repo === repo0).map((r) => r.n),
+        ])];
+        if (repo0 && targets.length && this.d.gh && !/\b(rebase|re-?open|reopen|replace|supersede|duplicate|why)\b/i.test(brief)) {
+          const opened = await this.d.gh.listOpen(repo0).catch(() => undefined);
+          const existing = opened?.prs.find((p) => targets.some((n) => p.closes?.includes(`${repo0}#${n}`)));
+          if (existing) {
+            return asVerdict(refuse("open_pr_exists", `${repo0}#${targets.join(", #")} (${lead} ${step}) already has an open PR #${existing.number} (${existing.title}): a second PR would duplicate the review and the CI. Push to that PR's branch or continue there; start a second worker only with the reason in the brief (for example a rebase of a member's PR).`));
+          }
+        }
         if (publishes && st && st.done_when.type === "package_published") {
           const name = st.done_when.name, version = st.done_when.version, tag = `v${version}`;
           for (const pred of st.after ?? []) {
