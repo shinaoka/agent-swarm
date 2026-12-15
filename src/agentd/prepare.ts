@@ -131,6 +131,37 @@ esac
 exec "$real" "$@"
 `;
 
+/**
+ * The slot's `pkill` / `killall` (#161 follow-up): a worker must not kill another process **by user**, or without a
+ * pattern that names one process. The evo user manager was SIGKILLed four times while workers ran (2026-12-15); a
+ * `pkill -9 -u shinaoka` takes the whole user session, every other worker and the swarm's access to the host with it.
+ * Stopping one's own process by pid or by a specific pattern is the worker's business and passes through.
+ */
+export const KILLER_WRAPPER = `#!/bin/sh
+set -eu
+cmd=$(basename "$0")
+case " $* " in
+  *" -u "*|*" -U "*|*" --uid "*|*" --euid "*|*" -u="*|*" --uid="*|*" -U="*|*" --euid="*)
+    echo "refused: a worker does not kill processes by user ($cmd $*): that takes the whole user session on this host, including every other worker and the swarm's access. Stop only the process you started, by its pid." >&2
+    exit 1 ;;
+esac
+case "$0" in
+  */*) self_dir=$(cd "$(dirname "$0")" && pwd) ;;
+  *) self_dir=$(cd "$(dirname "$(command -v "$0" 2>/dev/null || echo "$0")")" && pwd) ;;
+esac
+real=""
+IFS=:
+for d in $PATH; do
+  [ -n "$d" ] || continue
+  [ "$(cd "$d" 2>/dev/null && pwd)" = "$self_dir" ] && continue
+  if [ -x "$d/$cmd" ]; then real="$d/$cmd"; break; fi
+done
+IFS='
+'
+[ -n "$real" ] || { echo "$cmd: not found on PATH" >&2; exit 127; }
+exec "$real" "$@"
+`;
+
 /** A driver lock older than this is ignored, so a crashed driver cannot block its slot for ever (#99). */
 export const DRIVER_LOCK_MS = 24 * 3600_000;
 
@@ -395,6 +426,8 @@ export function prepareSlot(i: PrepareInput): PrepareResult {
     writeFileSync(join(dir, ".agent", "bin", "review-post"), REVIEW_POST, { mode: 0o755 });
     // The slot's `gh` comes first on PATH, so a merge or an approval from the slot is refused there (#158).
     writeFileSync(join(dir, ".agent", "bin", "gh"), GH_WRAPPER, { mode: 0o755 });
+    // #161 follow-up: a kill by user is refused in the slot; a specific pattern or pid passes.
+    for (const k of ["pkill", "killall"]) writeFileSync(join(dir, ".agent", "bin", k), KILLER_WRAPPER, { mode: 0o755 });
     env.PATH = `${join(dir, ".agent", "bin")}:${process.env.PATH ?? "/usr/bin:/bin"}`;
   } catch { /* a read-only slot keeps no command */ }
   writeFileSync(join(dir, ".agent", "env.json"), JSON.stringify(env, null, 2) + "\n");

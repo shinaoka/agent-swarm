@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { renameSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { main } from "../../src/agentd/main.js";
-import { execGit, prepareSlot, PrepareRefused, type Git, stripBuildDirs, GH_WRAPPER } from "../../src/agentd/prepare.js";
+import { execGit, prepareSlot, PrepareRefused, type Git, stripBuildDirs, GH_WRAPPER, KILLER_WRAPPER } from "../../src/agentd/prepare.js";
 import { parseWorkers } from "../../src/agentd/workers.js";
 import { FakeTmux } from "./fake-tmux.js";
 
@@ -562,5 +562,27 @@ describe("the slot's gh refuses a merge or an approval (#158)", () => {
     expect(runWrapper(["pr", "review", "1", "--approve"]).err).toContain("review-post");
     expect(runWrapper(["api", "repos/o/r/pulls/1/merge", "-X", "PUT"]).err).toContain("does not merge");
     expect(runWrapper(["api", "repos/o/r/pulls/1/reviews", "-f", "event=APPROVE"]).err).toContain("review-post");
+  });
+});
+
+describe("the slot's pkill and killall refuse a kill by user (#161 follow-up)", () => {
+  const runKiller = (name: string, args: string[]) => {
+    const dir = mkdtempSync(join(tmpdir(), "slotkill-"));
+    const bin = join(dir, "bin");
+    const fake = join(dir, "fake");
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(fake, { recursive: true });
+    writeFileSync(join(bin, name), KILLER_WRAPPER, { mode: 0o755 });
+    writeFileSync(join(fake, name), "#!/bin/sh\necho REAL \"$@\"\n", { mode: 0o755 });
+    try {
+      return { out: execFileSync("/bin/sh", [join(bin, name), ...args], { env: { ...process.env, PATH: `${bin}:${fake}:/usr/bin:/bin` }, encoding: "utf8" }), err: "" };
+    } catch (e: any) {
+      return { out: String(e.stdout ?? ""), err: String(e.stderr ?? "") };
+    }
+  };
+  it("refuses pkill -9 -u shinaoka and killall -u, and passes a named pattern", () => {
+    expect(runKiller("pkill", ["-9", "-u", "shinaoka"]).err).toContain("by user");
+    expect(runKiller("killall", ["-u", "shinaoka"]).err).toContain("by user");
+    expect(runKiller("pkill", ["-9", "kache"]).out).toContain("REAL -9 kache");
   });
 });
