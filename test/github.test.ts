@@ -120,9 +120,9 @@ describe("issueComments", () => {
 
 describe("gh JSON with something after it", () => {
   it("parses the first value and ignores the notice that follows (issues #41/#42)", async () => {
-    const gh = new GhCli(1000, async (a) => (a[0] === "pr"
-      ? '{"number":1,"title":"a { brace in a string }","state":"OPEN"}\nNotice: something changed\n'
-      : 'noise\n{"ok":true}\n'));
+    const gh = new GhCli(1000, async (a) => (a[0] === "api" && a[1] === "repos/org/repo/pulls/1"
+      ? '{"number":1,"title":"a { brace in a string }","state":"open"}\nNotice: something changed\n'
+      : a[0] === "api" && String(a[1] ?? "").includes("/pulls/1/") ? "[]" : 'noise\n{"ok":true}\n'));
     expect((await gh.pr("org/repo", 1)).number).toBe(1);
     expect(await (gh as any).ghJson(["x"])).toEqual({ ok: true });
   });
@@ -151,14 +151,15 @@ describe("contributorClass (#64)", () => {
 
 describe("an organisation that refuses the classic token", () => {
   it("gets a fine-grained token from GH_TOKEN_<OWNER> and the rest keep the default", async () => {
-    const seen: Array<NodeJS.ProcessEnv | undefined> = [];
-    const gh = new GhCli(1000, async (a, _t, env) => { seen.push(env); return JSON.stringify({ number: 1, labels: [], reviews: [] }); });
+    const seen: Array<{ args: string[]; token: string | undefined }> = [];
+    const gh = new GhCli(1000, async (a, _t, env) => { seen.push({ args: a, token: env?.GH_TOKEN }); return JSON.stringify({ number: 1, labels: [], reviews: [], head: { sha: "abc" } }); });
     process.env.GH_TOKEN_ATELIERARITH = "github_pat_test";
     try {
       await gh.pr("AtelierArith/mvmc-rs", 1);
       await gh.pr("tensor4all/tenferro-rs", 1);
-      expect(seen[0]?.GH_TOKEN).toBe("github_pat_test");
-      expect(seen[1]?.GH_TOKEN).toBeUndefined();
+      // every call for the AtelierArith repository carries that owner's token; the tensor4all calls carry none
+      expect(seen.filter((s) => s.args.join(" ").includes("AtelierArith/mvmc-rs")).every((s) => s.token === "github_pat_test")).toBe(true);
+      expect(seen.filter((s) => s.args.join(" ").includes("tensor4all/tenferro-rs")).every((s) => s.token === undefined)).toBe(true);
     } finally { delete process.env.GH_TOKEN_ATELIERARITH; }
   });
 });
@@ -277,5 +278,27 @@ describe("a rate-limit failure names the reset (#166)", () => {
     await expect(gh.pr("org/repo", 1)).rejects.toThrow(/GitHub rate limit: graphql remaining 0 \(resets 2026-12-15.*core remaining 4990.*do not retry/s);
     await expect(gh.issue("org/repo", 2)).rejects.toThrow(/do not retry/);
     expect(probes).toBe(1);
+  });
+});
+
+describe("a pull request is read with REST (#166)", () => {
+  it("maps the pull, its reviews, the head's checks and the closing references", async () => {
+    const calls: string[][] = [];
+    const gh = new GhCli(1000, async (a) => {
+      calls.push(a);
+      const u = String(a[1] ?? "");
+      if (u === "repos/org/repo/pulls/5") return JSON.stringify({ number: 5, title: "t", html_url: "u", state: "closed", merged: true, merged_at: "2026-12-15T00:00:00Z", merge_commit_sha: "m", merged_by: { login: "z" }, draft: false, head: { sha: "abc" }, user: { login: "a" }, labels: [{ name: "x" }], body: "b", base: { ref: "main" }, updated_at: "2026-12-15T01:00:00Z", comments: 2, mergeable: true, mergeable_state: "clean" });
+      if (u.startsWith("repos/org/repo/pulls/5/reviews")) return JSON.stringify([{ user: { login: "r1" }, state: "APPROVED", commit_id: "abc", submitted_at: "2026-12-15T00:10:00Z" }, { user: { login: "r2" }, state: "CHANGES_REQUESTED", commit_id: "abc", submitted_at: "2026-12-15T00:20:00Z" }]);
+      if (u.startsWith("repos/org/repo/commits/abc/check-runs")) return JSON.stringify({ check_runs: [{ name: "ci", conclusion: "success" }] });
+      if (u === "repos/org/repo/commits/abc/status") return JSON.stringify({ statuses: [] });
+      if (a[0] === "api" && a[1] === "graphql") return JSON.stringify({ data: { repository: { pullRequest: { closingIssuesReferences: { nodes: [{ number: 9, repository: { nameWithOwner: "org/repo" } }] } } } } });
+      return "{}";
+    });
+    const p = await gh.pr("org/repo", 5);
+    expect(p).toMatchObject({ number: 5, state: "merged", checks: "success", reviewDecision: "CHANGES_REQUESTED", closes: ["org/repo#9"], mergeable: "MERGEABLE", mergeCommit: "m", mergedBy: "z", comments: 2, reviewHeads: ["abc", "abc"] });
+    expect(p.reviews).toHaveLength(2);
+    expect(calls[0]).toEqual(["api", "repos/org/repo/pulls/5"]);
+    expect(calls.some((c) => c[1]?.includes("/reviews"))).toBe(true);
+    expect(calls.filter((c) => c[0] === "api" && c[1] === "graphql")).toHaveLength(1);
   });
 });

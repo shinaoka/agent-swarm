@@ -230,6 +230,37 @@ export const toPr = (repo: string, j: any): PrMeta => ({
   ...(Array.isArray(j.reviews) && j.reviews.length ? { reviews: j.reviews.map((r: any) => ({ author: r?.author?.login ?? "", state: String(r?.state ?? ""), commit: r?.commit?.oid ?? "", at: String(r?.submittedAt ?? ""), body: String(r?.body ?? "") })) } : {}),
   closes: Array.isArray(j.closingIssuesReferences) ? j.closingIssuesReferences.map((c: any) => `${c.repository?.nameWithOwner ?? repo}#${c.number}`) : undefined,
 });
+/** A pull request from the REST pull, its reviews, the head's checks and the closing references (#166). */
+const toPrRest = (repo: string, p: any, reviews: unknown, runs: Array<{ bucket: string }>, statuses: Array<{ bucket: string }>, closes: string[] | undefined): PrMeta => {
+  const rv = (Array.isArray(reviews) ? reviews : []).map((x: any) => ({ author: String(x?.user?.login ?? ""), state: String(x?.state ?? ""), commit: String(x?.commit_id ?? ""), at: String(x?.submitted_at ?? ""), body: String(x?.body ?? "") }));
+  const latest = new Map<string, string>();
+  for (const x of Array.isArray(reviews) ? reviews : []) {
+    const who = (x as any)?.user?.login; const st = String((x as any)?.state ?? "");
+    if (!who || st === "PENDING" || st === "COMMENTED") continue;
+    if (st === "DISMISSED") latest.delete(who); else latest.set(who, st);
+  }
+  const states = [...latest.values()];
+  const reviewDecision = states.includes("CHANGES_REQUESTED") ? "CHANGES_REQUESTED" : states.includes("APPROVED") ? "APPROVED" : "";
+  const buckets = [...runs.map((x) => x.bucket), ...statuses.map((x) => x.bucket)];
+  const checks: PrMeta["checks"] = buckets.includes("fail") ? "failure" : buckets.includes("pending") ? "pending" : buckets.length ? "success" : "none";
+  const merged = !!(p?.merged || p?.merged_at);
+  const mergeable = p?.mergeable_state === "dirty" || p?.mergeable === false ? "CONFLICTING" : p?.mergeable === true ? "MERGEABLE" : "UNKNOWN";
+  return {
+    repo, number: p?.number, title: String(p?.title ?? ""), url: String(p?.html_url ?? ""),
+    state: merged ? "merged" : String(p?.state ?? "") === "closed" ? "closed" : "open",
+    draft: !!p?.draft, headSha: String(p?.head?.sha ?? ""),
+    ...(p?.merge_commit_sha ? { mergeCommit: String(p.merge_commit_sha) } : {}),
+    author: String(p?.user?.login ?? ""), labels: (Array.isArray(p?.labels) ? p.labels : []).map((l: any) => l?.name).filter(Boolean).sort(),
+    reviewDecision, checks, comments: typeof p?.comments === "number" ? p.comments : 0, updatedAt: String(p?.updated_at ?? ""),
+    ...(p?.merged_by?.login ? { mergedBy: String(p.merged_by.login) } : {}), ...(p?.merged_at ? { mergedAt: String(p.merged_at) } : {}),
+    ...(rv.length ? { reviewHeads: rv.map((x) => x.commit).filter(Boolean) } : {}),
+    ...(typeof p?.body === "string" ? { body: p.body } : {}),
+    ...(p?.base?.ref ? { base: String(p.base.ref) } : {}),
+    mergeable,
+    ...(rv.length ? { reviews: rv } : {}),
+    ...(closes ? { closes } : {}),
+  };
+};
 const toIssue = (repo: string, j: any): IssueMeta => ({
   repo, number: j.number, title: j.title, url: j.url ?? j.html_url,
   // GraphQL: state "CLOSED", stateReason "COMPLETED", author {login}; REST: "closed", state_reason, user {login}, labels are
@@ -342,7 +373,35 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
     if (!Number.isInteger(n) || n < 1) throw new Error(`${what} number must be a positive integer, not ${JSON.stringify(n)}`);
     return String(n);
   }
-  async pr(repo: string, n: number) { return toPr(repo, await this.ghJson(["pr", "view", GhCli.num(n, "PR"), "-R", checkRepo(repo), "--json", PR_FIELDS])); }
+  /**
+   * A pull request, read with **REST** (#166): the pull itself, its reviews, and the head's check runs and commit statuses.
+   * The closing issue references are the one field REST has no endpoint for (only GraphQL's `closingIssuesReferences`), so
+   * one small GraphQL query fetches them; everything else is REST. `reviewDecision` is derived from the reviews (GitHub's
+   * rule: any outstanding request for changes wins, then any approval). `mergeable` comes from `mergeable_state`.
+   */
+  async pr(repo: string, n: number) {
+    const r = checkRepo(repo);
+    const num = GhCli.num(n, "PR");
+    const p = (await this.ghJson(["api", `repos/${r}/pulls/${num}`])) as any;
+    const head = String(p?.head?.sha ?? "");
+    const [reviews, runs, statuses, closes] = await Promise.all([
+      this.ghJson(["api", `repos/${r}/pulls/${num}/reviews?per_page=100`]).catch(() => []),
+      head ? this.prChecks(repo, head).catch(() => []) : Promise.resolve([]),
+      head ? this.commitStatuses(repo, head).catch(() => []) : Promise.resolve([]),
+      this.closingIssues(repo, n).catch(() => undefined),
+    ]);
+    return toPrRest(repo, p, reviews, runs, statuses, closes);
+  }
+
+  /** The closing issue references of a pull request: GraphQL-only (#166); one tiny query, never the whole PR. */
+  private async closingIssues(repo: string, n: number): Promise<string[] | undefined> {
+    const [owner, name] = checkRepo(repo).split("/");
+    const out = await this.gh(["api", "graphql", "-f", `query=query{repository(owner:"${owner}",name:"${name}"){pullRequest(number:${GhCli.num(n, "PR")}){closingIssuesReferences(first:20){nodes{number repository{nameWithOwner}}}}}}`]);
+    const j = parseFirstJson(out, "gh api graphql closingIssuesReferences") as any;
+    const nodes = j?.data?.repository?.pullRequest?.closingIssuesReferences?.nodes;
+    if (!Array.isArray(nodes)) return undefined;
+    return nodes.map((c: any) => `${c?.repository?.nameWithOwner ?? repo}#${c.number}`);
+  }
   /**
    * #166: issues are read with REST (the issues endpoint), not `gh issue view` — that is GraphQL and it is the single most
    * frequent call of the swarm (134k `issue view` in the call log). Same IssueMeta shape: state and state_reason are
