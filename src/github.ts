@@ -41,6 +41,10 @@ export interface IssueMeta {
   isPullRequest?: boolean;
 }
 export interface RunMeta { conclusion: string; updatedAt: string; url: string }
+/** One file of `GET /compare/{base}...{head}` (#172). */
+export interface CompareFile { filename: string; status: string; additions: number; deletions: number; changes: number; sha?: string; previousFilename?: string }
+/** Two refs compared (`GET /compare/{base}...{head}`): the status, the merge base and the files (#172). */
+export interface CompareResult { status: string; mergeBase?: string; files: CompareFile[] }
 
 /** What the superagent may see of GitHub: metadata, never diffs or file contents. */
 export interface GithubApi {
@@ -60,6 +64,10 @@ export interface GithubApi {
   prChecks?(repo: string, ref: string): Promise<Array<{ name: string; state: string; bucket: string; link: string }>>;
   /** When the commit was written: what an `xreview:done` label must be newer than to describe the current head. */
   commitDate?(repo: string, sha: string): Promise<string>;
+  /** Two refs compared: what a carried verdict is verified against (#172). */
+  compare?(repo: string, base: string, head: string): Promise<CompareResult>;
+  /** A commit's full sha and parents (#172): whether a new head is a merge whose first parent is the reviewed head. */
+  commitParents?(repo: string, ref: string): Promise<{ sha: string; parents: string[] }>;
   /**
    * True when `login` has never contributed to the repository's organisation: not a member, and no merged PR in any of
    * its repositories before. An outside contributor's PR is the owner's to merge; someone who has contributed before
@@ -497,6 +505,26 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
     if (!/^[0-9a-f]{7,40}$/i.test(sha)) throw new Error(`not a commit: ${sha}`);
     const j = await this.ghJson(["api", `repos/${checkRepo(repo)}/commits/${sha}`]);
     return String(j?.commit?.committer?.date ?? j?.commit?.author?.date ?? "");
+  }
+  /** A commit's sha and parents; a short sha or ref is resolved to the full sha (#172). */
+  async commitParents(repo: string, ref: string) {
+    if (!/^[0-9a-zA-Z._/-]{1,100}$/.test(ref)) throw new Error(`not a commit: ${ref}`);
+    const j = await this.ghJson(["api", `repos/${checkRepo(repo)}/commits/${encodeURIComponent(ref)}`]);
+    return { sha: String(j?.sha ?? ""), parents: (Array.isArray(j?.parents) ? j.parents : []).map((p: any) => String(p?.sha ?? "")) };
+  }
+  /** `GET /repos/{r}/compare/{base}...{head}`: the status, the merge base and the changed files (#172). */
+  async compare(repo: string, base: string, head: string): Promise<CompareResult> {
+    for (const ref of [base, head]) if (!/^[0-9a-zA-Z._/-]{1,100}$/.test(ref)) throw new Error(`not a ref: ${ref}`);
+    const j = (await this.ghJson(["api", `repos/${checkRepo(repo)}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}?per_page=100`])) as any;
+    return {
+      status: String(j?.status ?? ""),
+      ...(j?.merge_base_commit?.sha ? { mergeBase: String(j.merge_base_commit.sha) } : {}),
+      files: (Array.isArray(j?.files) ? j.files : []).map((f: any) => ({
+        filename: String(f?.filename ?? ""), status: String(f?.status ?? ""),
+        additions: Number(f?.additions ?? 0), deletions: Number(f?.deletions ?? 0), changes: Number(f?.changes ?? 0),
+        ...(f?.sha ? { sha: String(f.sha) } : {}), ...(f?.previous_filename ? { previousFilename: String(f.previous_filename) } : {}),
+      })),
+    };
   }
   async approveRun(repo: string, runId: string) {
     if (!/^\d+$/.test(runId)) throw new Error(`not a run id: ${runId}`);

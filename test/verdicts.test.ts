@@ -51,3 +51,16 @@ describe("a verdict that names the head on its own line (#117)", () => {
     expect(verdictHead("Verdict: REJECT\nHead reviewed: 905c32f7abc")).toBe("905c32f7abc");
   });
 });
+
+describe("a carried verdict names the head it carries from (#172)", () => {
+  it("reads Carried from / Carry rule / Diff checked by out of a verdict comment", () => {
+    const body = `Verdict: APPROVE\nHead reviewed: ${HEAD}\nCarried from: 0123456789abcdef\nCarry rule: merge-of-main`;
+    const v = verdictAtHead(HEAD, { comments: [{ author: "lead", body }] });
+    expect(v).toMatchObject({ kind: "approve", carry: { from: "0123456789abcdef", rule: "merge-of-main" } });
+    expect(verdictAtHead(HEAD, { comments: [{ author: "lead", body: `Verdict: APPROVE\nHead reviewed: ${HEAD}\nCarried from: 0123456789abcdef\nCarry rule: 3\nDiff checked by: lead-a` }] })?.carry).toEqual({ from: "0123456789abcdef", rule: "diff-checked", checkedBy: "lead-a" });
+    // a normal verdict carries nothing
+    expect(verdictAtHead(HEAD, { comments: [{ author: "rev", body: `Verdict: APPROVE\nHead reviewed: ${HEAD}` }] })?.carry).toBeUndefined();
+    // both markers are needed: a Carried from line alone is not a carry
+    expect(verdictAtHead(HEAD, { comments: [{ author: "lead", body: `Verdict: APPROVE\nHead reviewed: ${HEAD}\nCarried from: 0123456789abcdef` }] })?.carry).toBeUndefined();
+  });
+});

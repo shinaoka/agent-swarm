@@ -34,11 +34,41 @@ export const verdictHead = (body: string): string | undefined => {
 
 const sameHead = (a: string, b: string) => a === b || (a.length >= 7 && b.startsWith(a)) || (b.length >= 7 && a.startsWith(b));
 
+export type CarryRule = "merge-of-main" | "docs-only" | "diff-checked";
+
+/** A verdict carried over from the head that was actually reviewed (#172), named in the verdict comment. */
+export interface VerdictCarry {
+  /** The head the earlier APPROVE verdict was written against. */
+  from: string;
+  rule: CarryRule;
+  /** diff-checked: who read the diff (the lead itself). */
+  checkedBy?: string;
+}
+
+const CARRY_FROM = /^[ \t>*_#-]*Carried[ \t]+from[ \t]*:[ \t]*`?([0-9a-f]{7,40})`?/im;
+const CARRY_RULE = /^[ \t>*_#-]*Carry[ \t]+rule[ \t]*:[ \t]*(merge-of-main|docs-only|diff-checked|[123])\b/im;
+const CARRY_BY = /^[ \t>*_#-]*(?:Diff[ \t]+checked[ \t]+by|Checked[ \t]+by)[ \t]*:[ \t]*([^\n]+)/im;
+
+/**
+ * The carry markers of a verdict comment: `Carried from: <head>` and `Carry rule: merge-of-main|docs-only|diff-checked`
+ * (the rules may be written 1/2/3), plus `Diff checked by:` for rule 3. None without both the head and the rule.
+ */
+export function verdictCarry(body: string): VerdictCarry | undefined {
+  const from = CARRY_FROM.exec(body ?? "")?.[1];
+  const raw = CARRY_RULE.exec(body ?? "")?.[1]?.toLowerCase();
+  if (!from || !raw) return undefined;
+  const rule: CarryRule = raw === "1" || raw === "merge-of-main" ? "merge-of-main" : raw === "2" || raw === "docs-only" ? "docs-only" : "diff-checked";
+  const by = CARRY_BY.exec(body ?? "")?.[1]?.trim();
+  return { from: from.toLowerCase(), rule, ...(by ? { checkedBy: by } : {}) };
+}
+
 export interface VerdictAtHead {
   kind: VerdictKind;
   by: string;
   /** `comment`, `review` or `ledger`: where it was found. */
   source: "comment" | "review" | "ledger";
+  /** Set when the verdict comment carries a verdict over from another head (#172): `pr_merge` verifies the rule. */
+  carry?: VerdictCarry;
 }
 
 /**
@@ -56,7 +86,10 @@ export function verdictAtHead(
   for (const c of d.comments ?? []) {
     const kind = verdictKind(c.body);
     const named = verdictHead(c.body);
-    if (kind && named && sameHead(named, head)) return { kind, by: c.author, source: "comment" };
+    if (kind && named && sameHead(named, head)) {
+      const carry = verdictCarry(c.body);
+      return { kind, by: c.author, source: "comment", ...(carry ? { carry } : {}) };
+    }
   }
   for (const r of d.reviews ?? []) {
     if (!r.commit || !sameHead(r.commit.toLowerCase(), head)) continue;

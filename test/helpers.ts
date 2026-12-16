@@ -76,6 +76,11 @@ export class FakeGh implements GithubApi, GithubReader, GithubWriter, GithubMerg
   /** The commit a tag points at; tests set `tagCommits` when the target matters (#162). */
   tagCommits = new Map<string, string>();
   async tagCommit(_r: string, t: string) { return this.tagCommits?.get(t); }
+  /** #172: commits (sha and parents) and ref comparisons, by ref and by `base...head`. */
+  commits = new Map<string, { sha: string; parents: string[] }>();
+  async commitParents(_r: string, ref: string) { const c = this.commits.get(ref); if (!c) throw new Error(`no commit ${ref}`); return c; }
+  compares = new Map<string, { status: string; mergeBase?: string; files: Array<{ filename: string; status: string; additions: number; deletions: number; changes: number; sha?: string }> }>();
+  async compare(_r: string, base: string, head: string) { const c = this.compares.get(`${base}...${head}`); if (!c) throw new Error(`no compare ${base}...${head}`); return c; }
   async releasePublished() { return false; }
   async latestRun() { return undefined; }
   red: Array<{ workflow: string; url: string }> = [];

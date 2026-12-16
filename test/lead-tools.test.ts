@@ -15,11 +15,11 @@ import { systemClock } from "../src/util.js";
 /** The lead's tools, exactly. Adding one here is a design decision, not a refactor. */
 const LEAD_TOOLS = [
   "ci_approve", "ci_logs", "config_read", "crate_publish", "gh", "matrix_read", "matrix_send", "memory_read", "memory_search", "memory_write", "owner_confirm", "pr_merge", "pr_read",
-  "repo_read", "schedule_add", "schedule_list", "schedule_remove", "scratch_read", "scratch_write", "script_write", "subagent_start", "task_add", "task_plan", "task_query", "task_update", "upstream_request", "worker_kill", "worker_list", "worker_request", "worker_request_cancel", "worker_tail",
+  "repo_read", "review_carry", "schedule_add", "schedule_list", "schedule_remove", "scratch_read", "scratch_write", "script_write", "subagent_start", "task_add", "task_plan", "task_query", "task_update", "upstream_request", "worker_kill", "worker_list", "worker_request", "worker_request_cancel", "worker_tail",
 ];
 
 /** What a lead has and the superagent does not: reading code and logs, asking for workers, merging. */
-const LEAD_ONLY = ["ci_approve", "ci_logs", "crate_publish", "pr_merge", "pr_read", "repo_read", "upstream_request", "worker_kill", "worker_list", "worker_request", "worker_request_cancel", "worker_tail"];
+const LEAD_ONLY = ["ci_approve", "ci_logs", "crate_publish", "pr_merge", "pr_read", "repo_read", "review_carry", "upstream_request", "worker_kill", "worker_list", "worker_request", "worker_request_cancel", "worker_tail"];
 
 /** What the superagent has and a lead does not: the dispatcher's tools, the only way to start a worker. */
 const SUPERAGENT_ONLY = ["worker_send", "worker_spawn"];
@@ -60,16 +60,17 @@ describe("the lead's tool list", () => {
     expect(names.filter((n) => n.startsWith("worker_")).sort()).toEqual(["worker_kill", "worker_list", "worker_request", "worker_request_cancel", "worker_tail"]);
   });
 
-  it("has upstream_request, and still no worker_spawn, no shell and no verdict tool", () => {
+  it("has upstream_request, still no worker_spawn and no shell; its only review-shaped tool is review_carry (#172)", () => {
     const names = buildLeadTools(leadCtx()).map((t) => t.name);
     expect(names).toContain("upstream_request");
     expect(names).not.toContain("worker_spawn");
-    expect(names.filter((n) => /shell|bash|exec|run|review|verdict|post_review/.test(n))).toEqual([]);
+    // A lead does not review (recordVerdict refuses `lead:`), and it cannot post a review; it may carry a verified verdict.
+    expect(names.filter((n) => /shell|bash|exec|run|review|verdict|post_review/.test(n))).toEqual(["review_carry"]);
   });
 
-  it("has no shell and no verdict: nothing runs code, nothing records a review", () => {
+  it("has no shell and no review tool: nothing runs code, nothing records a review (review_carry carries, it does not review)", () => {
     const names = buildLeadTools(leadCtx()).map((t) => t.name);
-    expect(names.filter((n) => /shell|bash|exec|run|review|verdict/.test(n))).toEqual([]);
+    expect(names.filter((n) => /shell|bash|exec|run|review|verdict/.test(n))).toEqual(["review_carry"]);
   });
 
   it("leaves the superagent with what it had", () => {
@@ -907,5 +908,55 @@ describe("an unreadable details file starts nothing (#154)", () => {
     const { describeRequest } = await import("../src/worker-requests.js");
     const text = describeRequest({ id: "$1", lead: "lead-a", kind: "pi-evo", repo: "org/repo-a", step: "p1.1", priority: 5, at: "2026-12-15T00:00:00.000Z", brief: "short\nline", details: "reports/p1.1-123.md" } as any);
     expect(text).toContain("details: reports/p1.1-123.md");
+  });
+});
+
+
+describe("a carried verdict (#172)", () => {
+  const OLD = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1";
+  const NEW = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2";
+  const f = (filename: string, additions = 1, deletions = 0, status = "modified", sha?: string) => ({ filename, status, additions, deletions, changes: additions + deletions, ...(sha ? { sha } : {}) });
+  const setup = (files: ReturnType<typeof f>[]) => {
+    const ctx = leadCtx({ merges: { merge: async () => "merged" } });
+    const gh = ctx.gh as unknown as FakeGh;
+    gh.prs.set(5, { number: 5, author: "agent-swarm-shinaoka[bot]", labels: [], headSha: NEW, reviewHeads: [], base: "main", state: "open" } as any);
+    gh.commits.set(OLD, { sha: OLD, parents: [] });
+    gh.commits.set(NEW, { sha: NEW, parents: [OLD] });
+    gh.compares.set(`${OLD}...${NEW}`, { status: "ahead", files });
+    return { ctx, gh };
+  };
+
+  it("pr_merge accepts a docs-only carry (an earlier verdict at the old head, the rule verified)", async () => {
+    const { ctx, gh } = setup([f("README.md", 3, 0)]);
+    gh.comments.set(5, [
+      { author: "reviewer", at: "2026-12-16T00:00:00Z", body: `Verdict: APPROVE\nHead reviewed: ${OLD}` },
+      { author: "shinaoka", at: "2026-12-16T01:00:00Z", body: `Verdict: APPROVE\nHead reviewed: ${NEW}\nCarried from: ${OLD}\nCarry rule: docs-only` },
+    ]);
+    expect((await callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 5 })).content[0].text).toBe("merged");
+  });
+
+  it("pr_merge refuses a carry over the diff cap and a carry with no earlier verdict", async () => {
+    const over = setup([f("src/x.ts", 40, 0)]);
+    over.gh.comments.set(5, [
+      { author: "reviewer", at: "2026-12-16T00:00:00Z", body: `Verdict: APPROVE\nHead reviewed: ${OLD}` },
+      { author: "shinaoka", at: "2026-12-16T01:00:00Z", body: `Verdict: APPROVE\nHead reviewed: ${NEW}\nCarried from: ${OLD}\nCarry rule: diff-checked\nDiff checked by: lead-demo` },
+    ]);
+    await expect(callTool(over.ctx, "pr_merge", { repo: "org/repo-a", number: 5 })).rejects.toThrow(/carried verdict at .* does not hold: the diff changes 40 lines/);
+    const none = setup([f("README.md", 1, 0)]);
+    none.gh.comments.set(5, [{ author: "shinaoka", at: "2026-12-16T01:00:00Z", body: `Verdict: APPROVE\nHead reviewed: ${NEW}\nCarried from: ${OLD}\nCarry rule: docs-only` }]);
+    await expect(callTool(none.ctx, "pr_merge", { repo: "org/repo-a", number: 5 })).rejects.toThrow(/no APPROVE verdict exists at the carried-from head/);
+  });
+
+  it("review_carry posts the verdict comment with the markers and refuses an unverifiable change", async () => {
+    const { ctx, gh } = setup([f("README.md", 2, 0)]);
+    gh.comments.set(5, [{ author: "reviewer", at: "2026-12-16T00:00:00Z", body: `Verdict: APPROVE\nHead reviewed: ${OLD}` }]);
+    const r = await callTool(ctx, "review_carry", { repo: "org/repo-a", number: 5, from: OLD });
+    expect(r.content[0].text).toMatch(/docs-only/);
+    expect(gh.posted.find((x) => x.startsWith("comment 5:"))).toMatch(new RegExp(`Head reviewed: ${NEW}[\\s\\S]*Carried from: ${OLD}[\\s\\S]*Carry rule: docs-only`));
+    // the same change with a new file is not carryable: the tool refuses and posts nothing more
+    const bad = setup([f("src/new.ts", 1, 0, "added")]);
+    bad.gh.comments.set(5, [{ author: "reviewer", at: "2026-12-16T00:00:00Z", body: `Verdict: APPROVE\nHead reviewed: ${OLD}` }]);
+    await expect(callTool(bad.ctx, "review_carry", { repo: "org/repo-a", number: 5, from: OLD })).rejects.toThrow(/cannot be carried/);
+    expect(bad.gh.posted).toEqual([]);
   });
 });

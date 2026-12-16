@@ -15,7 +15,8 @@ import { DEFAULT_PRIORITY, describeRequest, formatAnswer, formatCancel, formatRe
 import { formatIn } from "../time.js";
 import { RequestBook } from "../worker-requests.js";
 import { LeadContext, SubagentStarter, NotAvailableYet, SharedContext, ToolContext, WorkerPort } from "./context.js";
-import { VERDICT_CHECK, verdictAtHead, verdictCheck } from "../verdicts.js";
+import { VERDICT_CHECK, verdictAtHead, verdictCheck, type CarryRule, type VerdictCarry } from "../verdicts.js";
+import { verifyCarry } from "../carry.js";
 import { aiReadyRefusal, missingAiReady, reviewOnly } from "../ai-ready.js";
 import { RELAY_PREFIX } from "../matrix/relay.js";
 import { cargoPublish, verifyPublished } from "../release.js";
@@ -728,7 +729,7 @@ const workerRequestCancel = (ctx: LeadContext) =>
     });
 
 const prMerge = (ctx: LeadContext) =>
-  mk("pr_merge", "Merge a PR of your own repositories with the repository's own method. The program checks first: a cross-provider review must be done (no `xreview:requested` left), a review must cover the current head (or the `xreview:done` label), and an external contributor's PR is never yours to merge — those belong to the owner. GitHub then enforces the repository's own rules and a refusal is returned with its reason. Upstream is never merged.",
+  mk("pr_merge", "Merge a PR of your own repositories with the repository's own method. The program checks first: a cross-provider review must be done (no `xreview:requested` left), a review must cover the current head (or the `xreview:done` label, or a carried verdict the program can verify — see `review_carry`), and an external contributor's PR is never yours to merge — those belong to the owner. GitHub then enforces the repository's own rules and a refusal is returned with its reason. Upstream is never merged.",
     Type.Object({ repo: Type.String(), number: Type.Integer(), why: opt(Type.String({ description: "one line for the PR's timeline when the merge is a deliberate exception (the owner said so)" })) }),
     async (a) => {
       leadRepo(ctx, a.repo, "write");
@@ -836,6 +837,16 @@ const prMerge = (ctx: LeadContext) =>
         : v.source === "review" ? ((pr.reviews ?? []).find((r) => r.author === v.by && r.commit === pr.headSha)?.at ?? "")
         : (recorded.find((r) => r.by === v.by && r.head === pr.headSha) as any)?.at ?? "";
       const newest = [atHead].filter(Boolean).map((v) => ({ v: v!, t: Date.parse(at(v!)) || 0 })).sort((x, y) => y.t - x.t)[0]?.v;
+      // #172: a verdict may be **carried** from the head that was actually reviewed — a clean merge of the base branch, a
+      // docs-only diff, or a small diff the lead checked. The comment names the old head and the rule; the program checks
+      // the rule from the commits, and a carry that does not hold is refused (not silently treated as a new review).
+      if (newest?.kind === "approve" && newest.carry) {
+        const oldAt = verdictAtHead(newest.carry.from, { comments: verdictComments as any, reviews: (pr.reviews ?? []) as any, recorded });
+        const check = await verifyCarry({ gh: ctx.gh as any, repo: a.repo, base: pr.base, newHead: pr.headSha, carry: newest.carry, oldApprove: oldAt?.kind === "approve" });
+        if (!check.ok && !a.why) {
+          throw new Error(`refused: ${a.repo}#${a.number}: the carried verdict at ${pr.headSha.slice(0, 8)} (from ${newest.carry.from.slice(0, 8)}, rule ${newest.carry.rule}) does not hold: ${check.why}. The earlier verdict stands only at its own head — carry it with facts the rule can check, or get a verdict at this head.`);
+        }
+      }
       const rejectedAtHead = newest && newest.kind !== "approve" ? newest : undefined;
       const approvedAtHead = rejectedAtHead ? false : (newest?.kind === "approve" || (!newest && vCheck?.state === "pass"));
       // A PR the owner's own account authored cannot carry an approving review from anyone: every agent authenticates as
@@ -862,6 +873,60 @@ const prMerge = (ctx: LeadContext) =>
       }
       }
       return ctx.merges.merge({ repo: a.repo, pr: a.number });
+    });
+
+/**
+ * Carry a verdict to a PR's new head (#172): the owner's rule (ops rules/10-work.md, 2026-12-16) lets the lead check a
+ * small new head by its diff instead of paying for a whole new review. The program verifies the part it can see in the
+ * commits and posts the verdict comment with the markers `pr_merge` reads back.
+ */
+const reviewCarry = (ctx: LeadContext) =>
+  mk("review_carry", "Carry an APPROVE verdict to a PR's current head from the head that was actually reviewed, when the change since then is one the program can verify: a clean merge of the base branch (merge-of-main), a docs-only diff (docs-only), or a small diff the lead itself checked (diff-checked: no new file, at most 30 changed lines). Posts the verdict comment at the new head naming the old head and the rule; pr_merge checks the same facts again and refuses a carry that does not hold. CI at the new head is still required. Use it instead of asking for a whole new review when an earlier APPROVE verdict exists at the old head.",
+    Type.Object({
+      repo: Type.String(), number: Type.Integer(),
+      from: Type.String({ description: "the head the earlier APPROVE verdict was written against (the reviewed head)" }),
+      rule: opt(Type.String({ description: "merge-of-main | docs-only | diff-checked; default: the first the program can verify" })),
+      checked_by: opt(Type.String({ description: "diff-checked: who read the diff (default: this lead)" })),
+    }),
+    async (a) => {
+      leadRepo(ctx, a.repo, "write");
+      if (a.rule !== undefined && !["merge-of-main", "docs-only", "diff-checked"].includes(a.rule)) throw new Error("rule: merge-of-main | docs-only | diff-checked");
+      const pr = await ctx.gh.pr(a.repo, a.number);
+      const comments = await ctx.gh.issueComments?.(a.repo, a.number).catch(() => []) ?? [];
+      const recorded = ctx.ledger.verdicts(a.repo, a.number) as Array<{ head: string; by: string; verdict: string }>;
+      const at = verdictAtHead(pr.headSha, { comments: comments as any, reviews: (pr.reviews ?? []) as any, recorded });
+      if (at && at.kind === "approve") throw new Error(`refused: ${a.repo}#${a.number} already has an APPROVE verdict at its current head (${pr.headSha.slice(0, 8)}, ${at.by}): there is nothing to carry.`);
+      const oldAt = verdictAtHead(a.from, { comments: comments as any, reviews: (pr.reviews ?? []) as any, recorded });
+      if (!oldAt || oldAt.kind !== "approve") throw new Error(`refused: no APPROVE verdict at ${a.repo}#${a.number} head ${a.from.slice(0, 8)}: a carry needs an earlier approval to carry (a new head with no verdict needs a review).`);
+      const rules: CarryRule[] = a.rule ? [a.rule as CarryRule] : ["merge-of-main", "docs-only", "diff-checked"];
+      const checkedBy = a.checked_by ?? ctx.actor;
+      const tries: string[] = [];
+      let rule: CarryRule | undefined;
+      let evidence = "";
+      for (const r of rules) {
+        const carry: VerdictCarry = { from: a.from, rule: r, ...(r === "diff-checked" ? { checkedBy } : {}) };
+        const c = await verifyCarry({ gh: ctx.gh as any, repo: a.repo, base: pr.base, newHead: pr.headSha, carry, oldApprove: true });
+        if (c.ok) { rule = r; evidence = c.evidence ?? ""; break; }
+        tries.push(`${r}: ${c.why}`);
+      }
+      if (!rule) throw new Error(`refused: the change from ${a.from.slice(0, 8)} to ${pr.headSha.slice(0, 8)} cannot be carried: ${tries.join("; ")}. Ask for a review at the new head.`);
+      const body = [
+        "Verdict: APPROVE",
+        `Head reviewed: ${pr.headSha}`,
+        `Carried from: ${a.from}`,
+        `Carry rule: ${rule}`,
+        ...(rule === "diff-checked" ? [`Diff checked by: ${checkedBy}`] : []),
+        "",
+        `Carried from the verdict at ${a.from.slice(0, 8)}: ${evidence}. The earlier verdict stands only at its own head; this one carries it to ${pr.headSha.slice(0, 8)}.`,
+      ].join("\n");
+      await ctx.gh.comment(a.repo, a.number, body);
+      // The labels follow the verdict as they do for a review: the request is answered, and this head is approved.
+      try {
+        const removeLabel = (ctx.gh as any).removeLabel as ((r: string, n: number, l: string) => Promise<void>) | undefined;
+        await removeLabel?.(a.repo, a.number, "xreview:requested");
+        await ctx.gh.addLabel(a.repo, a.number, "xreview:done");
+      } catch { /* a label the token may not touch does not undo the verdict */ }
+      return text({ carried: rule, from: a.from, to: pr.headSha, evidence });
     });
 
 /**
@@ -961,6 +1026,7 @@ export const TOOL_TABLE: Record<string, ToolEntry> = {
   worker_kill: { lead: (c) => leadWorkerTools(c).find((t) => t.name === "worker_kill") as AgentTool<any> },
   worker_request_cancel: { lead: workerRequestCancel },
   pr_merge: { lead: prMerge },
+  review_carry: { lead: reviewCarry },
   upstream_request: { lead: upstreamRequest },
 };
 
