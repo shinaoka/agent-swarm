@@ -64,3 +64,46 @@ describe("the patrol reads one search per owner and reports conflicts (#159)", (
     expect(items.find((i) => i.kind === "conflict")!.action).toContain("rebase");
   });
 });
+
+describe("one unreadable repository is skipped, not a whole-patrol failure (#173)", () => {
+  it("listOpen fallback: the readable repositories are still scanned and the other is named", async () => {
+    const gh = {
+      listOpen: async (repo: string) => {
+        if (repo === "AtelierArith/mvmc-rs") throw new Error("gh: `AtelierArith` forbids access via a personal access token (classic). Please use a GitHub App");
+        return { prs: [pr({ repo, number: 1 })], issues: [] };
+      },
+    } as any;
+    const skips: any[] = [];
+    const items = await findStalls(gh, ["AtelierArith/mvmc-rs", "org/repo"], { now: NOW, onSkip: (s) => skips.push(s) });
+    expect(items.some((i) => i.repo === "org/repo" && i.kind === "green-unmerged")).toBe(true);
+    expect(skips).toEqual([expect.objectContaining({ repo: "AtelierArith/mvmc-rs", auth: true })]);
+    let seen: Record<string, string> = {};
+    const out = await stallPatrol(["--repos", "AtelierArith/mvmc-rs,org/repo"], gh, { now: NOW, readSeen: () => seen, writeSeen: (s) => { seen = s; } });
+    expect(out).toContain("green-unmerged org/repo#1");
+    expect(out).toContain("AtelierArith/mvmc-rs skip auth=pat");
+    expect(out).toContain("1 repo skipped");
+  });
+
+  it("GraphQL: an owner whose search is refused is named and the other owner's rows still arrive", async () => {
+    const gh = {
+      listOpen: async () => { throw new Error("listOpen must not be used when GraphQL is available"); },
+      graphqlJson: async (q: string, vars: Record<string, string> = {}) => {
+        if (String(vars.q ?? "").includes("AtelierArith")) throw new Error("gh: `AtelierArith` forbids access via a personal access token (classic). Please use a GitHub App");
+        if (q.includes("PullRequest")) return { data: { search: { nodes: [{ __typename: "PullRequest", repository: { nameWithOwner: "org/repo" }, number: 3, title: "c", isDraft: false, updatedAt: ago(20), mergeable: "CONFLICTING", reviewDecision: "", author: { login: "shinaoka" }, labels: { nodes: [] }, commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }] }, closingIssuesReferences: { nodes: [] } }] } } };
+        return { data: { search: { nodes: [] } } };
+      },
+    } as any;
+    let seen: Record<string, string> = {};
+    const out = await stallPatrol(["--repos", "AtelierArith/mvmc-rs,org/repo"], gh, { now: NOW, readSeen: () => seen, writeSeen: (s) => { seen = s; } });
+    expect(out).toContain("conflict org/repo#3");
+    expect(out).toContain("AtelierArith/mvmc-rs skip auth=pat — open PRs:");
+  });
+
+  it("names the skipped repository even when no new stall was found", async () => {
+    const gh = { listOpen: async (repo: string) => { if (repo.startsWith("AtelierArith/")) throw new Error("HTTP 403 forbidden"); return { prs: [], issues: [] }; } } as any;
+    let seen: Record<string, string> = {};
+    const out = await stallPatrol(["--repos", "AtelierArith/mvmc-rs,org/repo"], gh, { now: NOW, readSeen: () => seen, writeSeen: (s) => { seen = s; } });
+    expect(out).toContain("nothing new");
+    expect(out).toContain("AtelierArith/mvmc-rs skip auth=pat");
+  });
+});
