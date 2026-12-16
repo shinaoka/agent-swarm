@@ -75,11 +75,16 @@ function checksOf(state: unknown): "success" | "failure" | "pending" | "none" {
  */
 /** A credential refusal, told apart from a transient read error for the skip row's label. */
 const AUTH_REFUSED = /forbids access|personal access token|bad credentials|HTTP 401|HTTP 403|Resource not accessible|forbidden/i;
-const firstLine = (e: unknown): string => String((e as Error)?.message ?? e).split("\n")[0].replace(/^gh:\s*/, "").trim().slice(0, 240);
+/** The line that says what happened: the credential/refusal line when there is one, else the first line. */
+const firstLine = (e: unknown): string => {
+  const lines = String((e as Error)?.message ?? e).split("\n").map((l) => l.trim()).filter(Boolean);
+  return ((lines.find((l) => AUTH_REFUSED.test(l)) ?? lines[0] ?? "").replace(/^gh:\s*/, "").slice(0, 240));
+};
+const isAuth = (e: unknown): boolean => AUTH_REFUSED.test(String((e as Error)?.message ?? e));
 
 async function loadOpen(gh: OpenGh, repos: string[], onSkip?: (s: StallSkip) => void): Promise<Map<string, { prs: any[]; issues: any[] }>> {
   const map = new Map(repos.map((r) => [r, { prs: [] as any[], issues: [] as any[] }]));
-  const skip = (repo: string, owner: string, what: string, e: unknown) => { const reason = firstLine(e); onSkip?.({ repo, owner, reason: what ? `${what}: ${reason}` : reason, auth: AUTH_REFUSED.test(reason) }); };
+  const skip = (repo: string, owner: string, what: string, e: unknown) => { const reason = firstLine(e); onSkip?.({ repo, owner, reason: what ? `${what}: ${reason}` : reason, auth: isAuth(e) }); };
   // #173: one unreadable repository must not make every other repository's patrol silent. Each read is per repository (or
   // per owner's search), and a refusal is a skip row the patrol prints, not an exception that kills the run (AtelierArith
   // refuses the classic PAT, and its presence made 9 of 9 stall-patrol runs fail with no output at all).
