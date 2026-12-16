@@ -577,3 +577,57 @@ describe("a lead re-reads its budget when the configuration changes (#170)", () 
     f.reg.unregister();
   });
 });
+
+describe("idle-capacity wakes only for work a worker can take (#174)", () => {
+  const workers = { leadWorkers: async () => "", capacity: async () => ({ capacity: { claude: 2 }, occupancy: { running: 0 } }) };
+  /** A lead with idle slots to fill: `target_workers` is what makes the fill check run at all. */
+  const dirWithTarget = () => { const dir = configWithLead(); writeFileSync(join(dir, "leads", "demo.toml"), `${LEAD_TOML}target_workers = 2\n`); return dir; };
+  it("stays quiet when every open step waits on the owner or a date", async () => {
+    const f = faux();
+    const { d } = boot(f, { workers, configDir: dirWithTarget() } as any);
+    d.ledger.createPlan({ title: "p", steps: [{ title: "wait for the owner", kind: "decision" }] }, "lead:demo");
+    const s = d.ledger.steps()[0];
+    d.ledger.setState(s.id, "needs_owner", { actor: "lead:demo", question: "which release?" });
+    const sent: string[] = [];
+    const real = d.lanes.dispatch.bind(d.lanes);
+    (d as any).lanes.dispatch = (lane: string, item: any, o: any) => { sent.push(`${lane}:${item.kind}:${item.text}`); return real(lane, item, o); };
+    await (d as any).wakeForFill();
+    expect(sent).toEqual([]);
+    f.reg.unregister();
+  });
+
+  it("wakes naming the takeable step when one exists, and a todo step behind an unmet dependency is not takeable", async () => {
+    const f = faux();
+    const { d } = boot(f, { workers, configDir: dirWithTarget() } as any);
+    d.ledger.createPlan({ title: "p", steps: [
+      { title: "decide", kind: "decision" },
+      { title: "implement", kind: "issue", handle: { repo: "org/repo", issue: 5 }, done_when: { type: "issue_closed", repo: "org/repo", issue: 5 }, after: ["1"] },
+    ] }, "lead:demo");
+    const [first, second] = d.ledger.steps();
+    d.ledger.setState(first.id, "needs_owner", { actor: "lead:demo", question: "ok?" });
+    const sent: string[] = [];
+    const real = d.lanes.dispatch.bind(d.lanes);
+    (d as any).lanes.dispatch = (lane: string, item: any, o: any) => { sent.push(`${lane}:${item.kind}:${item.text}`); return real(lane, item, o); };
+    await (d as any).wakeForFill();
+    expect(sent).toEqual([]); // the only todo step waits on `decide`
+    d.ledger.setState(first.id, "done", { actor: "program", evidence: "test" });
+    (d as any).lastFillWake = 0;
+    await (d as any).wakeForFill();
+    expect(sent.join("\n")).toMatch(new RegExp(`${second.id} "implement"`));
+    f.reg.unregister();
+  });
+});
+
+describe("the issue scan counts decision steps as tracking their issue (#174)", () => {
+  it("a decision step with handle {repo, issue} is not reported as untracked", async () => {
+    const f = faux();
+    const gh = new FakeGh();
+    gh.issues.set(7, issue({ number: 7, title: "needs the owner's decision" }));
+    gh.issues.set(8, issue({ number: 8, title: "nobody tracks this one" }));
+    const { d } = boot(f, { gh });
+    d.ledger.createPlan({ title: "p", steps: [{ title: "owner decision on 7", kind: "decision", handle: { repo: "org/repo", issue: 7 } }] }, "lead:demo");
+    const found = await (d as any).ownWork();
+    expect(found.map((x: any) => x.key)).toEqual(["issue:org/repo#8"]);
+    f.reg.unregister();
+  });
+});

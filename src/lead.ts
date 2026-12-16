@@ -467,7 +467,9 @@ export class LeadDaemon {
         for (const i of issues) {
           const ref = `${repo}#${i.number}`;
           const mention = { test: (t: string) => new RegExp(`${ref.replace(/[^\w#]/g, "\\$&")}(?!\\d)`).test(t) };
-          const has = steps.some((s) => (s.done_when.type === "issue_closed" && s.done_when.repo === repo && s.done_when.issue === i.number) || mention.test(text(s)));
+          // #174: a decision step (owner_confirms) tracks its issue by `handle {repo, issue}`, whichever kind it is;
+          // looking only at `issue_closed` done_when left such issues "untracked" and repeated them every scan.
+          const has = steps.some((s) => (s.handle?.repo === repo && s.handle?.issue === i.number) || (s.done_when.type === "issue_closed" && s.done_when.repo === repo && s.done_when.issue === i.number) || mention.test(text(s)));
           if (!has) found.push({ key: `issue:${repo}#${i.number}`, text: `issue ${repo}#${i.number} "${i.title}" ${i.url}` });
         }
       } catch (e) { this.log(`own work: issues of ${repo}: ${(e as Error).message}`); }
@@ -503,6 +505,11 @@ export class LeadDaemon {
    * told so — at most once every fifteen minutes, through the gate, and never over the owner. Without this a slot that emptied
    * for any reason (a provider 429, a worker that died before it started) is simply never refilled.
    */
+  /** The steps a worker could serve right now: open (todo/active) with every dependency done (#174). */
+  private takeableSteps(): Step[] {
+    return this.ledger.steps().filter((s) => (s.state === "todo" || s.state === "active") && this.ledger.isStartable(s));
+  }
+
   private async wakeForFill(): Promise<void> {
     const target = this.lead.targetWorkers ?? 0;
     if (!target || !this.o.workers?.capacity) return;
@@ -510,10 +517,15 @@ export class LeadDaemon {
     const free = Object.entries(capacity).filter(([, n]) => (n as number) > 0);
     const running = occupancy.running ?? 0;
     if (!free.length || running >= target) return;
+    // #174: idle capacity alone is not a reason to wake — with nothing a worker could take the lead can only repeat that it
+    // has nothing to do (tensor4all-rs woke with "0 of target 2" while every open step waited on the owner or a date).
+    const takeable = this.takeableSteps();
+    if (!takeable.length) return;
     const now = this.clock().getTime();
     if (now - this.lastFillWake < FILL_WAKE_MS) return;
     this.lastFillWake = now;
-    const text = `Idle capacity: ${free.map(([k, n]) => `${k} ${n as number} free`).join(", ")}; you run ${running} of a target ${target} worker(s). Take the next steps from your ledger (or the standing queue) and request workers for them.`;
+    const names = takeable.slice(0, 5).map((s) => `${s.id} "${s.title}"`).join(", ") + (takeable.length > 5 ? `, and ${takeable.length - 5} more` : "");
+    const text = `Idle capacity: ${free.map(([k, n]) => `${k} ${n as number} free`).join(", ")}; you run ${running} of a target ${target} worker(s). Takeable step(s): ${names}. Take the next one and request a worker for it.`;
     this.log(`fill: ${text}`);
     this.gated("step", () => this.lanes.dispatch("job:fill", { kind: "step_ready", text }, { skipIfBusy: true }));
   }
