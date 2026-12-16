@@ -185,7 +185,7 @@ export function stallReport(items: StallFinding[], o: { now?: Date; leadOf?: (re
   for (const k of Object.keys(seen)) if (!items.some((f) => f.key === k)) delete seen[k]; // finished items are forgotten
   const th = { ...STALL_THRESHOLDS, ...(o.thresholds ?? {}) };
   const skips = [...(o.skips ?? [])].sort((a, b) => (o.leadOf?.(a.repo) ?? a.repo).localeCompare(o.leadOf?.(b.repo) ?? b.repo) || a.repo.localeCompare(b.repo));
-  const skipLines = skips.map((s) => `  ${o.leadOf?.(s.repo) ?? s.repo} ${s.repo} skip ${s.auth ? "auth=pat" : "read"} — ${s.reason}`);
+  const skipLines = skips.map((s) => { const lead = o.leadOf?.(s.repo); return `  ${lead ? `${lead} ` : ""}${s.repo} skip ${s.auth ? "auth=pat" : "read"} — ${s.reason}`; });
   const skipBlock = skips.length ? ["skipped (" + skips.length + " repo" + (skips.length === 1 ? "" : "s") + "):", ...skipLines] : [];
   if (!due.length) return { text: ["stall-patrol: nothing new", ...skipBlock].join("\n") + "\n", seen };
   const groups = new Map<string, StallFinding[]>();
