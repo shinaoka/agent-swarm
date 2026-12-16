@@ -786,7 +786,7 @@ const prMerge = (ctx: LeadContext) =>
       // An outside contributor is someone who has never contributed to the organisation (not a member, no merged PR
       // before). A student or colleague who has contributed is an insider: the review gate above is enough for them.
       // An unreadable membership is not "an insider": that would merge on a guess. It refuses and says what to do (#138).
-      const who = pr.author ? await (ctx.gh as any).contributorClass?.(a.repo, pr.author).catch(() => undefined) : undefined;
+      const who = pr.author ? await (ctx.gh as any).contributorClass?.(a.repo, pr.author, ctx.cfg.project.github.members ?? [], ctx.cfg.project.github.owner).catch(() => undefined) : undefined;
       if (who?.class === "unreadable" && !a.why) {
         throw new Error(`refused: the membership of ${pr.author} in ${a.repo.split("/")[0]} could not be read (${who.evidence}), so this program cannot say whether the PR is an outside contributor's first one. Retry later, or pass "why" with the owner's approval.`);
       }

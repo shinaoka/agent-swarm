@@ -281,7 +281,7 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
    * GraphQL limit (5000 points an hour) was exhausted with no way to tell which part of the framework spent it, because
    * only the agents' tool calls were visible and the ledger checks, the gates and the re-reads were not.
    */
-  constructor(private timeoutMs = 60_000, private runner: GhRunner = ghRun, private o: { logPath?: string; agent?: string; now?: () => Date } = {}) {}
+  constructor(private timeoutMs = 60_000, private runner: GhRunner = ghRun, private o: { logPath?: string; agent?: string; now?: () => Date; /** [github] of the project: members, owner and the deployment's App login (#171). */ github?: { members?: string[]; owner?: string; bot?: string } } = {}) {}
   /**
    * Some organisations refuse the account's classic token (`AtelierArith` does, since 2026-12-07: a 403 that says "forbids
    * access via a personal access token (classic)"). A fine-grained token for that organisation, in `secrets.env` as
@@ -510,10 +510,17 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
   async contributorClass(repo: string, login: string, extraMembers: string[] = [], ownerLogin?: string): Promise<ContributorClass> {
     const [org, name] = checkRepo(repo).split("/");
     const who = login.toLowerCase();
+    // #171: the deployment's own GitHub App is the swarm itself, not an outside contributor. A PR it opened (the App's
+    // installation token is what workers push with when the App is installed) is our own work: never `outside`, whatever
+    // the membership endpoint answers for a `[bot]` login. Both spellings count: the App slug and `slug[bot]`.
+    const bot = this.o.github?.bot?.toLowerCase();
+    if (bot && (who === bot || who === `${bot}[bot]`)) return { class: "member", login, repo, evidence: `the deployment's GitHub App ([github] bot = ${this.o.github!.bot})` };
     // The project's own account first: it is the owner of every repository this swarm works on, and a membership answer
     // that 404s because the token lacks `read:org` must never turn it into an outside contributor (#77).
-    if (ownerLogin && who === ownerLogin.toLowerCase()) return { class: "owner", login, repo, evidence: `the project's owner ([github] owner = ${ownerLogin})` };
-    if (extraMembers.some((m) => m.toLowerCase() === who)) return { class: "member", login, repo, evidence: "listed in [github] members" };
+    const owner = ownerLogin ?? this.o.github?.owner;
+    const members = extraMembers.length ? extraMembers : (this.o.github?.members ?? []);
+    if (owner && who === owner.toLowerCase()) return { class: "owner", login, repo, evidence: `the project's owner ([github] owner = ${owner})` };
+    if (members.some((m) => m.toLowerCase() === who)) return { class: "member", login, repo, evidence: "listed in [github] members" };
     if (who === org.toLowerCase() || who === name.toLowerCase()) return { class: "owner", login, repo, evidence: "the repository's owner" };
     // 204 means a member. 404 means "not a member" **or** "this token cannot see the membership" (a private membership
     // needs read:org), and the two must not be confused: only 204 is authoritative.

@@ -170,7 +170,7 @@ export class Daemon {
     this.threadLog = new ThreadLog(o.stateDir);
     this.requests = new RequestBook(o.stateDir);
     // The call log of #130: one line per GitHub call, under the project's state dir, named after this agent.
-    this.gh = o.gh ?? new GhCli(o.ghTimeoutMs, undefined, { logPath: join(o.projectStateDir ?? o.stateDir, "gh-calls.jsonl"), agent: "superagent", ...(o.clock ? { now: () => o.clock!() } : {}) });
+    this.gh = o.gh ?? new GhCli(o.ghTimeoutMs, undefined, { logPath: join(o.projectStateDir ?? o.stateDir, "gh-calls.jsonl"), agent: "superagent", ...(o.clock ? { now: () => o.clock!() } : {}), github: this.cfg.project.github });
     for (const i of this.memory.instructions()) this.ownerEventIds.add(i.event_id);
     this.ledger.ownerEvents = (id) => this.ownerEventIds.has(id);
     this.ledger.ownerEventLookup = (id) => { const i = this.memory.instructions().find((x) => x.event_id === id); return i ? { thread: i.thread, time: i.time, body: i.body } : undefined; };

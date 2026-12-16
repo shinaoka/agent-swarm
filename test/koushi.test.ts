@@ -78,5 +78,8 @@ describe("example configuration", () => {
     expect(parseProject(base + '[github]\nmembers = ["alice", "bob"]\n').github.members).toEqual(["alice", "bob"]);
     expect(parseProject(base).github.members).toEqual([]);
     expect(() => parseProject(base + "[github]\nmembers = [1]\n")).toThrow("github.members");
+    // #171: the deployment's own App login (the App slug; `[bot]` is accepted too at classification time)
+    expect(parseProject(base + '[github]\nbot = "agent-swarm-shinaoka"\n').github.bot).toBe("agent-swarm-shinaoka");
+    expect(parseProject(base).github.bot).toBeUndefined();
   });
 });

@@ -302,3 +302,27 @@ describe("a pull request is read with REST (#166)", () => {
     expect(calls.filter((c) => c[0] === "api" && c[1] === "graphql")).toHaveLength(1);
   });
 });
+
+describe("the deployment's own GitHub App is never an outside contributor (#171)", () => {
+  it("classifies the App slug and slug[bot] as member without asking the API, and uses the configured list by default", async () => {
+    const calls: string[][] = [];
+    const gh = new GhCli(1000, async (a) => { calls.push(a); throw new Error("must not be called"); }, { github: { members: ["MartinMikkelsen"], owner: "shinaoka", bot: "agent-swarm-shinaoka" } });
+    expect(await gh.contributorClass("SpM-lab/sparse-ir-tutorial-v2", "agent-swarm-shinaoka[bot]")).toMatchObject({ class: "member", evidence: expect.stringContaining("GitHub App") });
+    expect(await gh.contributorClass("SpM-lab/sparse-ir-tutorial-v2", "agent-swarm-shinaoka")).toMatchObject({ class: "member" });
+    expect(calls).toHaveLength(0);
+    // the configured members and owner count when the caller passes no list of its own
+    expect((await gh.contributorClass("org/repo", "martinmikkelsen")).class).toBe("member");
+    expect((await gh.contributorClass("org/repo", "shinaoka")).class).toBe("owner");
+    expect(calls).toHaveLength(0);
+  });
+  it("keeps unreadable its own class, not outside", async () => {
+    const gh = new GhCli(1000, async (a) => {
+      if (String(a[1] ?? "").startsWith("orgs/")) throw new Error("HTTP 403");
+      if (String(a[1] ?? "").startsWith("search/")) return JSON.stringify({ total_count: 0 });
+      return "{}";
+    }, { github: { members: [], bot: "agent-swarm-shinaoka" } });
+    const c = await gh.contributorClass("org/repo", "someone");
+    expect(c.class).toBe("unreadable");
+    expect(await gh.isOutsideContributor("org/repo", "someone")).toBe(false);
+  });
+});

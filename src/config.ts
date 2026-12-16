@@ -118,7 +118,8 @@ export interface ProjectConfig {
   idleMinutes: number;
   stall: { activeSilentHours: number; prReadyHours: number; ciRedHours: number; instructionMinutes: number; parkMaxDays?: number };
   /** Logins counted as `member` by github-patrol. Empty: the repository owner. */
-  github: { members: string[]; /** The owner's GitHub login: a PR by anyone else is the owner's to merge. */ owner?: string };
+  /** The bot is the deployment's own GitHub App login (the App slug, without `[bot]`): its PRs are the swarm's own. */
+  github: { members: string[]; /** The owner's GitHub login: a PR by anyone else is the owner's to merge. */ owner?: string; bot?: string };
   digestCron: string;
   /** Nudge a run to write its handoff when it moved something and left the handoff older (default off). */
   handoffNudge: boolean;
@@ -412,7 +413,7 @@ export function parseProject(text: string): ProjectConfig {
       ciRedHours: t.stall?.ci_red_hours ?? 1,
       instructionMinutes: t.stall?.instruction_minutes ?? 10,
     },
-    github: { members: parseMembers(t.github?.members), ...(typeof t.github?.owner === "string" && t.github.owner ? { owner: t.github.owner } : {}) },
+    github: { members: parseMembers(t.github?.members), ...(typeof t.github?.owner === "string" && t.github.owner ? { owner: t.github.owner } : {}), ...(typeof t.github?.bot === "string" && t.github.bot ? { bot: t.github.bot } : {}) },
     digestCron: t.digest?.schedule ?? "0 8 * * *",
     handoffNudge: t.budget?.handoff_nudge === true,
     schedules: {

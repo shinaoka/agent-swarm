@@ -318,7 +318,7 @@ export class LeadDaemon {
     this.threadLog = new ThreadLog(o.stateDir);
     this.guard = new SendGuard({ clock: this.clock });
     // The call log of #130: one line per GitHub call, under the project's state dir, named after this lead.
-    this.gh = o.gh ?? new GhCli(o.ghTimeoutMs, undefined, { logPath: join(o.projectStateDir ?? o.stateDir, "gh-calls.jsonl"), agent: `lead-${o.lead}`, now: () => this.clock() });
+    this.gh = o.gh ?? new GhCli(o.ghTimeoutMs, undefined, { logPath: join(o.projectStateDir ?? o.stateDir, "gh-calls.jsonl"), agent: `lead-${o.lead}`, now: () => this.clock(), github: this.cfg.project.github });
     // The same per-run provider choice as the superagent's: a provider whose quota is gone must be skipped here too, or
     // every lead run stops on a 429 and records nothing but the prompt (measured 2026-12-11: the superagent was healthy and
     // the leads produced empty runs for hours because only the superagent's resolver had learned `unavailable`).
