@@ -146,8 +146,11 @@ export class RequestBook {
       // wait earlier made every corrected re-post a duplicate, and `worker_request_cancel` said there was nothing to
       // withdraw (#108).
       if (x.closed) return false;                                 // started/refused: the answer is final
-      if (x.until) return true;                                   // told to wait: still queued
-      return t - Date.parse(x.at) < 10 * 60_000;                  // still open, unless its answer was lost long ago
+      // #179: an open request (unanswered, or told to wait) blocks whatever its age. The old ten-minute expiry let a
+      // lead's retry, released at the same ten minutes, queue a second request beside the first — two open requests for
+      // one (lead, step, kind), which the lane could start twice. The lead withdraws an obsolete request with
+      // `worker_request_cancel`; the stall check reports one nobody answers.
+      return true;
     });
   }
 

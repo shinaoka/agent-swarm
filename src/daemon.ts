@@ -588,9 +588,14 @@ export class Daemon {
     if (this.dispatchWake && this.lanes.isBusy(DISPATCH_LANE) && !stale) return "coalesced";
     this.dispatchWake = true;
     this.dispatchSeen = new Set(this.requests.pending().map((r) => r.id));
-    this.lastDispatchRunAt = this.clock().toISOString();
     const text = `Worker requests are waiting (${reason}). Take them all at once, most urgent first, and answer every one.\n${this.requests.pending().map((r) => describeRequest(r, this.cfg.project.timezone)).join("\n")}`;
-    const r = this.gatedWake("dispatch", () => this.lanes.dispatch(DISPATCH_LANE, { kind: "dispatch", text }));
+    // #180: "lane last started" is a run actually starting, not a wake being attempted while the gate holds it (four
+    // timestamps three minutes apart while no lane run had started made the queue look alive).
+    const r = this.gatedWake("dispatch", () => {
+      const d = this.lanes.dispatch(DISPATCH_LANE, { kind: "dispatch", text });
+      if (d === "started") this.lastDispatchRunAt = this.clock().toISOString();
+      return d;
+    });
     return r === "started" ? "started" : r === "held" ? "queued" : "idle";
   }
 

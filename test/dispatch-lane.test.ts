@@ -187,12 +187,13 @@ describe("the dispatch lane", () => {
     await d2.handleMention(arrive(m2, "$S2", T0 + 60_000, 3, "after the worker died", "p2.2"));
     expect(d2.requests.get("$S2")?.closed).toBeUndefined();
     expect(d2.requests.pending().map((r) => r.id)).toEqual(["$S2"]);
-    // an open request whose answer was lost long ago does not block the step forever
+    // #179: an open request blocks whatever its age (the ten-minute expiry let a retry sit beside the first)
     const { d: d3, matrix: m3 } = boot(f, () => minutes(11)); // the clock has moved on since $L1
     d3.requests.add({ id: "$L1", lead: "lead-a", kind: "claude", repo: "org/repo", step: "p3.3", priority: 3, brief: "b", sender: "@lead-a:x", room: "!owner:x", at: minutes(0).toISOString() });
     await d3.handleMention(arrive(m3, "$L2", T0 + 11 * 60_000, 3, "the answer never came", "p3.3"));
-    expect(d3.requests.get("$L2")?.closed).toBeUndefined();
-    expect(d3.requests.pending().map((r) => r.id)).toEqual(["$L1", "$L2"]);
+    expect(d3.requests.get("$L2")?.closed?.outcome).toBe("refused");
+    expect(m3.sent[0].body).toMatch(/duplicate of request \$L1/);
+    expect(d3.requests.pending().map((r) => r.id)).toEqual(["$L1"]);
     f.reg.unregister();
   });
 
@@ -487,5 +488,25 @@ describe("a plain request needs no model run (#121)", () => {
     const table = "w1\tclaude\trunning\tevo\torg/repo p1\t/ww1\tstarted now\nw2\tclaude\tended\tevo\t\t/ww2\tstarted now\nw3\tpi\tended\tevo\t\t/ww3\tstarted now";
     expect(firstFreeSlot(table, "claude")).toBe("w2");
     expect(firstFreeSlot(table, "agy")).toBeUndefined();
+  });
+});
+
+
+describe("a dispatch-lane run leaves an answer for every request it leaves open (#180)", () => {
+  it("a run that ends without answering does not leave the queue looking served", async () => {
+    const f = faux();
+    const { d, matrix } = boot(f);
+    d.requests.add({ id: "$W1", lead: "lead-a", kind: "claude", repo: "org/repo", step: "p9.1", priority: 3, brief: "b", sender: "@lead-a:x", room: "!owner:x", at: minutes(0).toISOString() });
+    router(f, { parent: [f.say("I looked; nothing to do.")] });
+    expect(d.wakeDispatch("test")).toBe("started");
+    await d.lanes.idle();
+    // the program answers the request it left open, as waiting with a time to look again and the reason
+    expect(d.requests.get("$W1")?.until).toBeTruthy();
+    const answer = matrix.sent.find((m) => m.body.startsWith("lead-input: worker-answer $W1 waiting"));
+    expect(answer?.body).toContain("ended without answering");
+    expect(answer?.body).toContain("Looking again at");
+    expect(answer?.threadRoot).toBe("$W1");
+    expect(answer?.mentions).toEqual(["@lead-a:x"]);
+    f.reg.unregister();
   });
 });

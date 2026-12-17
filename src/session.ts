@@ -16,7 +16,7 @@ import { isQuotaError } from "./model.js";
 import { ScheduleBook } from "./agent-schedules.js";
 import { SendGuard } from "./chatter.js";
 import { Refusal, Spend } from "./spend.js";
-import { RequestBook, describeRequest } from "./worker-requests.js";
+import { RequestBook, describeRequest, formatAnswer } from "./worker-requests.js";
 import { systemPrompt } from "./prompt.js";
 import { costFnFor } from "./cost.js";
 import { formatIn } from "./time.js";
@@ -227,6 +227,9 @@ export function makeRunFn(d: SessionDeps): (lane: string, first: InboundItem[], 
       toolCalls: () => toolCalls, runId: id, thread, lane, scratchDir, replyRoom: first.find((i) => i.dm)?.roomId, dmRoom: first.find((i) => i.dm)?.roomId, colleagueThread: first.some((i) => i.kind === "other" || i.kind === "ask"), wokenRoom: first.find((i) => i.roomId)?.roomId, inThread: first.some((i) => i.thread !== undefined && i.thread !== i.eventId), schedules: d.schedules, guard: d.guard, onOwnerReply: () => { acked = true; ownerSends++; }, onOwnerAck: () => { acked = true; },
     });
     const started = d.clock();
+    // #180: the dispatch-lane run must leave an answer for every request it leaves open. Remember what was open when it
+    // began, and whether it had an answer then, to tell what this run itself did.
+    const dispatchOpen = lane === DISPATCH_LANE && d.requests ? d.requests.pending().map((r) => ({ id: r.id, answeredAt: r.answeredAt, until: r.until })) : [];
     // Show the typing indicator in the room this run was woken in, before the first turn: an ephemeral EDU, so it costs
     // no message and no context, and it answers "is it alive?" without a post (2026-12-09).
     const typingIn = first.find((i) => i.roomId)?.roomId;
@@ -282,6 +285,33 @@ export function makeRunFn(d: SessionDeps): (lane: string, first: InboundItem[], 
     });
     if (typingTimer) clearInterval(typingTimer);
     if (typingRoom) void d.matrix.typing?.(typingRoom, false).catch(() => {});
+    // #180: what the dispatch run left open and without a new answer. A normal end answers those itself (waiting, with a
+    // time to look again, so the lead hears something and the stall check has a time to compare); a run that failed says
+    // so in its record and leaves their waiting times as they were. Without this, 28 requests sat pending through four
+    // runs that neither spawned nor answered, and nothing could tell "the lane decided to wait" from "the lane did nothing".
+    let dispatchLeft = 0;
+    if (lane === DISPATCH_LANE && d.requests && dispatchOpen.length) {
+      const now = d.clock();
+      const left = dispatchOpen.filter((prior) => { const r = d.requests!.get(prior.id); return !!r && !r.closed && r.answeredAt === prior.answeredAt && !(prior.until && Date.parse(prior.until) > now.getTime()); });
+      dispatchLeft = left.length;
+      if (left.length) {
+        if (outcome.status === "error") {
+          d.log(`dispatch run ${id} failed (${String(outcome.error ?? "error").slice(0, 160)}): ${left.length} request(s) left unanswered; their waiting times are unchanged`);
+        } else {
+          const until = new Date(now.getTime() + 10 * 60_000);
+          for (const prior of left) {
+            const r = d.requests.get(prior.id)!;
+            const why = `the dispatch run (${id}) ended without answering this request${outcome.limit ? ` (it hit a cap: ${outcome.limit})` : ""}; no worker was started for it in that run`;
+            d.requests.wait(r.id, until, now, why);
+            const text = `Request ${r.id} (${r.kind} for ${r.repo}${r.step ? `, step ${r.step}` : ""}): ${why}. Looking again at ${until.toISOString()}.`;
+            try {
+              await d.matrix.send({ roomId: r.room ?? d.getConfig().project.matrix.ownerRoom, threadRoot: r.id, body: formatAnswer(r.id, "waiting", text), mentions: [r.sender] });
+            } catch (e) { d.log(`dispatch run ${id}: the waiting answer for ${r.id} could not be sent (${(e as Error).message})`); }
+            d.log(`dispatch run ${id}: request ${r.id} left unanswered: answered as waiting until ${until.toISOString()}`);
+          }
+        }
+      }
+    }
     const over = d.spend.refusal(dailyCost, projectDailyCost);
     // (toolCalls is declared beside the run deps; this line keeps the two close enough to read together.)
     if (outcome.status === "limit" && outcome.limit && over) await noticeCeiling(d, over);
@@ -298,6 +328,7 @@ export function makeRunFn(d: SessionDeps): (lane: string, first: InboundItem[], 
       `# ${id}`, "",
       `lane: ${lane}`, `started: ${started.toISOString()}`, ...mentionToRun(first, started), `ended: ${d.clock().toISOString()}`,
       `model: ${cfg.project.model}`, `rules: ${cfg.rulesHash}`, `status: ${outcome.status}${outcome.error ?? outcome.limit ? ` (${outcome.error ?? outcome.limit})` : ""}`,
+      ...(lane === DISPATCH_LANE ? [`dispatch: ${dispatchLeft} request(s) left unanswered when the run ended`] : []),
       `cost: ${outcome.cost.toFixed(4)}`,
       // The split a person asks about, per run and summed over its calls: fresh input, cached read, output (#125 follow-up).
       `tokens: ${outcome.usage.calls} call(s), input ${outcome.usage.input}, cached ${outcome.usage.cacheRead}, output ${outcome.usage.output}`, "",

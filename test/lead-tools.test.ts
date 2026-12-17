@@ -975,3 +975,35 @@ describe("dispatch_pending says whether this run is the dispatch lane (#175)", (
     expect(other).toContain("dispatch_wake");
   });
 });
+
+
+describe("the details file must be this step's (#178)", () => {
+  it("refuses another step's file, and a review brief is not gated by ai-ready (#176)", async () => {
+    const spawned: string[] = [];
+    const w = { spawn: async (a: any) => { spawned.push(a.step ?? a.kind); return "started worker w1"; }, list: async () => "no workers", tail: async () => "", send: async () => "", kill: async () => "killed" } as any;
+    const dir = tmp();
+    writeFileSync(join(dir, "p690.5-2026-12-17T05-03-44-346Z.md"), "another step's text");
+    writeFileSync(join(dir, "p685.2-2026-12-17T06-42-00-000Z.md"), "this step's text");
+    const tools = workerTools(w, tmp(), new FakeGh());
+    const spawnTool = tools.find((t) => t.name === "worker_spawn")! as any;
+    await expect(spawnTool.execute("id", { kind: "pi-evo", lead: "lead-a", step: "p685.2", repos: ["org/repo-a"], brief_file: join(dir, "p690.5-2026-12-17T05-03-44-346Z.md") })).rejects.toThrow(/does not belong to step p685\.2/);
+    expect(spawned).toEqual([]);
+    await spawnTool.execute("id", { kind: "pi-evo", lead: "lead-a", step: "p685.2", repos: ["org/repo-a"], brief_file: join(dir, "p685.2-2026-12-17T06-42-00-000Z.md") });
+    expect(spawned).toEqual(["p685.2"]);
+
+    // the review of a PR whose issue has no ai-ready label passes the gate; an implementation for it does not
+    const memBase = tmp();
+    const mem = join(memBase, "lead-a");
+    mkdirSync(mem, { recursive: true });
+    const l = new Ledger(mem);
+    l.createPlan({ title: "p", steps: [{ title: "bench cases", kind: "issue", handle: { repo: "org/repo-a", issue: 637 }, done_when: { type: "issue_closed", repo: "org/repo-a", issue: 637 } }] }, "lead:lead-a");
+    const gh = new FakeGh();
+    gh.issues.set(637, { repo: "org/repo-a", number: 637, title: "t", url: "u", state: "open", completed: false, author: "a", labels: [], comments: 0, updatedAt: "2026-12-17T00:00:00Z" } as any);
+    const w2 = { spawn: async (a: any) => { spawned.push(a.step ?? a.kind); return "started worker w1"; }, list: async () => "no workers", tail: async () => "", send: async () => "", kill: async () => "killed" } as any;
+    const spawn2 = workerTools(w2, memBase, gh).find((t) => t.name === "worker_spawn")! as any;
+    const base = { kind: "pi-evo", lead: "a", step: "p1.1", repos: ["org/repo-a"] };
+    await spawn2.execute("id", { ...base, brief: "This is a review, not an implementation. Judge the diff; do not merge, do not change code." });
+    expect(spawned).toContain("p1.1");
+    await expect(spawn2.execute("id", { ...base, brief: "Closes #637. Fix the bug." })).rejects.toThrow(/not ai-ready/);
+  });
+});

@@ -60,7 +60,13 @@ export async function missingAiReady(gh: Pick<GithubApi, "issue">, repo: string,
 export function reviewOnly(text: string, step?: { kind?: string; doneWhen?: string }): boolean {
   if (step?.kind === "review" || step?.doneWhen === "review_passed") return true;
   const b = String(text ?? "");
-  return /\b(review[- ]only|no push|do not push|don't push|no commits?|do not commit|verdict in the job thread)\b/i.test(b);
+  // The old list was too narrow: a brief that asks for a review and forbids changes ("This is a review, not an
+  // implementation. Do not change code…", "独立レビュー … push・merge はしない") was refused as an implementation on a
+  // label-less issue (#176). A review says what it is and forbids writing; an implementation asks for a change.
+  if (/\b(review[- ]only|no push|do not push|don't push|no commits?|do not commit|don't commit|no code changes?|do not (change|edit|modify|touch) (the )?(code|files?|branch)|don't (change|edit|modify|touch) (the )?(code|files?|branch)|do not post (the |a )?verdict|verdict (in|to) the (job )?thread|review,? not an implementation|this is a review)\b/i.test(b)) return true;
+  if (/push[・,、]?\s*merge[^。\n]{0,20}しない|投稿はしない|コードを(変|触|書)/.test(b)) return true;
+  // A review that asks for a verdict/report and forbids changing anything (the same statement in other words).
+  return /\breview|レビュー\b|\bjudge\b|判定/i.test(b) && /\b(do not|don't|no)\b[^\n]{0,30}\b(change|edit|modify|push|commit|write)\b|(変更|変更|編集|push|commit)[^。\n]{0,10}しない/i.test(b);
 }
 
 /** The refusal text a worker request gets at the lane, naming the issue, its labels, and what the lead can do. */

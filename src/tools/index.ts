@@ -675,7 +675,17 @@ const workerRequest = (ctx: LeadContext) =>
       if (open && ctx.clock().getTime() - Date.parse(open.requested) < 10 * 60_000) {
         return text({ requested: open.id, duplicate: true, note: `a request for this step and kind is still open (${open.id}, asked ${open.requested}); do not resend it. The superagent answers it in your work room. If it is older than ten minutes it is released automatically, and a refused one never blocks.` });
       }
-      if (open) ctx.ledger.answerWorkerRequest(open.id, "refused", "no answer for ten minutes; the lead asked again", ctx.actor);
+      if (open) {
+        ctx.ledger.answerWorkerRequest(open.id, "refused", "no answer for ten minutes; the lead asked again", ctx.actor);
+        // #179: withdraw the released request at the superagent too. Its queue is the authority on what is pending; left
+        // there, the old request sat beside the new one (two open requests for one step on 2026-12-17).
+        try {
+          await ctx.matrix.send({
+            roomId: ctx.workRoom ?? ctx.cfg.project.matrix.ownerRoom, mentions: [ctx.superagentId ?? ctx.cfg.project.matrix.accountId],
+            body: formatCancel({ lead: ctx.actor.replace(/^lead:/, ""), request: open.id, reason: "no answer for ten minutes; the lead asked again" }),
+          });
+        } catch { /* the new request still goes out; the superagent refuses a duplicate by its id */ }
+      }
       const live = stepKeys.length === 1 ? ctx.ledger.step(stepKeys[0])?.handle?.worker : undefined;
       if (live) {
         // A binding is only good while the worker is alive **and still carrying this step**: a worker whose turn ended, or
@@ -700,7 +710,9 @@ const workerRequest = (ctx: LeadContext) =>
       if (a.details && a.details.trim()) {
         const dir = ctx.memory.path("reports");
         mkdirSync(dir, { recursive: true });
-        details = join(dir, `${a.step ?? a.repo.replace(/\//g, "_")}-${stamp}.md`);
+        // #178: the file name starts with the request's step key (`<step>-<stamp>.md`), so a brief file can be checked
+        // against the step it is spawned for (multi-step requests use the joined key, not the repository name).
+        details = join(dir, `${stepKey ?? a.repo.replace(/\//g, "_")}-${stamp}.md`);
         writeFileSync(details, a.details.endsWith("\n") ? a.details : a.details + "\n");
       }
       const { eventId } = await ctx.matrix.send({
@@ -1631,6 +1643,14 @@ export function workerTools(w: WorkerPort & { ledger?: { workerRequests(): Array
         const fromRequest = a.brief_file ? (readBriefFile(a.brief_file) ?? readFromLeadReports(memoryBase, a.lead, a.brief_file)) : undefined;
         const long = fromRequest
           ?? (a.request && w.ledger ? briefFromRequest(w.ledger, a.request) : undefined);
+        // #178: the details file must be the one this step's request wrote. A file of another step in the brief is a job
+        // done under the wrong acceptance criteria (p685.2 ran with p690.5's text). The lead names it `<step>-<stamp>.md`.
+        if (a.step && a.brief_file && long !== undefined) {
+          const name = basename(a.brief_file);
+          if (!name.startsWith(`${a.step}-`)) {
+            throw new Error(`refused: the details file ${a.brief_file} does not belong to step ${a.step} (its name does not start with "${a.step}-"): the request message's own details line names the file for its step, and another step's file is not a brief for this one. No worker was started.`);
+          }
+        }
         if (long === undefined && (a.brief_file || a.request) && !a.brief) {
           // Name the paths that were tried: "could not be read" alone sent the same refusal twice with no way to tell a
           // wrong base directory from a missing file (#65). This is a refusal that starts nothing: the old answer said
