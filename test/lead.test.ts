@@ -631,3 +631,25 @@ describe("the issue scan counts decision steps as tracking their issue (#174)", 
     f.reg.unregister();
   });
 });
+
+
+describe("a relayed owner decision reaches owner_confirm (#181)", () => {
+  it("is read when the appservice put the mention prefix in front of the relay header", async () => {
+    const f = faux();
+    const dir = configWithLead();
+    writeFileSync(join(dir, "leads", "demo.toml"), `name = "lead-demo"\nrepos = ["org/repo"]\nupstream = ["org/up"]\nmodel = "faux/m"\naskers = ["ACC"]\n`);
+    const { d, matrix } = boot(f, { configDir: dir });
+    const OWNER = "$RWt_LdVOXJfDR8Y4wbECgsm9m2563U1E1gcefvxdndQ";
+    router(f, { parent: [f.say("ok"), f.say("ok")] });
+    d.ledger.createPlan({ title: "p", steps: [{ title: "release step", done_when: { type: "owner_confirms" } }] }, "lead:demo");
+    await d.handleMention(matrix.incoming("$relay1", `@lead-demo:x relayed-from: ${OWNER}\np1.1: confirmed by the owner`, { sender: "ACC", room: "!work:x" }));
+    await d.lanes.idle();
+    // the relay is recorded (the old parser required the header at the very start of the body), and the owner's event is known
+    expect((d as any).relayToOwner.get("$relay1")).toBe(OWNER);
+    expect(d.ledger.ownerEvents(OWNER)).toBe(true);
+    expect((d as any).resolveOwnerEvent?.("$relay1") ?? (d.ledger as any).resolveOwnerEvent("$relay1")).toBe(OWNER);
+    await new Promise((r) => setTimeout(r, 5));
+    expect(d.ledger.confirmByOwner("p1.1", OWNER).state).toBe("done");
+    f.reg.unregister();
+  });
+});

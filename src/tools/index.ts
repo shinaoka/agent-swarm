@@ -21,6 +21,7 @@ import { aiReadyRefusal, missingAiReady, reviewOnly } from "../ai-ready.js";
 import { RELAY_PREFIX } from "../matrix/relay.js";
 import { cargoPublish, verifyPublished } from "../release.js";
 import { approvalRefusal } from "../release-approval.js";
+import { kindFamily } from "../worker-kinds.js";
 
 function mk<T extends TSchema>(name: string, description: string, parameters: T, run: (a: Static<T>) => Promise<string> | string): AgentTool<T> {
   return {
@@ -671,9 +672,10 @@ const workerRequest = (ctx: LeadContext) =>
       // a worker serves it, a second one is not posted. A request of another kind is a replacement. An open request that got
       // no answer for ten minutes is released (its answer may have been lost): the program records it refused and lets the
       // new one through, rather than leaving the step unaskable.
-      const open = stepKey ? ctx.ledger.workerRequests().find((r) => !r.outcome && r.step === stepKey && r.kind === a.kind) : undefined;
+      // The same CLI family for the step is the same request: pi-minisforum and pi-deepseek-mac are one CLI (#182).
+      const open = stepKey ? ctx.ledger.workerRequests().find((r) => !r.outcome && r.step === stepKey && kindFamily(r.kind) === kindFamily(a.kind)) : undefined;
       if (open && ctx.clock().getTime() - Date.parse(open.requested) < 10 * 60_000) {
-        return text({ requested: open.id, duplicate: true, note: `a request for this step and kind is still open (${open.id}, asked ${open.requested}); do not resend it. The superagent answers it in your work room. If it is older than ten minutes it is released automatically, and a refused one never blocks.` });
+        return text({ requested: open.id, duplicate: true, note: `a request for this step and CLI family is still open (${open.id}, kind ${open.kind}, asked ${open.requested}); do not resend it. The superagent answers it in your work room. If it is older than ten minutes it is released automatically, and a refused one never blocks.` });
       }
       if (open) {
         ctx.ledger.answerWorkerRequest(open.id, "refused", "no answer for ten minutes; the lead asked again", ctx.actor);

@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { kindFamily } from "./worker-kinds.js";
 import { formatIn } from "./time.js";
 import { JsonState } from "./state.js";
 
@@ -140,8 +141,9 @@ export class RequestBook {
     const t = now ?? Date.now();
     return this.s.value.requests.find((x) => {
       if (x.id === id || x.lead !== lead || x.step !== step) return false;
-      // The identity is (lead, step, kind): a request of another kind is a replacement, not a duplicate.
-      if (kind !== undefined && x.kind !== kind) return false;
+      // The identity is (lead, step, CLI family): pi-minisforum and pi-deepseek-mac are one CLI, so a second request of
+      // the same family is a duplicate; another CLI (claude, agy) is a replacement, not a duplicate (#182).
+      if (kind !== undefined && kindFamily(x.kind) !== kindFamily(kind)) return false;
       // An answered request never blocks, whatever `until` it carried before the answer: a refused one that was told to
       // wait earlier made every corrected re-post a duplicate, and `worker_request_cancel` said there was nothing to
       // withdraw (#108).

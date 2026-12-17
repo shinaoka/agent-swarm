@@ -6,6 +6,7 @@ import { AgentdPort, PrepareReport } from "./agentd.js";
 import { OwnerPort, OwnerSurfaceError } from "./koushi-owner.js";
 import { LedgerView } from "../ledger/ledger.js";
 import { issueRefs } from "../ai-ready.js";
+import { kindFamily } from "../worker-kinds.js";
 import { checkOwnership, checkSpawn, leadOf, refuse, Refusal, WorkerRecord } from "./rules.js";
 import { Verdict } from "./server.js";
 import { Approvals, WorkerBook } from "./state.js";
@@ -302,18 +303,31 @@ export class Dispatcher {
       }
     }
     let replacee: WorkerRecord | undefined;
-    // One step, one live worker: a second worker for the same lead's step would work on the same branch twice.
+    // One step, one live worker per CLI: a second worker for the same lead's step would work on the same branch twice.
+    // Kinds of one CLI are variants (`pi-minisforum`, `pi-deepseek-mac`): they count as the same worker for this guard,
+    // or two pi workers ran on one step for ten minutes (koushi-matrix p223.4, 2026-12-18, #182).
     if (lead && step) {
-      // The same step with a different kind is a replacement, not a duplicate: only the same kind is refused.
-      const other = this.d.book.list().find((w) => w.lead === lead && w.step === step && w.kind === kind && !w.endedAt && w.slot !== decision.account);
-      if (other) return asVerdict(refuse("duplicate_step", `lead ${lead} already runs ${other.name} for step ${step}: one step has one live worker. Follow that one, or kill it first.`));
-      // A replacement must say what it replaces, and both threads must know about each other: two workers on one step
-      // that do not know of each other overwrite each other's writes.
-      const beside = this.d.book.list().find((w) => w.lead === lead && w.step === step && w.kind !== kind && !w.endedAt);
-      if (beside && !new RegExp(`\\b(${beside.name}|replace[sd]?)\\b`, "i").test(brief)) {
-        return asVerdict(refuse("duplicate_step", `lead ${lead} already runs ${beside.name} (kind ${beside.kind}) for step ${step}; a replacement must name it in the brief (or say "replaces") so both sides know.`));
+      const live = this.d.book.list().filter((w) => w.lead === lead && w.step === step && !w.endedAt && w.slot !== decision.account);
+      const same = live.find((w) => w.kind === kind);
+      if (same) return asVerdict(refuse("duplicate_step", `lead ${lead} already runs ${same.name} for step ${step}: one step has one live worker. Follow that one, or kill it first.`));
+      const names = (w: WorkerRecord) => new RegExp(`\\b${w.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(brief);
+      const replaces = /\breplace[sd]?\b|\breplacement\b/i.test(brief);
+      const kin = live.find((w) => kindFamily(w.kind) === kindFamily(kind));
+      if (kin) {
+        // Another kind of the same CLI is a replacement only when the brief replaces that worker by name: "Replaces the
+        // earlier request" (what the lane wrote on 2026-12-18) replaces a request, not the worker that was running.
+        if (!(names(kin) && replaces)) {
+          return asVerdict(refuse("duplicate_step", `lead ${lead} already runs ${kin.name} (kind ${kin.kind}, a ${kindFamily(kind)} worker) for step ${step}: one step has one live ${kindFamily(kind)} worker. A replacement must replace that worker by name in the brief (name ${kin.name} and say "replaces"), and the replaced worker is told.`));
+        }
+        replacee = kin;
+      } else {
+        // A worker of another CLI is a replacement by the rule: the brief names it or says "replaces".
+        const beside = live[0];
+        if (beside && !(names(beside) || replaces)) {
+          return asVerdict(refuse("duplicate_step", `lead ${lead} already runs ${beside.name} (kind ${beside.kind}) for step ${step}; a replacement must name it in the brief (or say "replaces") so both sides know.`));
+        }
+        replacee = beside;
       }
-      replacee = beside;
     }
     // The book can undercount (it never saw a worker started by hand): ask the machine about this slot before any
     // profile is made, so that case is a refusal and not a rollback. A machine that cannot be asked is left to `create`.

@@ -34,8 +34,13 @@ machine = "evo"
 template = "worker"
 slots = ["@evo-w1:x"]
 senders = ["@superagent:x"]
+[kind.claude-opus]
+machine = "here"
+template = "worker"
+slots = ["@here-w3:x"]
+senders = ["@superagent:x"]
 [caller.superagent]
-may_start = ["claude", "remote"]
+may_start = ["claude", "remote", "claude-opus"]
 [lead.a]
 repos = ["org/repo"]
 room = "!w:x"
@@ -107,6 +112,19 @@ describe("a worker under the runner", () => {
     expect(replacement.outcome).toBe("granted");
     const other: any = await d.handle("superagent", "worker_spawn", { kind: "claude", slot: "here-w2", lead: "a", repos: ["org/repo"], step: "p2.1" });
     expect(other.outcome).toBe("granted"); // another step is another worker
+  });
+
+  it("a second worker of the same CLI family is refused unless the brief replaces the live worker by name (#182)", async () => {
+    expect((await spawn({ step: "p3.1", brief: "one" })).outcome).toBe("granted"); // claude on here-w1
+    // "Replaces the earlier request" replaces a request, not the worker that is running: refused, naming here-w1
+    const vague: any = await d.handle("superagent", "worker_spawn", { kind: "claude-opus", slot: "here-w3", lead: "a", repos: ["org/repo"], step: "p3.1", brief: "Replaces the earlier request for the step" });
+    expect([vague.outcome, vague.reason]).toEqual(["refused", "duplicate_step"]);
+    expect(vague.message).toContain("here-w1");
+    expect(vague.message).toMatch(/same CLI|claude worker|live claude/);
+    // naming the live worker with "replaces" is allowed, and the replaced worker is told
+    const named: any = await d.handle("superagent", "worker_spawn", { kind: "claude-opus", slot: "here-w3", lead: "a", repos: ["org/repo"], step: "p3.1", brief: "replaces here-w1: a stronger model for the same step" });
+    expect(named.outcome).toBe("granted");
+    expect(notes.some((n) => n.body.includes("here-w3") && n.body.includes("replacement"))).toBe(true);
   });
 
   it("a machine over SSH gets the config the same way: the prepare call carries it, the thread is opened as for a local machine", async () => {

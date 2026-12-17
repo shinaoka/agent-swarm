@@ -28,3 +28,15 @@ describe("an open request blocks a retry whatever its age (#179)", () => {
     expect(b.duplicateOf("lead-a", "p2.2", "$r2", "agy", Date.parse("2026-12-11T11:06:00Z"))).toBeUndefined();
   });
 });
+
+
+describe("a request is identified by its CLI family (#182)", () => {
+  it("pi-minisforum and pi-deepseek-mac for one step are one request; a claude kind is a replacement", () => {
+    const b = new RequestBook(tmp());
+    const base = { lead: "lead-a", kind: "pi-minisforum", repo: "org/repo", step: "p3.3", priority: 3, brief: "x", sender: "@lead-a:x", at: "2026-12-17T10:00:00Z" };
+    b.add({ ...base, id: "$p1" });
+    expect(b.duplicateOf("lead-a", "p3.3", "$p2", "pi-deepseek-mac", Date.parse("2026-12-17T10:05:00Z"))).toMatchObject({ id: "$p1" });
+    expect(b.duplicateOf("lead-a", "p3.3", "$p3", "claude-opus", Date.parse("2026-12-17T10:05:00Z"))).toBeUndefined();
+    expect(b.duplicateOf("lead-a", "p3.3", "$p4", "pi", Date.parse("2026-12-17T10:05:00Z"))).toMatchObject({ id: "$p1" });
+  });
+});

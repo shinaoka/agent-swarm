@@ -152,6 +152,17 @@ describe("what the lead's tools can do", () => {
     expect((ctx2.matrix as any).sent).toHaveLength(1);
   });
 
+  it("a second request of the same CLI family for an open step is a duplicate (#182)", async () => {
+    const ctx = leadCtx();
+    ctx.ledger.createPlan({ title: "p", steps: [{ title: "fix it", kind: "job", done_when: { type: "owner_confirms" } }] }, "lead:demo");
+    const a: any = await call(ctx, "worker_request", { kind: "pi-minisforum", repo: "org/repo-a", step: "p1.1", brief: "b" });
+    const b: any = await call(ctx, "worker_request", { kind: "pi-deepseek-mac", repo: "org/repo-a", step: "p1.1", brief: "b2" });
+    expect(JSON.parse(b.content[0].text)).toMatchObject({ duplicate: true, requested: JSON.parse(a.content[0].text).requested });
+    expect((ctx.matrix as any).sent).toHaveLength(1);
+    const c: any = await call(ctx, "worker_request", { kind: "claude-opus", repo: "org/repo-a", step: "p1.1", brief: "stronger" });
+    expect(c.content[0].text).not.toMatch(/duplicate/);
+  });
+
   it("upstream is read-only: comment, label and merge are refused", async () => {
     const ctx = leadCtx();
     await expect(call(ctx, "gh", { action: "comment", repo: "org/up", number: 1, body: "x" })).rejects.toThrow(/upstream of this lead and read-only/);

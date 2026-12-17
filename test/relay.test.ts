@@ -11,4 +11,13 @@ describe("a relayed owner decision (#110)", () => {
     expect(relayedFrom(`${RELAY_PREFIX}not-an-id`)).toBeUndefined();
     expect(relayedFrom("no header at all")).toBeUndefined();
   });
+
+  it("reads a relay whose header follows the mention prefix the appservice writes (#181)", () => {
+    const id = "$RWt_LdVOXJfDR8Y4wbECgsm9m2563U1E1gcefvxdndQ";
+    const body = `@lead-koushi:swarm.shinaoka ${RELAY_PREFIX}${id}\np153.1: confirmed by the owner`;
+    expect(relayedFrom(body)).toBe(id);
+    expect(relayedBody(body)).toBe("p153.1: confirmed by the owner");
+    // two mentions in front are the same story
+    expect(relayedFrom(`@lead-a:x @superagent:x ${RELAY_PREFIX}${id}\nbody`)).toBe(id);
+  });
 });
