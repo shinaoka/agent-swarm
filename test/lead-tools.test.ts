@@ -1035,3 +1035,31 @@ describe("one issue, one open plan (#184)", () => {
     expect(again.content[0].text).toContain("p3");
   });
 });
+
+describe("the owner-ask guard does not refuse reports (#185)", () => {
+  const send = (ctx: any, body: string) => callTool(ctx, "matrix_send", { room: "owner", body, mentions: [] });
+  const pr = (over: Record<string, unknown>) => ({ number: 1, title: "t", url: "u", state: "open", draft: false, headSha: "0".repeat(40), author: "a", labels: [], reviewDecision: "", checks: "success", comments: 0, updatedAt: "2026-12-18T00:00:00Z", ...over }) as any;
+
+  it("lets a report name a merged PR, and still refuses an ask about that closed PR", async () => {
+    const ctx = leadCtx();
+    (ctx.gh as unknown as FakeGh).prs.set(169, pr({ number: 169, state: "merged", mergedAt: "2026-12-17T21:28:00Z", mergedBy: "shinaoka" }));
+    const report = await send(ctx, "- org/repo#169 は 21:28Z に merge 済みです。");
+    expect(report.content[0].text).toMatch(/^sent /);
+    const ask = await send(ctx, "org/repo#169 を merge してください");
+    expect(ask.content[0].text).toMatch(/not sent: .*an ask about a closed PR is stale/);
+    const askEn = await send(ctx, "Please merge org/repo#169 when you can.");
+    expect(askEn.content[0].text).toMatch(/not sent: .*closed PR is stale/);
+  });
+
+  it("attributes a head sha to the PR it is nearest to, not to every PR in the message", async () => {
+    const ctx = leadCtx();
+    const gh = ctx.gh as unknown as FakeGh;
+    gh.prs.set(297, pr({ number: 297, headSha: "adeeb0185" + "0".repeat(31) }));
+    gh.prs.set(86, pr({ number: 86, headSha: "32999cf635" + "0".repeat(30) }));
+    const report = await send(ctx, "- org/repo#297: reviewed at head adeeb0185, checks green.\n- org/repo#86: existing PR, checks success, mergeable.");
+    expect(report.content[0].text).toMatch(/^sent /);
+    // the same sha next to the other PR is a stale head and is refused
+    const stale = await send(ctx, "org/repo#86 at adeeb0185 is ready for your merge");
+    expect(stale.content[0].text).toMatch(/not sent: .*#86's head is 32999cf635/);
+  });
+});

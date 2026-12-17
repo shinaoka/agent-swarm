@@ -1148,20 +1148,45 @@ function ownerAlreadyDecided(ctx: Pick<ToolContext, "cfg" | "threadLog" | "clock
  * cannot read is not a lie about GitHub.
  */
 async function checkOwnerAsk(ctx: { gh: Partial<GithubApi>; cfg: ToolContext["cfg"]; clock: ToolContext["clock"] }, body: string): Promise<{ refuse?: string; facts?: string }> {
-  const names: Array<{ repo: string; n: number }> = [...body.matchAll(/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)/g)].map((m) => ({ repo: m[1], n: Number(m[2]) }));
+  // The message's PR mentions with their positions, so a sha can be attributed to the PR it is about (#185: a report
+  // naming two PRs and the head of one was refused as "the head moved" of the other).
+  const mentions: Array<{ repo: string; n: number; start: number; end: number }> = [];
+  for (const m of body.matchAll(/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)/g)) mentions.push({ repo: m[1], n: Number(m[2]), start: m.index ?? 0, end: (m.index ?? 0) + m[0].length });
   // A bare `name #N` is how the agents write it: resolve the name against the project's repositories by its last segment.
   for (const m of body.matchAll(/(?<![\w./-])([A-Za-z0-9_.-]+)\s*#(\d+)/g)) {
     const hit = ctx.cfg.project.repositories.find((r: string) => r.split("/")[1] === m[1]);
-    if (hit) names.push({ repo: hit, n: Number(m[2]) });
+    if (hit) mentions.push({ repo: hit, n: Number(m[2]), start: m.index ?? 0, end: (m.index ?? 0) + m[0].length });
   }
-  const uniq = [...new Map(names.map((x) => [`${x.repo}#${x.n}`, x])).values()].slice(0, 3);
+  const byKey = new Map<string, { repo: string; n: number; start: number; end: number }>();
+  for (const x of mentions) if (!byKey.has(`${x.repo}#${x.n}`)) byKey.set(`${x.repo}#${x.n}`, x);
+  const uniq = [...byKey.values()].slice(0, 3);
   if (!uniq.length) return {};
+  // Each sha belongs to the mention nearest to it (the distance to the mention's span), never to every PR the message
+  // names (#185: a report naming two PRs and the head of the first was refused as the other one's moved head).
+  const shasByKey = new Map<string, string[]>();
+  for (const m of body.matchAll(/\b([0-9a-f]{7,40})\b/g)) {
+    const at = m.index ?? 0;
+    const dist = (x: { start: number; end: number }) => (at < x.start ? x.start - at : at > x.end ? at - x.end : 0);
+    let best = uniq[0];
+    for (const x of uniq) if (dist(x) < dist(best)) best = x;
+    const key = `${best.repo}#${best.n}`;
+    shasByKey.set(key, [...(shasByKey.get(key) ?? []), m[1].toLowerCase()]);
+  }
+  // A report may name a merged PR freely; only a message that asks the owner for something is stale about a closed PR
+  // (#185: the status report naming campaign-toolkit #169 as already merged was refused).
+  const asks = /[?？]/.test(body)
+    || /\b(please|can you|could you|would you|need you to|need your (approval|decision|go-ahead)|go-?ahead|ready for (your|the) merge|ok to merge|approve it|merge it)\b/i.test(body)
+    || /(?:merge|マージ|進め|判断|承認|許可|確認)[^\n]{0,20}(?:ください|ますか|しますか|でしょうか|お願い)/.test(body);
   const lines: string[] = [];
   for (const { repo, n } of uniq) {
     const pr = await ctx.gh.pr!(repo, n).catch(() => undefined);
     if (!pr) continue;
-    if (pr.state !== "open") return { refuse: `${repo}#${n} is ${pr.state}${pr.mergedAt ? ` (merged ${pr.mergedAt})` : ""} at ${ctx.clock().toISOString()}; re-read it with gh action=pr — an ask about a closed PR is stale, and a merge it names has already happened` };
-    const named = body.match(/\b([0-9a-f]{7,40})\b/g)?.map((x) => x.toLowerCase()) ?? [];
+    if (pr.state !== "open") {
+      if (asks) return { refuse: `${repo}#${n} is ${pr.state}${pr.mergedAt ? ` (merged ${pr.mergedAt})` : ""} at ${ctx.clock().toISOString()}; re-read it with gh action=pr — an ask about a closed PR is stale, and a merge it names has already happened` };
+      lines.push(`- ${repo}#${n} at ${ctx.clock().toISOString()}: state ${pr.state}${pr.mergedAt ? ` (merged ${pr.mergedAt})` : ""}, head ${pr.headSha.slice(0, 10)}`);
+      continue;
+    }
+    const named = shasByKey.get(`${repo}#${n}`) ?? [];
     if (named.length && !named.some((x) => pr.headSha.toLowerCase().startsWith(x) || x.startsWith(pr.headSha.toLowerCase()))) {
       return { refuse: `${repo}#${n}'s head is ${pr.headSha.slice(0, 10)}, and the message names ${named.slice(0, 3).join(", ")}: the head moved, so re-read the PR and say what you mean about the new head` };
     }
