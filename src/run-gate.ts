@@ -60,7 +60,7 @@ export class RunGate {
   /** When a program wake (not the owner's) last started a run: the trickle at the last stage counts from here. */
   private lastProgram = 0;
   /** Items held for the interval: the lane they belong to and when they came, so the oldest is sent first. */
-  private held: Array<{ lane: string; item: unknown; urgent?: boolean }> = [];
+  private held: Array<{ lane: string; item: unknown; urgent?: boolean; send?: (batch: Array<{ lane: string; item: unknown }>) => void; wake?: () => void }> = [];
   private timer?: ReturnType<typeof setTimeout>;
   constructor(private o: GateOptions) {}
 
@@ -85,15 +85,37 @@ export class RunGate {
    * from six threads cost six runs, only bunched together.
    */
   hold(lane: string, item: unknown, sendBatch: (batch: Array<{ lane: string; item: unknown }>) => void, urgent = false): void {
-    this.held.push({ lane, item, urgent });
+    this.enqueue({ lane, item, urgent, send: sendBatch });
+  }
+
+  /**
+   * Hold a **program wake** (dispatch, worker event, stall, patrol, step ...), #175. It is not a message for a batch: at
+   * the flush each held wake runs its own closure (the caller's gate has already allowed it), and no wake is folded into
+   * another wake's message batch. The batch redesign of #127 called only the first held item's callback with the whole
+   * list, so a dispatch wake held behind a colleague's message lost its run — it appeared as an empty `- dispatch :` line
+   * in a job:batch run that has no worker_spawn/dispatch_answer, and the requests stayed pending.
+   */
+  holdWake(kind: WakeKind, run: () => void, urgent = false): void {
+    this.enqueue({ lane: kind, item: kind, urgent, wake: run });
+  }
+
+  private enqueue(e: { lane: string; item: unknown; urgent?: boolean; send?: (batch: Array<{ lane: string; item: unknown }>) => void; wake?: () => void }): void {
+    this.held.push(e);
     if (this.timer) return;
-    const wait = Math.max(1, this.delay(urgent));
+    const wait = Math.max(1, this.delay(e.urgent));
     const lanes = [...new Set(this.held.map((h) => h.lane))].join(", ");
-    this.o.log?.(`run gate: ${this.held.length} wake(s) held for ${Math.round(wait / 1000)}s of a ${Math.round(this.o.intervalMs() / 1000)}s interval (${lanes})`);
+    this.o.log?.(`run gate: ${this.held.length} wake(s) held for ${Math.round(wait / 1000)}s of ${Math.round(this.o.intervalMs() / 1000)}s interval (${lanes})`);
     this.timer = setTimeout(() => {
       this.timer = undefined;
       const batch = this.held.splice(0);
-      sendBatch(batch);
+      const items = batch.filter((h) => h.send).map((h) => ({ lane: h.lane, item: h.item }));
+      const send = batch.find((h) => h.send)?.send;
+      if (items.length && send) {
+        try { send(items); } catch (e) { this.o.log?.(`run gate: the held batch failed: ${(e as Error).message}`); }
+      }
+      for (const h of batch) if (h.wake) {
+        try { h.wake(); } catch (e) { this.o.log?.(`run gate: a held wake failed: ${(e as Error).message}`); }
+      }
     }, wait);
     this.timer.unref?.();
   }

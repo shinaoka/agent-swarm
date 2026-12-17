@@ -960,3 +960,18 @@ describe("a carried verdict (#172)", () => {
     expect(bad.gh.posted).toEqual([]);
   });
 });
+
+
+describe("dispatch_pending says whether this run is the dispatch lane (#175)", () => {
+  it("the lane is told it is the lane; another run is told to wake it", async () => {
+    const { dispatchTools } = await import("../src/tools/index.js");
+    const { RequestBook } = await import("../src/worker-requests.js");
+    const book = new RequestBook(tmp());
+    const base = { cfg: loadConfig(makeConfigDir()), matrix: new FakeMatrix(), threadLog: new ThreadLog(tmp()), clock: systemClock, dispatchState: () => ({ lastRunAt: "2026-12-17T01:21:13Z", pending: 4 }) };
+    const pick = (lane: string) => dispatchTools({ ...base, lane } as any, book).find((t) => t.name === "dispatch_pending")! as any;
+    expect((await pick("job:dispatch").execute("id", {})).content[0].text).toContain("this run is the dispatch lane");
+    const other = (await pick("job:batch").execute("id", {})).content[0].text;
+    expect(other).toContain("not the dispatch lane");
+    expect(other).toContain("dispatch_wake");
+  });
+});

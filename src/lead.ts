@@ -385,7 +385,7 @@ export class LeadDaemon {
     }
     if (s >= 100) this.log(`wake ${kind}: the day's budget is spent; the hourly trickle lets this one through`);
     const wait = this.gate.delay(false);
-    if (wait > 0) { this.gate.hold(kind, kind, () => { void run(); }); return "held"; }
+    if (wait > 0) { this.gate.holdWake(kind, () => { this.gate.noteStart(); this.gate.noteProgram(); void run(); }); return "held"; }
     this.gate.noteStart();
     this.gate.noteProgram();
     return run();
@@ -656,7 +656,7 @@ export class LeadDaemon {
         if (this.gate.delay() > 0) {
           const thread = `thread:${root}`;
           this.gate.hold(thread, item, (batch) => {
-            const text = batchText(batch);
+            const text = batchText(batch.filter((h) => (h.item as { text?: string } | undefined)?.text));
             if (this.lanes.dispatch("job:batch", { kind: "batch", text, senderId: "program" } as never, { urgent: false }) === "started") this.gate.noteStart();
           });
           this.cursors.value.handled.push(m.eventId);

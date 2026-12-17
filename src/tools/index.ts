@@ -1676,14 +1676,17 @@ export function workerTools(w: WorkerPort & { ledger?: { workerRequests(): Array
  * the program, in the room and thread of the request, mentioning the lead: the model chooses the outcome and the
  * words of the reason, not where it is said or whom it wakes.
  */
-export function dispatchTools(ctx: Pick<ToolContext, "cfg" | "matrix" | "threadLog" | "clock" | "dispatchState">, book: RequestBook): AgentTool<any>[] {
+export function dispatchTools(ctx: Pick<ToolContext, "cfg" | "matrix" | "threadLog" | "clock" | "dispatchState" | "lane">, book: RequestBook): AgentTool<any>[] {
   return [
-    mk("dispatch_pending", "The open worker requests, most urgent first (priority, then age). Includes the ones you told to wait. The first line says when the dispatch lane last ran, so a lane that is not running is visible.", Type.Object({}),
+    mk("dispatch_pending", "The open worker requests, most urgent first (priority, then age). Includes the ones you told to wait. The first line says when the dispatch lane last ran and whether this run is the dispatch lane (only the lane has worker_spawn and dispatch_answer; another run can only wake it).", Type.Object({}),
       () => {
         const st = ctx.dispatchState?.();
-        const head = st ? `lane last started: ${st.lastRunAt ?? "(never)"}; pending: ${st.pending}` : "";
+        // #175: a run that is not the dispatch lane has no worker_spawn/dispatch_answer, so it must not sit on the pending
+        // list or try to answer it; it says so, and points at dispatch_wake.
+        const role = ctx.lane === DISPATCH_LANE ? "this run is the dispatch lane" : `this run is not the dispatch lane (${ctx.lane ?? "no lane"}): it cannot spawn or answer; wake the lane with dispatch_wake`;
+        const head = st ? `lane last started: ${st.lastRunAt ?? "(never)"}; pending: ${st.pending}; ${role}` : role;
         const rows = book.pending().map((r) => describeRequest(r, ctx.cfg.project.timezone)).join("\n") || "(none)";
-        return head ? `${head}\n${rows}` : rows;
+        return `${head}\n${rows}`;
       }),
     mk("dispatch_answer", "Answer one worker request where it was asked (the lead's work room), in its thread, mentioning its lead. outcome `started`: give `worker` (the name worker_spawn returned). `waiting`: give `reason` and `look_again_minutes` (when you will look again; the stall check reports it if you do not). `refused`: give `reason`; the request is closed.",
       Type.Object({ id: Type.String(), outcome: Type.Union([Type.Literal("started"), Type.Literal("waiting"), Type.Literal("refused")]), worker: opt(Type.String()), thread: opt(Type.String({ description: "started: the job thread root that worker_spawn printed, so the lead can post into it" })), reason: opt(Type.String()), look_again_minutes: opt(Type.Integer({ minimum: 1 })) }),

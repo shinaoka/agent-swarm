@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { Daemon } from "../src/daemon.js";
@@ -604,5 +604,22 @@ describe("an answer goes where the question was", () => {
     const sent = matrix.sent.filter((s) => s.body.includes("item 3"));
     expect(sent).toHaveLength(1);
     expect((sent[0] as any).threadRoot).toBe("$root");
+  });
+});
+
+
+describe("a held program wake is not lost in another wake's batch (#175)", () => {
+  it("the wake held by the interval still runs when the interval allows", async () => {
+    const f = faux();
+    const dir = makeConfigDir();
+    writeFileSync(join(dir, "project.toml"), readFileSync(join(dir, "project.toml"), "utf8").replace("min_interval_seconds = 0", "min_interval_seconds = 0.2"));
+    const d = new Daemon({ configDir: dir, memoryDir: tmp(), stateDir: tmp(), matrix: new FakeMatrix(), gh: new FakeGh(), gateRunner: async () => ({ code: 0, out: "" }), packages: { published: async () => false }, resolveModel: () => f.reg.getModel(), log: () => {} });
+    const ran: string[] = [];
+    (d as any).gatedWake("dispatch", () => { ran.push("one"); });
+    (d as any).gatedWake("dispatch", () => { ran.push("two"); });
+    expect(ran).toEqual(["one"]);
+    await sleep(500);
+    expect(ran).toEqual(["one", "two"]);
+    f.reg.unregister();
   });
 });

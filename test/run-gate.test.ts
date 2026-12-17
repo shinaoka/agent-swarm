@@ -32,6 +32,25 @@ describe("the minimum interval between runs (#126)", () => {
     expect(batches).toBe(1);
     g.stop();
   });
+
+  it("keeps a program wake out of the message batch and runs every held wake (#175)", async () => {
+    let now = 0;
+    const g = new RunGate({ intervalMs: () => 100, now: () => now });
+    g.noteStart();
+    now = 40;
+    const seen: string[] = [];
+    let batches = 0;
+    const take = (batch: Array<{ lane: string; item: unknown }>) => { batches++; for (const h of batch) seen.push(`${h.lane}:${h.item}`); };
+    g.hold("thread:a", "one", take);
+    g.holdWake("dispatch", () => seen.push("wake:dispatch"));
+    g.holdWake("step", () => seen.push("wake:step"));
+    expect(g.heldCount()).toBe(3);
+    await new Promise((r) => setTimeout(r, 140));
+    // the message batch carries the message only; both program wakes run on their own
+    expect(seen).toEqual(["thread:a:one", "wake:dispatch", "wake:step"]);
+    expect(batches).toBe(1);
+    g.stop();
+  });
 });
 
 describe("the daily budget narrows instead of stopping (#126)", () => {
