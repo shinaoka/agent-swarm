@@ -32,7 +32,7 @@ export const verdictHead = (body: string): string | undefined => {
   return same ? same[2].toLowerCase() : undefined;
 };
 
-const sameHead = (a: string, b: string) => a === b || (a.length >= 7 && b.startsWith(a)) || (b.length >= 7 && a.startsWith(b));
+export const sameHead = (a: string, b: string) => a === b || (a.length >= 7 && b.startsWith(a)) || (b.length >= 7 && a.startsWith(b));
 
 export type CarryRule = "merge-of-main" | "docs-only" | "diff-checked";
 

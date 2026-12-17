@@ -1371,7 +1371,24 @@ function subagentTool(ctx: Shared, starter: SubagentStarter, allowRepo: (repo: s
 }
 
 /** The task tools on one ledger. `actor` is who the ledger records: `superagent` or `lead:<name>`; new steps are its own unless said otherwise. */
-function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "thread"> & { gh: Pick<GithubApi, "pr" | "issue"> & Partial<Pick<GithubApi, "issueKind">>; schedules?: { active(): Array<{ gate: string }> }; log?: (m: string) => void }, actor: string): AgentTool<any>[] {
+/** The issue references a plan is about (#184): repo-qualified refs in its title, and each step's handle/condition. */
+export function planRefs(title: string, steps: Array<Record<string, any>>, repos: string[]): string[] {
+  const out = new Set<string>();
+  const repoOf = (token: string): string | undefined => repos.find((r) => r === token || r.split("/")[1] === token);
+  for (const m of String(title ?? "").matchAll(/\b([A-Za-z0-9][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9][A-Za-z0-9_.-]*)?)\s*#(\d+)\b/g)) {
+    const r = repoOf(m[1]);
+    if (r) out.add(`${r}#${m[2]}`);
+  }
+  for (const s of steps) {
+    const h = s?.handle ?? {}; const d = s?.done_when ?? {};
+    const repo = typeof h.repo === "string" ? h.repo : typeof d.repo === "string" ? d.repo : undefined;
+    const n = typeof h.issue === "number" ? h.issue : typeof h.pr === "number" ? h.pr : d.type === "issue_closed" && typeof d.issue === "number" ? d.issue : d.type === "pr_merged" && typeof d.pr === "number" ? d.pr : undefined;
+    if (repo && typeof n === "number") out.add(`${repo}#${n}`);
+  }
+  return [...out];
+}
+
+function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "thread" | "cfg"> & { gh: Pick<GithubApi, "pr" | "issue"> & Partial<Pick<GithubApi, "issueKind">>; schedules?: { active(): Array<{ gate: string }> }; log?: (m: string) => void; repos?: string[]; upstream?: string[] }, actor: string): AgentTool<any>[] {
   const { ledger, memory } = ctx;
   const tools: AgentTool<any>[] = [];
   const ownedBy = (s: any) => ({ ...s, owner: s.owner ?? s.owner_of_step ?? actor });
@@ -1403,6 +1420,21 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
         }
         if (!a.title || !a.steps?.length) throw new LedgerError("title and steps are required");
         for (const st of a.steps) await checkDoneWhenKind(ctx.gh, (st as any)?.done_when, (m) => ctx.log?.(m), ctx.schedules);
+        // #184: one issue, one open plan. With one run per lead, a second run can start for another thread and plan the
+        // same issue again (two plans for koushi-matrix #2545 on 2026-12-17); the open plan is offered back instead.
+        {
+          const repos = [...new Set([...(ctx.repos ?? []), ...(ctx.upstream ?? []), ...ctx.cfg.project.repositories])];
+          const refs = planRefs(a.title, a.steps, repos);
+          if (refs.length) {
+            for (const p of ledger.plans()) {
+              const ps = ledger.steps({ plan: p.id });
+              const openPs = ps.filter((s) => s.state !== "done" && s.state !== "dropped");
+              if (!openPs.length) continue;
+              const same = planRefs(p.title, ps, repos).find((r) => refs.includes(r));
+              if (same) throw new LedgerError(`refused: ${same} already has an open plan ${p.id} "${p.title}" (thread ${p.thread ?? "-"}; open steps ${openPs.map((s) => s.id).join(", ")}): continue that plan with task_add or task_update, or drop its steps first — one issue, one plan (#184).`);
+            }
+          }
+        }
         const hand = delegation(a.instruction);
         const { plan, steps } = ledger.createPlan({ title: a.title, thread: ctx.thread, ...(hand ? { delegated_by: { from: hand.from, event: hand.event_id } } : { instruction: a.instruction }), steps: a.steps.map((s: any) => ownedBy(s)) }, actor);
         if (a.instruction) setInstruction(a.instruction, "planned", { plan: plan.id });

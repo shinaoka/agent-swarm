@@ -31,4 +31,24 @@ export class ThreadLog {
     const i = afterEventId ? all.findIndex((e) => e.eventId === afterEventId) : -1;
     return all.slice(i + 1).slice(-limit);
   }
+
+  /**
+   * Every message in every transcript, each once (a message is kept in its thread's transcript and in the room's), with
+   * the transcript it is in, oldest first. `sinceMs` filters by the message's own time (#184: what the lead saw and said
+   * across its threads since its previous run).
+   */
+  all(sinceMs = 0, limit = 400): Array<ThreadEntry & { root: string }> {
+    let files: string[] = [];
+    try { files = readdirSync(join(this.dir, "threads")); } catch { return []; }
+    const byId = new Map<string, ThreadEntry & { root: string }>();
+    for (const f of files.filter((x) => x.endsWith(".jsonl")).sort()) {
+      const root = f.slice(0, -".jsonl".length);
+      for (const e of readJsonl<ThreadEntry>(join(this.dir, "threads", f))) {
+        if (e.timestampMs < sinceMs) continue;
+        const have = byId.get(e.eventId);
+        if (!have || (have.root.startsWith("room:") && !root.startsWith("room:"))) byId.set(e.eventId, { ...e, root });
+      }
+    }
+    return [...byId.values()].sort((a, b) => a.timestampMs - b.timestampMs).slice(-limit);
+  }
 }

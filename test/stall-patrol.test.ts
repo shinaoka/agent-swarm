@@ -107,3 +107,31 @@ describe("one unreadable repository is skipped, not a whole-patrol failure (#173
     expect(out).toContain("AtelierArith/mvmc-rs skip auth=pat");
   });
 });
+
+
+describe("a merge with no verdict at the merged head is named, with merged_by (#183)", () => {
+  it("reports the verdict-less merges, keeps the verdicted one out, and says when the verdict came too late", async () => {
+    const HEAD = "b01a91b4870bd86d40c8b2b91b1e4dfa3e7496a7";
+    const gh = {
+      listOpen: async () => { throw new Error("listOpen must not be used when GraphQL is available"); },
+      graphqlJson: async (q: string, vars: Record<string, string> = {}) => {
+        const query = String(vars.q ?? "");
+        if (query.includes("is:merged")) return { data: { search: { nodes: [
+          { __typename: "PullRequest", repository: { nameWithOwner: "org/repo" }, number: 49, title: "no verdict", mergedAt: ago(2), mergedBy: { login: "agent-swarm-shinaoka[bot]" }, headRefOid: HEAD, comments: { nodes: [] }, reviews: { nodes: [] } },
+          { __typename: "PullRequest", repository: { nameWithOwner: "org/repo" }, number: 50, title: "verdicted before the merge", mergedAt: ago(2), mergedBy: { login: "shinaoka" }, headRefOid: HEAD, comments: { nodes: [{ author: { login: "reviewer" }, body: `Verdict: APPROVE\nHead reviewed: ${HEAD}`, createdAt: ago(3) }] }, reviews: { nodes: [] } },
+          { __typename: "PullRequest", repository: { nameWithOwner: "org/repo" }, number: 51, title: "verdict after the merge", mergedAt: ago(2), mergedBy: { login: "agent-swarm-shinaoka[bot]" }, headRefOid: HEAD, comments: { nodes: [{ author: { login: "reviewer" }, body: `Verdict: APPROVE\nHead reviewed: ${HEAD}`, createdAt: ago(1) }] }, reviews: { nodes: [] } },
+        ] } } };
+        return { data: { search: { nodes: [] } } };
+      },
+    } as any;
+    const items = await findStalls(gh, ["org/repo"], { now: NOW });
+    const merged = items.filter((i) => i.kind === "merged-no-verdict");
+    expect(merged.map((i) => i.number).sort()).toEqual([49, 51]);
+    const m49 = merged.find((i) => i.number === 49)!;
+    expect(m49.action).toContain("agent-swarm-shinaoka[bot]");
+    expect(m49.action).toContain(HEAD.slice(0, 8));
+    expect(m49.action).toMatch(/no verdict at that head/);
+    expect(merged.find((i) => i.number === 51)!.action).toMatch(/arrived after the merge/);
+    expect(items.some((i) => i.number === 50 && i.kind === "merged-no-verdict")).toBe(false);
+  });
+});

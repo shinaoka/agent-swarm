@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { parse } from "smol-toml";
 import type { GithubApi } from "../github.js";
 import { reposArg } from "./ref.js";
+import { sameHead, verdictHead, verdictKind, type VerdictKind } from "../verdicts.js";
 
 /**
  * `stall-patrol --repos …`: work that has stopped moving, in the owner's own terms (#159).
@@ -20,7 +21,7 @@ import { reposArg } from "./ref.js";
 export interface StallFinding {
   key: string;
   repo: string;
-  kind: "green-unmerged" | "untouched-ai-ready" | "conflict" | "red" | "draft-idle";
+  kind: "green-unmerged" | "untouched-ai-ready" | "conflict" | "red" | "draft-idle" | "merged-no-verdict";
   number: number;
   ageHours: number;
   title: string;
@@ -37,6 +38,23 @@ export interface StallThresholds {
 }
 
 export const STALL_THRESHOLDS: StallThresholds = { greenHours: 2, idleHours: 24, conflictHours: 12, redHours: 6, draftHours: 24 };
+
+/** How far back a merge is checked for a verdict at its head: one patrol interval plus one (#183). */
+export const MERGED_LOOKBACK_HOURS = 24;
+const MERGED_SEARCH = `query($q:String!){search(query:$q,type:ISSUE,first:100){nodes{__typename ... on PullRequest{repository{nameWithOwner} number title mergedAt mergedBy{login} headRefOid comments(last:30){nodes{author{login} body createdAt}} reviews(first:20){nodes{author{login} state commit{oid} body submittedAt}}}}}}`;
+
+/** The verdicts at `head` with their times: a merge is fine only when an APPROVE existed at the head before it (#183). */
+function verdictsAtHead(comments: Array<{ author: string; body: string; at: number }>, reviews: Array<{ author: string; state: string; commit: string; at: number; body: string }>, head: string): Array<{ kind: VerdictKind; by: string; at: number }> {
+  const out: Array<{ kind: VerdictKind; by: string; at: number }> = [];
+  const want = head.toLowerCase();
+  for (const c of comments) { const k = verdictKind(c.body); const h = verdictHead(c.body); if (k && h && sameHead(h, want)) out.push({ kind: k, by: c.author, at: c.at }); }
+  for (const r of reviews) {
+    if (!r.commit || !sameHead(r.commit.toLowerCase(), want)) continue;
+    const k = verdictKind(r.body) ?? (r.state === "APPROVED" ? "approve" : r.state === "CHANGES_REQUESTED" ? "changes_requested" : undefined);
+    if (k) out.push({ kind: k, by: r.author, at: r.at });
+  }
+  return out.sort((a, b) => a.at - b.at);
+}
 
 export interface StallOptions {
   now?: Date;
@@ -82,15 +100,15 @@ const firstLine = (e: unknown): string => {
 };
 const isAuth = (e: unknown): boolean => AUTH_REFUSED.test(String((e as Error)?.message ?? e));
 
-async function loadOpen(gh: OpenGh, repos: string[], onSkip?: (s: StallSkip) => void): Promise<Map<string, { prs: any[]; issues: any[] }>> {
-  const map = new Map(repos.map((r) => [r, { prs: [] as any[], issues: [] as any[] }]));
+async function loadOpen(gh: OpenGh, repos: string[], onSkip?: (s: StallSkip) => void, now: number = Date.now()): Promise<Map<string, { prs: any[]; issues: any[]; merged: any[] }>> {
+  const map = new Map(repos.map((r) => [r, { prs: [] as any[], issues: [] as any[], merged: [] as any[] }]));
   const skip = (repo: string, owner: string, what: string, e: unknown) => { const reason = firstLine(e); onSkip?.({ repo, owner, reason: what ? `${what}: ${reason}` : reason, auth: isAuth(e) }); };
   // #173: one unreadable repository must not make every other repository's patrol silent. Each read is per repository (or
   // per owner's search), and a refusal is a skip row the patrol prints, not an exception that kills the run (AtelierArith
   // refuses the classic PAT, and its presence made 9 of 9 stall-patrol runs fail with no output at all).
   if (!gh.graphqlJson) {
     for (const repo of repos) {
-      try { const { prs, issues } = await gh.listOpen(repo); map.set(repo, { prs, issues }); }
+      try { const { prs, issues } = await gh.listOpen(repo); map.set(repo, { prs, issues, merged: [] }); }
       catch (e) { skip(repo, repo.split("/")[0], "", e); }
     }
     return map;
@@ -99,6 +117,7 @@ async function loadOpen(gh: OpenGh, repos: string[], onSkip?: (s: StallSkip) => 
   for (const owner of owners) {
     let prErr: unknown;
     let issueErr: unknown;
+    let mergedErr: unknown;
     try {
       const prs = (await gh.graphqlJson(PR_SEARCH, { q: `is:pr is:open user:${owner}` })).data?.search?.nodes ?? [];
       for (const n of prs as any[]) {
@@ -125,9 +144,20 @@ async function loadOpen(gh: OpenGh, repos: string[], onSkip?: (s: StallSkip) => 
         slot.issues.push({ repo, number: n.number, title: n.title, labels: (n.labels?.nodes ?? []).map((l: any) => l.name), updatedAt: n.updatedAt });
       }
     } catch (e) { issueErr = e; }
+    // #183: PRs merged in the last day, to say which had no APPROVE verdict at the merged head (and who merged them).
+    try {
+      const since = new Date(now - MERGED_LOOKBACK_HOURS * 3600_000).toISOString().slice(0, 19) + "Z";
+      const merged = (await gh.graphqlJson(MERGED_SEARCH, { q: `is:pr is:merged user:${owner} updated:>=${since}` })).data?.search?.nodes ?? [];
+      for (const n of merged as any[]) {
+        if (!n || (n.__typename && n.__typename !== "PullRequest")) continue;
+        const slot = map.get(n.repository?.nameWithOwner);
+        if (slot) slot.merged.push(n);
+      }
+    } catch (e) { mergedErr = e; }
     const ownerRepos = repos.filter((r) => r.split("/")[0] === owner);
     if (prErr !== undefined) for (const repo of ownerRepos) skip(repo, owner, "open PRs", prErr);
     else if (issueErr !== undefined) for (const repo of ownerRepos) skip(repo, owner, "ai-ready issues", issueErr);
+    else if (mergedErr !== undefined) for (const repo of ownerRepos) skip(repo, owner, "merged PRs", mergedErr);
   }
   return map;
 }
@@ -138,9 +168,9 @@ export async function findStalls(gh: OpenGh, repos: string[], o: StallOptions = 
   const th = { ...STALL_THRESHOLDS, ...(o.thresholds ?? {}) };
   const out: StallFinding[] = [];
   const hours = (s: string | undefined) => (s ? (now - Date.parse(s)) / 3600_000 : 0);
-  const opened = await loadOpen(gh, repos, o.onSkip);
+  const opened = await loadOpen(gh, repos, o.onSkip, now);
   for (const repo of [...repos].sort()) {
-    const { prs, issues } = opened.get(repo) ?? { prs: [], issues: [] };
+    const { prs, issues, merged } = opened.get(repo) ?? { prs: [], issues: [], merged: [] };
     // A bundle PR covers every issue its `Closes` lines name: the ai-ready queue counts those as started (#159).
     const covered = new Set<string>();
     for (const p of prs) for (const c of p.closes ?? []) { const m = /^([^#]+)#(\d+)$/.exec(c); if (m) covered.add(`${m[1]}#${m[2]}`); }
@@ -160,6 +190,25 @@ export async function findStalls(gh: OpenGh, repos: string[], o: StallOptions = 
       if (p.draft && age >= th.draftHours) {
         out.push({ key: `draft:${repo}#${p.number}`, repo, kind: "draft-idle", number: p.number, ageHours: age, title: p.title, action: "ready it or say what it waits on" });
       }
+    }
+    // #183: a merge with no APPROVE verdict at the merged head. The merge credential is the slot's App token (its
+    // "pull requests: write" cannot be split from merge), so the program cannot prevent it; it names the PR, the merged
+    // head and who merged it, and the reader judges (the owner's click has merged_by the owner, not a bot).
+    for (const m of merged) {
+      const mergedAt = m.mergedAt ? Date.parse(m.mergedAt) : NaN;
+      if (!Number.isFinite(mergedAt)) continue;
+      const age = (now - mergedAt) / 3600_000;
+      if (age < 0 || age > MERGED_LOOKBACK_HOURS) continue;
+      const head = String(m.headRefOid ?? "");
+      const comments = (Array.isArray(m.comments?.nodes) ? m.comments.nodes : []).filter(Boolean).map((c: any) => ({ author: String(c.author?.login ?? ""), body: String(c.body ?? ""), at: Date.parse(c.createdAt ?? "") || 0 }));
+      const reviews = (Array.isArray(m.reviews?.nodes) ? m.reviews.nodes : []).filter(Boolean).map((r: any) => ({ author: String(r.author?.login ?? ""), state: String(r.state ?? ""), commit: String(r.commit?.oid ?? ""), at: Date.parse(r.submittedAt ?? "") || 0, body: String(r.body ?? "") }));
+      const vs = verdictsAtHead(comments, reviews, head);
+      if (vs.some((v) => v.kind === "approve" && v.at <= mergedAt)) continue; // a real verdict at the head before the merge
+      const late = vs.find((v) => v.kind === "approve" && v.at > mergedAt);
+      const bad = vs.find((v) => v.kind !== "approve" && v.at <= mergedAt);
+      const blame = bad ? `${bad.kind} by ${bad.by} at that head before the merge` : late ? `only an APPROVE by ${late.by} arrived after the merge` : "no verdict at that head";
+      const who = m.mergedBy?.login ? String(m.mergedBy.login) : "unknown";
+      out.push({ key: `merged:${repo}#${m.number}`, repo, kind: "merged-no-verdict", number: m.number, ageHours: age, title: String(m.title ?? ""), action: `merged at ${head.slice(0, 8)} by ${who} with no APPROVE verdict at that head (${blame}) — if ${who} is not the owner's click the merge went around pr_merge; check the change and the gate` });
     }
     for (const t of issues) {
       if (!t.labels.includes("ai-ready")) continue;

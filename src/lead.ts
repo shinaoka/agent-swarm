@@ -340,7 +340,10 @@ export class LeadDaemon {
       // Its subagent only reads (this lead's repositories and its upstream); its result comes back to the job's lane.
       startSubagent: ({ job, text }) => this.subagents.start({ role: job.subagent!, task: text, parentRun: `job:${job.id}`, lane: `job:${job.id}`, repos: [...this.lead.repos, ...this.lead.upstream] }),
     });
-    this.lanes = new Lanes((lane, first, inbox) => this.run(lane, first, inbox), this.log);
+    // One run per lead at a time (#184): a message from another thread waits for the next run instead of running beside
+    // this one. Two runs of one lead made two plans and two sets of workers for the same issue on 2026-12-17. The lane is
+    // still the thread, so a reply goes to the thread its message came from.
+    this.lanes = new Lanes((lane, first, inbox) => this.run(lane, first, inbox), this.log, true);
     this.subagents = new SubagentRunner({
       cfg: this.cfg, memory: this.memory, ledger: this.ledger, gh: this.gh, reader: this.gh, clock: this.clock, spend: this.spend,
       resolveModel: this.resolve, streamFn: o.streamFn, log: this.log,
@@ -773,8 +776,47 @@ export class LeadDaemon {
   // ---- one run -------------------------------------------------------------------
 
   /** What a run starts from: this lead's own small files, its open work and its thread. Never the superagent's. */
-  private context(thread: string | undefined, first: InboundItem[]): string {
-    return buildContext({ memory: this.memory, ledger: this.ledger, threadLog: this.threadLog, cursors: this.cursors }, thread, first, first.find((i) => i.roomId)?.roomId, this.clock(), this.cfg.project.timezone);
+  private context(thread: string | undefined, first: InboundItem[], extra?: string): string {
+    return buildContext({ memory: this.memory, ledger: this.ledger, threadLog: this.threadLog, cursors: this.cursors }, thread, first, first.find((i) => i.roomId)?.roomId, this.clock(), this.cfg.project.timezone, extra);
+  }
+
+  /**
+   * What happened across all the lead's threads since its previous run started (#184):, every inbound message and every
+   * reply the lead itself sent, in time order, with the thread each belongs to. A run is started for one thread, but after
+   * one-run-at-a-time a lead woken for thread B must know what it answered in thread A a moment ago — otherwise it repeats
+   * or contradicts itself. The time is kept in the state directory (not the memory: it is a run bookmark, not knowledge).
+   */
+  private sincePreviousRun(thread: string | undefined, first: InboundItem[], started: Date): string {
+    let since = 0;
+    try {
+      const t = Date.parse((JSON.parse(readFileSync(join(this.o.stateDir, "last-run-start.json"), "utf8")) as { at?: string }).at ?? "");
+      if (Number.isFinite(t)) since = t;
+    } catch { /* the first run with this state directory */ }
+    if (!(since > 0)) since = started.getTime() - 15 * 60_000;
+    const room = first.find((i) => i.roomId)?.roomId;
+    const inFirst = new Set(first.map((i) => i.eventId).filter(Boolean));
+    const recentRoom = new Set(room ? this.threadLog.read(`room:${room}`, undefined, 12).map((e) => e.eventId) : []);
+    const entries = this.threadLog.all(since, 400).filter((e) => {
+      if (e.timestampMs > started.getTime()) return false;
+      if (inFirst.has(e.eventId) || recentRoom.has(e.eventId)) return false; // already in this run's own message or the room window
+      const root = e.root.startsWith("room:") ? (e.thread ?? e.eventId) : e.root;
+      return !(thread && root === thread);
+    });
+    if (!entries.length) return "";
+    const cap = 50;
+    const shown = entries.slice(-cap);
+    const lines = shown.map((e) => {
+      const root = e.root.startsWith("room:") ? (e.thread ?? e.eventId) : e.root;
+      const who = e.from === "agent" ? "you" : `${e.from} ${e.senderId ?? ""}`.trim();
+      const at = new Date(e.timestampMs).toISOString().slice(11, 16);
+      return `- [thread ${root}] ${at} ${who}: ${String(e.body ?? "").replace(/\s+/g, " ").slice(0, 240)}`;
+    });
+    return `# Since the previous run (all threads)\n${entries.length > cap ? `(${entries.length - cap} earlier line(s) omitted; matrix_read reads a thread whole)\n` : ""}${lines.join("\n")}`;
+  }
+
+  /** Remember when this run started, for the next run's window (#184). */
+  private markRunStart(at: Date): void {
+    try { writeFileSync(join(this.o.stateDir, "last-run-start.json"), JSON.stringify({ at: at.toISOString() })); } catch (e) { this.log(`could not record the run start: ${(e as Error).message}`); }
   }
 
   private async reply(item: InboundItem, text: string): Promise<void> {
@@ -879,10 +921,12 @@ export class LeadDaemon {
       keep();
       leadTypingTimer = setInterval(keep, 20_000) as unknown as ReturnType<typeof setInterval>;
     }
+    const cross = this.sincePreviousRun(thread, first, started);
+    this.markRunStart(started);
     const outcome = await executeRun({
       id, model: this.resolve(this.lead.model), streamFn: this.o.streamFn, tools: buildLeadTools(ctx),
       systemPrompt: leadPrompt(cfg.project, this.lead, cfg.rules, cfg.rulesHash, memoryText({ memory: this.memory })),
-      context: this.context(thread, first), first, inbox,
+      context: this.context(thread, first, cross), first, inbox,
       idleMs: 0, // answer and end; a follow-up is a new mention and a new run
       budget: { toolCalls: cfg.project.budget.toolCallsPerMessage, toolMs: cfg.project.budget.toolSecondsPerMessage * 1000 },
       budgetExempt: ["matrix_send", "memory_write", "task_update", "task_add"],

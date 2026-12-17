@@ -653,3 +653,53 @@ describe("a relayed owner decision reaches owner_confirm (#181)", () => {
     f.reg.unregister();
   });
 });
+
+
+describe("one run per lead, and a run reads across its threads (#184)", () => {
+  it("a run in one thread sees the reply the lead sent since its previous run", async () => {
+    const f = faux();
+    const { d, matrix } = boot(f);
+    let seenSecond = "";
+    router(f, { parent: [
+      f.call("matrix_send", { room: "work", thread: "$mA", body: "answered in thread A", mentions: [] }),
+      f.say("done"),
+      (ctx: any) => { seenSecond = JSON.stringify(ctx.messages); return f.say("done"); },
+    ] });
+    await d.handleMention(matrix.incoming("$mA", "first question", { sender: "@owner:x", room: "!work:x" }));
+    await d.lanes.idle();
+    // a second run woken in another room (a DM): the reply in thread A is not in its room window, so only the
+    // cross-thread section can carry it
+    await d.handleMention(matrix.incoming("$mB", "second question, another thread", { sender: "@owner:x", room: "!dm:x", dm: true }));
+    await d.lanes.idle();
+    expect(seenSecond).toContain("# Since the previous run (all threads)");
+    expect(seenSecond).toContain("answered in thread A");
+    expect(seenSecond).toContain("thread $mA");
+    f.reg.unregister();
+  });
+
+  it("runs one at a time: a message for another thread waits for the run in progress", async () => {
+    const f = faux();
+    const { d, matrix } = boot(f);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const order: string[] = [];
+    router(f, { parent: [
+      async () => { order.push("A-start"); await gate; order.push("A-end"); return f.say("done"); },
+      () => { order.push("B-start"); return f.say("done"); },
+    ] });
+    const pA = d.handleMention(matrix.incoming("$mA1", "first question", { sender: "@owner:x", room: "!work:x" }));
+    for (let i = 0; i < 200 && !order.includes("A-start"); i++) await new Promise((r) => setTimeout(r, 5));
+    expect(order).toEqual(["A-start"]);
+    const pB = d.handleMention(matrix.incoming("$mB1", "second question", { sender: "@owner:x", room: "!work:x" }));
+    await new Promise((r) => setTimeout(r, 40));
+    expect(order).toEqual(["A-start"]); // the second run does not start beside the first
+    release();
+    await pA; await pB;
+    await d.lanes.idle();
+    expect(order).toEqual(["A-start", "A-end", "B-start"]);
+    // both messages got their own thread (the program's "could not answer" when the model sends nothing)
+    const threads = matrix.sent.filter((m) => /could not answer \$m[AB]1/.test(m.body)).map((m) => m.threadRoot);
+    expect(threads.sort()).toEqual(["$mA1", "$mB1"]);
+    f.reg.unregister();
+  });
+});

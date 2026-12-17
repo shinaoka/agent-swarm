@@ -10,6 +10,8 @@ export interface Observation {
     requiredRed?: string[]; requiredGreen?: string[];
     /** The base branch's required contexts, as observed; absent when the branch protects nothing. */
     requiredChecks?: string[];
+    /** Who merged it and when (#183): the merged_outside stall can name the account (the App token vs the owner). */
+    mergedBy?: string; mergedAt?: string;
   };
   issue?: { state: "open" | "closed"; completed: boolean };
   /** Whether the step's worker still runs. Absent: nobody can tell, and the worker is taken to run. */

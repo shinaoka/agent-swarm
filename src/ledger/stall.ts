@@ -104,7 +104,8 @@ export async function stallCheck(
     if (seen?.pr?.state === "merged" && typeof s.handle?.pr === "number" && typeof s.handle?.repo === "string" && open) {
       const rec = ledger.merges().some((m) => m.repo === s.handle!.repo && m.pr === s.handle!.pr);
       if (!rec) {
-        stalled.push({ kind: "merged_outside", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: ${s.handle.repo}#${s.handle.pr} is merged and this ledger has no record of merging it — the merge was made outside pr_merge (the GitHub UI, a manual gh pr merge, or an auto-merge); the review gate did not run` });
+        const by = seen.pr.mergedBy ? ` (merged by ${seen.pr.mergedBy}${seen.pr.mergedAt ? ` at ${seen.pr.mergedAt}` : ""})` : "";
+        stalled.push({ kind: "merged_outside", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: ${s.handle.repo}#${s.handle.pr} is merged${by} and this ledger has no record of merging it — the merge was made outside pr_merge (the GitHub UI, a manual gh pr merge, or an auto-merge); the review gate did not run` });
       }
     }
     if (s.state === "parked" && s.parked && Date.parse(s.parked.review_at) <= t) {

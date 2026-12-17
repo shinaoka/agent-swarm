@@ -1018,3 +1018,20 @@ describe("the details file must be this step's (#178)", () => {
     await expect(spawn2.execute("id", { ...base, brief: "Closes #637. Fix the bug." })).rejects.toThrow(/not ai-ready/);
   });
 });
+
+
+describe("one issue, one open plan (#184)", () => {
+  it("refuses a second plan for an issue that already has an open plan, naming it", async () => {
+    const ctx = leadCtx();
+    const first = await callTool(ctx, "task_plan", { title: "repo-a #2545: first", steps: [{ title: "stage 1", done_when: { type: "owner_confirms" } }] });
+    expect(first.content[0].text).toContain("p1");
+    await expect(callTool(ctx, "task_plan", { title: "repo-a #2545: again", steps: [{ title: "stage 1", done_when: { type: "owner_confirms" } }] })).rejects.toThrow(/repo-a#2545 already has an open plan p1/);
+    // a different issue is a new plan
+    const other = await callTool(ctx, "task_plan", { title: "repo-a #9999: another", steps: [{ title: "x", done_when: { type: "owner_confirms" } }] });
+    expect(other.content[0].text).toContain("p2");
+    // once the first plan's steps are done, the issue may be planned again
+    ctx.ledger.setState("p1.1", "done", { actor: "program", evidence: "test" });
+    const again = await callTool(ctx, "task_plan", { title: "repo-a #2545: follow-up", steps: [{ title: "stage 2", done_when: { type: "owner_confirms" } }] });
+    expect(again.content[0].text).toContain("p3");
+  });
+});

@@ -191,7 +191,7 @@ export async function observeSteps(ledger: Ledger, world: World, kinds: Kinds, n
             const red = required.filter((name: string) => !absentDraft.includes(name) && runs.find((r: any) => r.name === name)?.bucket !== "pass");
             detail = { requiredChecks: required, requiredRed: red, requiredGreen: required.filter((name: string) => !red.includes(name)) };
           }
-          o.pr = { state: p.state, draft: p.draft, checks: p.checks, reviewDecision: p.reviewDecision, closes: p.closes, ...detail };
+          o.pr = { state: p.state, draft: p.draft, checks: p.checks, reviewDecision: p.reviewDecision, closes: p.closes, ...(p.mergedBy ? { mergedBy: p.mergedBy } : {}), ...(p.mergedAt ? { mergedAt: p.mergedAt } : {}), ...detail };
         } catch { /* keep the last look */ }
       }
       if (observe.includes("issue") && typeof h.issue === "number") {
