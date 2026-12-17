@@ -200,6 +200,12 @@ export interface LoadedConfig {
   leads: Record<string, LeadConfig>;
   /** `machines.toml` as written (no secrets: the dispatcher alone holds keys): what the dispatch lane reads to choose a machine. Empty when absent. */
   machines: string;
+  /**
+   * `[kind.*]` of `dispatch.toml` — the one slot/kind inventory (#177): the dispatcher starts only these slots and the
+   * superagent's plain grant must pick from the same list, or it asks for a slot no kind owns (`[unknown_slot]`). The
+   * slot names are the local parts of the kind's Matrix accounts (`@evo-w2:domain` → `evo-w2`). Empty when absent.
+   */
+  dispatchKinds: Record<string, { machine: string; slots: string[] }>;
   /** Changes whenever anything the program reads from the configuration changes. */
   fingerprint: string;
 }
@@ -481,6 +487,31 @@ function walk(root: string, rel = ""): string[] {
     });
 }
 
+/**
+ * `[kind.*]` of `dispatch.toml`: machine and slot names — the one inventory the dispatcher runs from (#177). A file that
+ * is missing or unreadable gives an empty map: the plain grant then leaves every request to the dispatch lane rather
+ * than guess a slot.
+ */
+function readDispatchKinds(file: string): Record<string, { machine: string; slots: string[] }> {
+  if (!existsSync(file)) return {};
+  let t: any;
+  try { t = parse(readFileSync(file, "utf8")); } catch { return {}; }
+  const out: Record<string, { machine: string; slots: string[] }> = {};
+  const kinds = t && typeof t === "object" ? (t as any).kind : undefined;
+  if (!kinds || typeof kinds !== "object") return out;
+  for (const [name, raw] of Object.entries(kinds)) {
+    const k = raw as any;
+    if (!k || typeof k !== "object") continue;
+    const machine = typeof k.machine === "string" ? k.machine : "";
+    const slots = (Array.isArray(k.slots) ? k.slots : [])
+      .filter((x: unknown): x is string => typeof x === "string")
+      .map((s: string) => (s.startsWith("@") && s.includes(":") ? s.slice(1, s.indexOf(":")) : s));
+    if (!machine || !slots.length) continue;
+    out[name] = { machine, slots };
+  }
+  return out;
+}
+
 export function loadConfig(dir: string): LoadedConfig {
   const project = parseProject(readFileSync(join(dir, "project.toml"), "utf8"));
   const rulesDir = join(dir, "rules");
@@ -504,11 +535,12 @@ export function loadConfig(dir: string): LoadedConfig {
   const machinesFile = join(dir, "machines.toml");
   const machines = existsSync(machinesFile) ? readFileSync(machinesFile, "utf8") : "";
   if (machines) { try { parse(machines); } catch (e) { throw new Error(`config: machines.toml is not valid TOML: ${(e as Error).message}`); } }
+  const dispatchKinds = readDispatchKinds(join(dir, "dispatch.toml"));
   const rulesHash = rulesTreeHash(dir);
   const fingerprint = createHash("sha1")
-    .update(JSON.stringify({ project, schedules, subagents, leads, machines, rulesHash }))
+    .update(JSON.stringify({ project, schedules, subagents, leads, machines, dispatchKinds, rulesHash }))
     .digest("hex");
-  return { dir, project, rules, rulesHash, schedules, subagents, leads, machines, fingerprint };
+  return { dir, project, rules, rulesHash, schedules, subagents, leads, machines, dispatchKinds, fingerprint };
 }
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;

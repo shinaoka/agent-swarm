@@ -155,10 +155,16 @@ export function portfolioText(views: LedgerView[]): string {
   return lines.length ? `# Portfolio (your leads' work)\n${lines.join("\n")}` : "";
 }
 
-/** What the dispatch lane reads besides the usual files: every open request, most urgent first, and the machines. */
-export function dispatchContext(machines: string, book: RequestBook, tz = "UTC"): string {
+/**
+ * What the dispatch lane reads besides the usual files: every open request, most urgent first, the kind/slot inventory of
+ * dispatch.toml (the one list the dispatcher starts from, #177) and the machines' notes.
+ */
+export function dispatchContext(machines: string, book: RequestBook, tz = "UTC", kinds: Record<string, { machine: string; slots: string[] }> = {}): string {
   const pending = book.pending();
-  return [`# Pending worker requests (${pending.length}; priority, then age)`, pending.map((r) => describeRequest(r, tz)).join("\n") || "(none)", `# machines.toml`, machines.trim() || "(no machines.toml: use worker_list and the dispatcher's limits)"].join("\n\n");
+  const inventory = Object.keys(kinds).length
+    ? `# kinds and slots (dispatch.toml)\n${Object.entries(kinds).sort(([a], [b]) => a.localeCompare(b)).map(([name, k]) => `- ${name}: ${k.machine}; slots ${k.slots.join(", ")}`).join("\n")}`
+    : "";
+  return [`# Pending worker requests (${pending.length}; priority, then age)`, pending.map((r) => describeRequest(r, tz)).join("\n") || "(none)", inventory, `# machines.toml (notes only)`, machines.trim() || "(no machines.toml: use worker_list and the dispatcher's limits)"].filter(Boolean).join("\n\n");
 }
 
 /** Tell the owner, once a day, that the cost ceiling was reached (a warning; the runs continue). */
@@ -234,7 +240,7 @@ export function makeRunFn(d: SessionDeps): (lane: string, first: InboundItem[], 
       id, model: d.resolveModel(cfg.project.model), streamFn: d.streamFn, tools,
       systemPrompt: systemPrompt(cfg.project, cfg.rules, cfg.rulesHash, memoryText(d)),
       context: buildContext(d, thread, first, first.find((i) => i.roomId)?.roomId, d.clock(), cfg.project.timezone,
-        [lane === DISPATCH_LANE && d.requests ? dispatchContext(cfg.machines, d.requests, cfg.project.timezone) : "", d.portfolio ? portfolioText(d.portfolio()) : ""].filter(Boolean).join("\n\n") || undefined), first, inbox,
+        [lane === DISPATCH_LANE && d.requests ? dispatchContext(cfg.machines, d.requests, cfg.project.timezone, cfg.dispatchKinds) : "", d.portfolio ? portfolioText(d.portfolio()) : ""].filter(Boolean).join("\n\n") || undefined), first, inbox,
       idleMs: 0, // answer and end; with serial runs an idle conversation would hold the queue
       budget: { toolCalls: cfg.project.budget.toolCallsPerMessage, toolMs: cfg.project.budget.toolSecondsPerMessage * 1000 },
       requireAck: first.some((i) => i.kind === "owner"),

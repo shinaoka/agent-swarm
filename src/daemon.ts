@@ -31,7 +31,7 @@ import { cursorState, jobState, spendState } from "./state.js";
 import { SubagentRunner } from "./subagents.js";
 import { WorkerPort } from "./tools/context.js";
 import { aiReadyRefusal, missingAiReady, reviewOnly } from "./ai-ready.js";
-import { REQUEST_HEADER, RequestBook, parseRequest, parseCancel, describeRequest, firstFreeSlot, formatAnswer } from "./worker-requests.js";
+import { REQUEST_HEADER, RequestBook, parseRequest, parseCancel, describeRequest, formatAnswer } from "./worker-requests.js";
 import { Clock, dateOf, sleep, systemClock } from "./util.js";
 
 export interface DaemonOptions {
@@ -532,7 +532,13 @@ export class Daemon {
       } catch (e) { this.log(`plain grant ${id}: the refusal could not be sent (${(e as Error).message})`); }
       return true;
     }
-    const slot = firstFreeSlot(table, r.kind);
+    // #177: the slots come from the kind in `dispatch.toml` (the same list the dispatcher starts), and the worker table only
+    // says which of them is busy. Picking the first non-running line of the kind in the table used to name a slot that no
+    // kind owns — an old worker's slot, or one only `machines.toml` listed — and the dispatcher refused it `[unknown_slot]`.
+    const kindSlots = this.cfg.dispatchKinds[r.kind]?.slots;
+    if (!kindSlots?.length) return false;
+    const running = new Set(table.split("\n").map((l) => l.split("\t")).filter((c) => c.length > 2 && c[2] === "running").map((c) => c[0]));
+    const slot = kindSlots.find((s) => !running.has(s));
     if (!slot) return false;
     let text: string;
     try { text = await this.o.workers.spawn({ kind: r.kind, slot, repos: r.repo ? [r.repo] : undefined, lead: r.lead, step: r.step, brief: r.details ?? r.brief }); }
