@@ -41,6 +41,10 @@ describe("a review request is not gated by ai-ready (#176)", () => {
     expect(reviewOnly("This is a review, not an implementation. Judge: ... Do not post the verdict (you cannot), do not merge, do not change code, do not run measurements.")).toBe(true);
     expect(reviewOnly("独立レビュー: APPROVE か blocking 付き CHANGES かを判定して job thread に報告。push・merge・verdict 投稿はしない。")).toBe(true);
     expect(reviewOnly("Read-only independent review of tensor4all/tenferro-benchmark#631 ... report a Verdict line in the job thread only — no gh, no push, no measurements.")).toBe(true);
+    // the lead's brief is read too, not only the details file; these forms are from the real briefs
+    expect(reviewOnly("Re-review koushi-matrix PR #2512 at head 6010ce1f; Verdict in plain 3-line text in the job thread, no GitHub writes.", { brief: "Re-review koushi-matrix PR #2512 at head 6010ce1f; Verdict in plain 3-line text in the job thread, no GitHub writes." })).toBe(true);
+    expect(reviewOnly("review the diff", { brief: "Verdict on PR #2516 at its new head; Reports verdict + blocking count in the job thread; edits nothing." })).toBe(true);
+    expect(reviewOnly("details without a marker", { brief: "Review PR #2523 at head a62610a2 and report the verdict to this job thread." })).toBe(true);
     // an implementation request is not a review, even when it cites a review
     expect(reviewOnly("Fix the 3 blocking findings of the independent review at head 7443de28 on PR #276; push within 15 min, do not merge.")).toBe(false);
     expect(reviewOnly("campaign-toolkit#166: reproduce the quiet-cell misjudgement, fix it, regression test, re-measure. push within 15 min, do not merge.")).toBe(false);

@@ -1673,7 +1673,10 @@ export function workerTools(w: WorkerPort & { ledger?: { workerRequests(): Array
             } catch { /* no ledger here: the Closes lines carry the target */ }
           }
           const briefText = long ?? a.brief ?? "";
-          const missing = reviewOnly(briefText, { kind: step?.kind, doneWhen: step?.done_when?.type }) ? [] : await missingAiReady(gh, a.repos[0], briefText, target);
+          // #176: the review question is in both texts — the lead's one-line brief ("Independent review …, do not push")
+          // and the details file. Reading only the details missed the review word in the brief.
+          const review = reviewOnly(`${a.brief ?? ""}\n${long ?? ""}`, { kind: step?.kind, doneWhen: step?.done_when?.type, brief: a.brief ?? "" });
+          const missing = review ? [] : await missingAiReady(gh, a.repos[0], briefText, target);
           if (missing.length) throw new Error(aiReadyRefusal(missing));
         }
         return w.spawn(long && !a.brief ? { ...a, brief: long } : a);

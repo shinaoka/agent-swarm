@@ -57,16 +57,23 @@ export async function missingAiReady(gh: Pick<GithubApi, "issue">, repo: string,
  * agent can do on a draft or a PR whose decision is pending. A step kind `review`, a `review_passed` condition, or a brief
  * that says it only reads and reports is a review.
  */
-export function reviewOnly(text: string, step?: { kind?: string; doneWhen?: string }): boolean {
+export function reviewOnly(text: string, step?: { kind?: string; doneWhen?: string; brief?: string }): boolean {
   if (step?.kind === "review" || step?.doneWhen === "review_passed") return true;
   const b = String(text ?? "");
-  // The old list was too narrow: a brief that asks for a review and forbids changes ("This is a review, not an
-  // implementation. Do not change code…", "独立レビュー … push・merge はしない") was refused as an implementation on a
-  // label-less issue (#176). A review says what it is and forbids writing; an implementation asks for a change.
-  if (/\b(review[- ]only|no push|do not push|don't push|no commits?|do not commit|don't commit|no code changes?|do not (change|edit|modify|touch) (the )?(code|files?|branch)|don't (change|edit|modify|touch) (the )?(code|files?|branch)|do not post (the |a )?verdict|verdict (in|to) the (job )?thread|review,? not an implementation|this is a review)\b/i.test(b)) return true;
-  if (/push[・,、]?\s*merge[^。\n]{0,20}しない|投稿はしない|コードを(変|触|書)/.test(b)) return true;
-  // A review that asks for a verdict/report and forbids changing anything (the same statement in other words).
-  return /\breview|レビュー\b|\bjudge\b|判定/i.test(b) && /\b(do not|don't|no)\b[^\n]{0,30}\b(change|edit|modify|push|commit|write)\b|(変更|変更|編集|push|commit)[^。\n]{0,10}しない/i.test(b);
+  const brief = String(step?.brief ?? "");
+  // 1) wording that says the task is a review: not "review" + "do not merge" (an implementation's details cite reviews
+  // and forbid merges — reading that as a review skipped the gate for thousands of implementation requests).
+  const stated = /\b(review[- ]only|this is a review|review,? not an implementation|verdict[- ]only|verdict format|(the )?lead posts the verdict|report (the |a )?verdict|verdict must be posted|verdict (in|to) (this |the )?(job )?thread|do not post (anything )?(on|to) github|post nothing to github|nothing to github|no github (writes?|posts?)|edits nothing)\b/i.test(`${brief}\n${b}`)
+    || /役割は[^\n]{0,20}レビュー(だけ|のみ)|レビュー(だけ|のみ)|(レビュー|判定)[^\n]{0,80}(投稿|push|編集|変更|merge)[^\n]{0,20}(しない|禁止)/i.test(`${brief}\n${b}`);
+  if (stated) return true;
+  // 2) the lead's own brief asks for a review or a judgement and forbids changing things. Only the brief counts here:
+  //    an implementation's details say "do not push to main" while the task is to write and open a PR.
+  //    A brief that opens with Review / Re-review / Verdict and names a PR or a head is a review request.
+  if (/^(re-?review|review|independent review|cross-provider review|verdict|judge|判定|レビュー|独立レビュー)/i.test(brief.trim()) && /\bPR\b|#\d+|pull request|\bhead\b|\bverdict\b|レビュー/i.test(brief)) return true;
+  const saysReview = /\b(review|verdict|judge)\b|レビュー|判定/i.test(brief);
+  const forbids = /\b(no push|do not push|don't push|no commits?|do not commit|don't commit|no code changes?|do not (change|edit|modify|touch) (the )?(code|files?|branch)|don't (change|edit|modify|touch) (the )?(code|files?|branch)|no new pr|do not open a (new )?pr)\b/i.test(brief)
+    || /(push|編集|変更|投稿)[^。\n]{0,20}しない/i.test(brief);
+  return saysReview && forbids;
 }
 
 /** The refusal text a worker request gets at the lane, naming the issue, its labels, and what the lead can do. */

@@ -521,7 +521,7 @@ export class Daemon {
       const h = step?.handle;
       if (h && typeof h.issue === "number") target = { ...(typeof h.repo === "string" ? { repo: h.repo } : {}), n: h.issue };
     } catch { /* the Closes lines still carry the target */ }
-    const missing = reviewOnly(briefText, { kind: step?.kind, doneWhen: step?.done_when?.type }) ? [] : await missingAiReady(this.gh, r.repo, briefText, target);
+    const missing = reviewOnly(`${r.brief}\n${briefText}`, { kind: step?.kind, doneWhen: step?.done_when?.type, brief: r.brief }) ? [] : await missingAiReady(this.gh, r.repo, briefText, target);
     if (missing.length) {
       const why = aiReadyRefusal(missing);
       this.requests.close(id, "refused", why, this.clock());
