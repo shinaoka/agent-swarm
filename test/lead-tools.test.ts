@@ -1155,3 +1155,17 @@ describe("pr_merge leaves one audit line per attempt (#188)", () => {
     expect(lines[1].result).toMatch(/^refused: .*no APPROVE verdict/);
   });
 });
+
+
+describe("a lead writes into a job thread it only has answers in (#191)", () => {
+  it("accepts a transcript root of its work room, and a refusal names the threads it may use", async () => {
+    const ctx = leadCtx();
+    ctx.threadLog.add("$jobroot", { eventId: "$answer", senderId: "@worker:x", timestampMs: 1, body: "pushed nothing", from: "other", thread: "$jobroot" });
+    const ok = await callTool(ctx, "matrix_send", { thread: "$jobroot", body: "please push", mentions: [] });
+    expect(ok.content[0].text).toMatch(/^sent /);
+    expect((ctx.matrix as FakeMatrix).sent.at(-1)).toMatchObject({ threadRoot: "$jobroot", body: "please push" });
+    const bad = await callTool(ctx, "matrix_send", { thread: "$nope", body: "x", mentions: [] }).then(() => "", (e: Error) => e.message);
+    expect(bad).toMatch(/refused: \$nope is not a message in your work room/);
+    expect(bad).toContain("$jobroot"); // names a thread it may use
+  });
+});

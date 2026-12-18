@@ -333,7 +333,17 @@ const leadReply = (ctx: LeadContext) =>
         const inRoom = ctx.threadLog.read(`room:${workRoom}`).some((e) => e.eventId === a.thread);
         const named = ctx.threadLog.read(`room:${workRoom}`, undefined, 200).some((e) => (e.body ?? "").includes(a.thread!));
         const known = ctx.ledger.workerRequests().some((r) => r.thread === a.thread);
-        if (!inRoom && !named && !known) throw new Error(`refused: ${a.thread} is not a message in your work room and no job thread you were given has that id; pass the event id of the worker's answer or the job thread's root`);
+        // #191: a job thread whose root the dispatcher opened is never a message the lead saw — the lead only has the
+        // worker's answers, kept under that thread root. Any transcript the lead has under that root is a thread of its
+        // work room and may be written to (otherwise a one-line correction meant recreating the worker).
+        const seen = ctx.threadLog.read(a.thread).length > 0;
+        if (!inRoom && !named && !known && !seen) {
+          const roots = [...new Set([
+            ...ctx.ledger.workerRequests().map((r) => r.thread).filter((x): x is string => !!x),
+            ...ctx.threadLog.read(`room:${workRoom}`, undefined, 200).map((e) => e.thread ?? e.eventId),
+          ])];
+          throw new Error(`refused: ${a.thread} is not a message in your work room and no job thread you were given has that id. Use the thread root of a job in your work room (recent: ${roots.slice(-5).join(", ") || "none"}), the event id of a worker's answer, or the thread of a worker_request; or pass report: true for a new top-level report`);
+        }
       }
       const reply = asked ? true : a.thread ? false : !a.report && ctx.thread && ctx.replyRoom;
       const roomId = asked ? asked.room! : a.thread ? workRoom : reply ? ctx.replyRoom! : workRoom;

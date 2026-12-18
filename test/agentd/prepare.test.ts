@@ -763,3 +763,29 @@ describe("a merge attempt from a slot leaves an audit line outside the slot (#18
     expect(readFileSync(file, "utf8").trim().split("\n")).toHaveLength(2);
   });
 });
+
+
+describe("the slot gitconfig is not glued and the push credential is verified (#192/#193)", () => {
+  it("ends the copied gitconfig with a newline even when the host file has none, so [credential] parses", () => {
+    // a host gitconfig with no trailing newline and no credential section: the old join glued `[credential]` on the email
+    writeFileSync(join(home, ".gitconfig"), "[user]\n\tname = Hiroshi\n\temail = h@example.invalid");
+    prep();
+    const text = readFileSync(join(root, "s1", ".agent", "home", ".gitconfig"), "utf8");
+    expect(text).toContain("email = h@example.invalid\n[credential]\n");
+    expect(text.split("\n").filter((l) => l.includes("email") && l.includes("[credential]"))).toEqual([]);
+    const r = execFileSync("git", ["config", "--file", join(root, "s1", ".agent", "home", ".gitconfig"), "--get", "credential.helper"], { encoding: "utf8" }).trim();
+    expect(r).toBe(join(root, "s1", ".agent", "bin", "git-credential"));
+  });
+  it("lists the owners with an App token in the result and refuses to prepare a slot that could not push", () => {
+    mkdirSync(join(home, ".config", "agent-swarm"), { recursive: true });
+    writeFileSync(join(home, ".config", "agent-swarm", "gh-app-token-org"), "ghs_abc123\n");
+    const r = prep();
+    expect(r.credentials).toEqual(["org"]);
+    // no token for the requested owner while the host has tokens for another owner: prepare refuses with the reason
+    rmSync(join(home, ".config", "agent-swarm", "gh-app-token-org"));
+    writeFileSync(join(home, ".config", "agent-swarm", "gh-app-token-other"), "ghs_other\n");
+    let err = "";
+    try { prep(); } catch (e) { err = (e as Error).message; }
+    expect(err).toMatch(/no GitHub App installation token for any of org/);
+  });
+});

@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, copyFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, copyFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { dirname, join, resolve, sep } from "node:path";
@@ -292,6 +292,8 @@ export interface PrepareResult {
   clones: Clone[];
   /** `<slot>/.agent/facts`, or null when there was nothing to copy. */
   factsDir: string | null;
+  /** #193: repository owners for which this slot has a GitHub App installation token (the ones it can push as). */
+  credentials?: string[];
   env: Record<string, string>;
 }
 
@@ -578,6 +580,40 @@ export function prepareSlot(i: PrepareInput): PrepareResult {
   } catch { /* a read-only slot keeps no command */ }
   writeFileSync(join(dir, ".agent", "env.json"), JSON.stringify(env, null, 2) + "\n");
   writeFileSync(join(dir, ".agent", "job.json"), JSON.stringify({ job, preparedAt: now.toISOString(), clones, factsDir }, null, 2) + "\n");
+  // #193: verify the slot can push before a worker starts. The generated gitconfig must parse to our helper and
+  // useHttpPath (a glued section makes `user.helper` and leaves credential.helper unset, #192), and at least one of the
+  // cloned repositories must resolve a credential. The dispatcher plants App tokens for the owners where the App is
+  // installed; no token at all means the slot would start unable to push, so prepare refuses with the reason.
+  {
+    const helperPath = join(dir, ".agent", "bin", "git-credential");
+    const readConfig = (key: string): string => {
+      try { return execFileSync("git", ["config", "--file", slotGitconfig, "--get", key], { encoding: "utf8", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1" } }).trim(); } catch { return ""; }
+    };
+    const helperSet = readConfig("credential.helper");
+    const httpPath = readConfig('credential.https://github.com.useHttpPath');
+    const tokenDirHost = join(hostHome, ".config", "agent-swarm");
+    let tokenOwners: string[] = [];
+    try { tokenOwners = readdirSync(tokenDirHost).filter((f) => /^gh-app-token-[A-Za-z0-9_.-]+$/.test(f)).map((f) => f.slice("gh-app-token-".length).toLowerCase()); } catch { /* no tokens on this host */ }
+    const freshOwners = tokenOwners.filter((o) => { try { return Date.now() - statSync(join(tokenDirHost, `gh-app-token-${o}`)).mtimeMs < 55 * 60_000; } catch { return false; } });
+    const repoOwners = [...new Set(i.repos.map((r) => r.split("/")[0].toLowerCase()))];
+    result.credentials = repoOwners.filter((o) => freshOwners.includes(o));
+    const resolves = (repo: string): boolean => {
+      try {
+        const out = execFileSync(helperPath, [], { input: `protocol=https\nhost=github.com\npath=${repo}\n\n`, encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: slotGitconfig, GIT_CONFIG_NOSYSTEM: "1" } });
+        return /^username=/m.test(out) && /^password=/m.test(out);
+      } catch { return false; }
+    };
+    const resolved = i.repos.filter((r) => resolves(r));
+    if (helperSet !== helperPath || httpPath !== "true") {
+      throw new PrepareRefused("no_gh_credential", `the slot's git config does not resolve to its credential helper (credential.helper = ${JSON.stringify(helperSet)}, credential.https://github.com.useHttpPath = ${JSON.stringify(httpPath)}): every https push from this slot would fail. This is a provisioning bug in the generated ${slotGitconfig}.`);
+    }
+    if (tokenOwners.length && !resolved.length) {
+      throw new PrepareRefused("no_gh_credential", `no GitHub App installation token for any of ${repoOwners.join(", ")} in this slot (tokens on this host: ${tokenOwners.join(", ") || "none"}): a worker could not push over https. The dispatcher plants the App's token per owner; if the App is not installed there, install it or provide the owner's token by hand — a worker is not started without a push credential.`);
+    }
+    if (tokenOwners.length && result.credentials.length) i.log?.(`gh credential: GitHub App installation token for ${result.credentials.join(", ")} in ${i.slot}`);
+    const missing = repoOwners.filter((o) => !freshOwners.includes(o));
+    if (tokenOwners.length && missing.length && resolved.length) i.log?.(`gh credential: no App installation token for ${missing.join(", ")} in ${i.slot}: a push to those repositories will fail`);
+  }
   return result;
 }
 
@@ -590,7 +626,8 @@ export function stripCredentialSections(text: string): string {
     if (h) skipping = /^credential(\s|$)/i.test(h[1]);
     if (!skipping) out.push(line);
   }
-  return out.join("\n").replace(/\n+$/, "\n");
+  // One section per line (#192): a source without a trailing newline used to glue `[credential]` onto the email value.
+  return out.join("\n").replace(/\n*$/, "\n");
 }
 
 /** Copies a directory tree read-only. A missing or empty source makes no directory at all: there is nothing to point at. */
