@@ -138,3 +138,20 @@ describe("morning digest", () => {
     expect(buildDigest(s.ledger, s.memory, [])).not.toContain("Changed since");
   });
 });
+
+
+describe("a publish that already happened makes its owner_confirms moot (#195)", () => {
+  it("settles the waiting approval step and the publish step on the tick, with no stall repost", async () => {
+    const s = setup();
+    s.ledger.createPlan({ title: "publish pkg", steps: [
+      { title: "approve pkg 1.0", done_when: { type: "owner_confirms" } },
+      { title: "publish pkg 1.0", after: ["1"], done_when: { type: "package_published", registry: "crates", name: "pkg", version: "1.0" } },
+    ] }, "lead:core");
+    s.ledger.setState("p1.1", "waiting", { actor: "lead:core", waiting_on: "owner yes", until: "2026-03-01T01:00:00Z" });
+    const r = await s.tick("2026-03-01T02:00:00Z");
+    expect(s.ledger.step("p1.1")!.state).toBe("done");
+    expect(s.ledger.step("p1.2")!.state).toBe("done");
+    expect(s.ledger.doneEvidence("p1.1")).toContain("moot");
+    expect(r.stalled.some((x) => x.kind === "until_passed" && x.id === "p1.1")).toBe(false);
+  });
+});

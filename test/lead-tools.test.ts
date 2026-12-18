@@ -15,7 +15,7 @@ import { systemClock } from "../src/util.js";
 
 /** The lead's tools, exactly. Adding one here is a design decision, not a refactor. */
 const LEAD_TOOLS = [
-  "ci_approve", "ci_logs", "config_read", "crate_publish", "gh", "instruction_close", "matrix_read", "matrix_send", "memory_read", "memory_search", "memory_write", "owner_confirm", "pr_merge", "pr_read",
+  "ci_approve", "ci_logs", "config_read", "crate_publish", "gh", "instruction_close", "matrix_read", "matrix_send", "memory_read", "memory_search", "memory_write", "owner_confirm", "package_status", "pr_merge", "pr_read",
   "repo_read", "review_carry", "schedule_add", "schedule_list", "schedule_remove", "scratch_read", "scratch_write", "script_write", "subagent_start", "task_add", "task_plan", "task_query", "task_update", "upstream_request", "worker_kill", "worker_list", "worker_request", "worker_request_cancel", "worker_tail",
 ];
 
@@ -84,7 +84,7 @@ describe("the lead's tool list", () => {
       gh: {} as any, subagents: {} as any, onOwnerReply: () => {},
     };
     expect(buildTools(ctx).map((t) => t.name).sort()).toEqual(
-      ["config_read", "contributor_class", "dispatch_wake", "gh", "instruction_close", "matrix_read", "matrix_send", "memory_read", "memory_search", "memory_write", "owner_confirm", "schedule_add", "schedule_list", "schedule_remove", "scratch_read", "scratch_write", "script_write", "subagent_start", "task_add", "task_plan", "task_query", "task_update"],
+      ["config_read", "contributor_class", "dispatch_wake", "gh", "instruction_close", "matrix_read", "matrix_send", "memory_read", "memory_search", "memory_write", "owner_confirm", "package_status", "schedule_add", "schedule_list", "schedule_remove", "scratch_read", "scratch_write", "script_write", "subagent_start", "task_add", "task_plan", "task_query", "task_update"],
     );
   });
 });

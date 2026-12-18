@@ -204,7 +204,7 @@ export class Daemon {
       roomLog: (roomId, limit) => this.threadLog.read(`room:${roomId}`, undefined, limit),
     });
     const deps: SessionDeps = {
-      getConfig: () => this.cfg, memory: this.memory, ledger: this.ledger, gh: this.gh, matrix: o.matrix, threadLog: this.threadLog,
+      getConfig: () => this.cfg, memory: this.memory, ledger: this.ledger, gh: this.gh, packages: this.world.packages, matrix: o.matrix, threadLog: this.threadLog,
       cursors: this.cursors, subagents: this.subagents, schedules: this.book, guard: new SendGuard({ clock: this.clock }), workers: o.workers && this.recordGrants(o.workers), requests: this.requests, wakeDispatch: (reason) => this.wakeDispatch(reason), dispatchState: () => this.dispatchState(), stateDir: o.stateDir, clock: this.clock, spend: this.spend,
       resolveModel: resolve, streamFn: o.streamFn, log: this.log,
       // The portfolio is the leads' ledgers: a superagent that sees only its own queue can only relay.

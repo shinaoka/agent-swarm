@@ -171,6 +171,8 @@ export interface GithubWriter {
 
 export interface PackageRegistry {
   published(registry: string, name: string, version: string): Promise<boolean>;
+  /** Every published version with its publish time and the registry's latest (#195): what an agent reads instead of guessing. */
+  versions?(registry: string, name: string): Promise<{ maxVersion?: string; versions: Array<{ version: string; publishedAt?: string; yanked?: boolean }> }>;
   /**
    * The commit the published artifact was built from: `.cargo_vcs_info.json` → `git.sha1` inside the `.crate` (a crate is
    * built from a tag, and the tag has to point at that commit — issue #76). Undefined when the registry or the artifact
@@ -914,6 +916,51 @@ export class HttpRegistry implements PackageRegistry {
     if (!url) throw new Error(`unsupported registry: ${registry} (known: crates, npm, pypi and their aliases)`);
     const r = await fetch(url, { headers: { "user-agent": "agent-swarm" } });
     return r.ok;
+  }
+
+  /**
+   * The published versions of a package with their publish times (#195): crates.io's crate document, npm's packument and
+   * PyPI's JSON. `maxVersion` is the registry's latest (crates max_version, npm dist-tags.latest, PyPI info.version).
+   */
+  async versions(registry: string, name: string): Promise<{ maxVersion?: string; versions: Array<{ version: string; publishedAt?: string; yanked?: boolean }> }> {
+    const aliases: Record<string, string> = {
+      "crates": "crates", "crates.io": "crates", "cargo": "crates", "rust": "crates",
+      "npm": "npm", "npmjs": "npm", "npmjs.com": "npm", "node": "npm",
+      "pypi": "pypi", "python": "pypi", "pip": "pypi",
+    };
+    const reg = aliases[registry.toLowerCase().trim()];
+    const get = async (url: string, what: string): Promise<any> => {
+      const r = await fetch(url, { headers: { "user-agent": "agent-swarm" } });
+      if (!r.ok) throw new Error(`${what} ${name}: HTTP ${r.status} from ${url}`);
+      return r.json();
+    };
+    if (reg === "crates") {
+      const j = await get(`https://crates.io/api/v1/crates/${encodeURIComponent(name)}`, "crates.io");
+      return {
+        ...(j?.crate?.max_version ? { maxVersion: String(j.crate.max_version) } : {}),
+        versions: (Array.isArray(j?.versions) ? j.versions : []).map((v: any) => ({ version: String(v.num), ...(v.created_at ? { publishedAt: String(v.created_at) } : {}), ...(v.yanked ? { yanked: true } : {}) })),
+      };
+    }
+    if (reg === "npm") {
+      const j = await get(`https://registry.npmjs.org/${encodeURIComponent(name)}`, "npm");
+      const time = (j?.time ?? {}) as Record<string, string>;
+      return {
+        ...(j?.["dist-tags"]?.latest ? { maxVersion: String(j["dist-tags"].latest) } : {}),
+        versions: Object.keys(j?.versions ?? {}).map((v) => ({ version: v, ...(time[v] ? { publishedAt: time[v] } : {}) })),
+      };
+    }
+    if (reg === "pypi") {
+      const j = await get(`https://pypi.org/pypi/${encodeURIComponent(name)}/json`, "PyPI");
+      const releases = (j?.releases ?? {}) as Record<string, Array<{ upload_time_iso_8601?: string }>>;
+      return {
+        ...(j?.info?.version ? { maxVersion: String(j.info.version) } : {}),
+        versions: Object.keys(releases).map((v) => {
+          const at = releases[v]?.[0]?.upload_time_iso_8601;
+          return { version: v, ...(at ? { publishedAt: at } : {}) };
+        }),
+      };
+    }
+    throw new Error(`unsupported registry: ${registry} (known: crates, npm, pypi and their aliases)`);
   }
 }
 

@@ -126,7 +126,7 @@ function repoAllowed(ctx: ToolContext, repo: string, issueOnly = false): string 
 }
 
 /** What the tools every role shares need: nothing the ledger, the workers or GitHub writes would add. */
-type Shared = Pick<SharedContext, "cfg" | "memory" | "matrix" | "threadLog" | "clock" | "runId" | "thread"> & Partial<Pick<SharedContext, "dmRoom" | "schedules" | "workRoom">>;
+type Shared = Pick<SharedContext, "cfg" | "memory" | "matrix" | "threadLog" | "clock" | "runId" | "thread"> & Partial<Pick<SharedContext, "dmRoom" | "schedules" | "workRoom" | "packages">>;
 
 const matrixRead = (ctx: Shared) =>
   mk("matrix_read", "Read messages the program has seen: a thread's (default: this run's thread) or a room's recent history (room \"owner\", \"sir\" or \"work\"), oldest first. Use it for what happened before the conversation in this run's context. At most 20 messages per call, each body cut at 600 characters; give `event` (an id from the marker) to read one message whole.",
@@ -1043,6 +1043,7 @@ export const TOOL_TABLE: Record<string, ToolEntry> = {
   pr_read: { lead: leadPrRead },
   ci_approve: { lead: leadCiApprove },
   ci_logs: { lead: leadCiLogs },
+  package_status: { superagent: (c) => packageStatusTool(c), lead: (c) => packageStatusTool(c) },
   memory_read: { superagent: memoryRead, lead: memoryRead },
   memory_search: { superagent: memorySearch, lead: memorySearch },
   memory_write: { superagent: (c) => memoryWrite(c, SUPERAGENT_MEMORY_KINDS), lead: (c) => memoryWrite(c, LEAD_MEMORY_KINDS) },
@@ -1136,6 +1137,34 @@ export function buildTools(ctx: ToolContext): AgentTool<any>[] {
  * `contributor_class repo login`: who that login is to the repository, with the evidence, decided by the same function
  * `pr_merge` and the patrol use. An agent asks this before it tells the owner "an outside contributor's first PR" (#64).
  */
+/**
+ * `package_status registry name [version]`: what is published, with publish times (#195). Leads and the superagent asked
+ * the owner to approve publishes that were already on crates.io because the only way to know was a ledger step that was
+ * never recorded; the registries are the truth.
+ */
+function packageStatusTool(ctx: Pick<SharedContext, "packages">): AgentTool<any> {
+  return mk("package_status", "Read-only: the published versions of a package on crates.io, npm or PyPI, with their publish times and the latest version. Call it before asking the owner to approve a publish or a tag, before planning a crate_publish, or when the ledger has no publish step: the registry is the truth.",
+    Type.Object({ registry: Type.String({ description: "crates (crates.io), npm or pypi" }), name: Type.String(), version: opt(Type.String({ description: "with version: say whether this exact version is published" })) }),
+    async (a) => {
+      if (!ctx.packages?.versions) throw new NotAvailableYet("package_status", "this program cannot read the package registries");
+      try {
+        const r = await ctx.packages.versions(a.registry, a.name);
+        const sorted = [...r.versions].sort((x, y) => String(y.publishedAt ?? "").localeCompare(String(x.publishedAt ?? "")) || y.version.localeCompare(x.version));
+        const lines = [`${a.name} on ${a.registry}: latest ${r.maxVersion ?? "(unknown)"}, ${r.versions.length} version(s)`];
+        if (a.version) {
+          const hit = r.versions.find((v) => v.version === a.version);
+          lines.unshift(hit
+            ? `${a.name} ${a.version} is PUBLISHED${hit.publishedAt ? ` at ${hit.publishedAt}` : ""}${hit.yanked ? " (yanked)" : ""}${r.maxVersion ? `; the latest version is ${r.maxVersion}` : ""}`
+            : `${a.name} ${a.version} is NOT published${r.maxVersion ? ` (latest published: ${r.maxVersion})` : ""}`);
+        }
+        lines.push(...sorted.slice(0, 20).map((v) => `- ${v.version}${v.publishedAt ? ` published ${v.publishedAt}` : ""}${v.yanked ? " yanked" : ""}`));
+        return lines.join("\n") + (r.versions.length > 20 ? `\n… ${r.versions.length - 20} more versions` : "");
+      } catch (e) {
+        throw new Error(`package_status could not read ${a.name} on ${a.registry}: ${(e as Error).message}`);
+      }
+    });
+}
+
 function contributorTool(ctx: ToolContext): AgentTool<any> {
   return mk("contributor_class", "Where a GitHub login stands to a repository: owner, member (an org member or listed in [github] members), prior-contributor (a merged PR there before) or outside. Call it before you treat a PR as an outside contributor's and before you ask the owner to merge one: a fork is not an outside contributor, and an org member never is.",
     Type.Object({ repo: Type.String({ description: "owner/name" }), login: Type.String({ description: "the GitHub login of the author" }) }),
@@ -1214,7 +1243,29 @@ function ownerAlreadyDecided(ctx: Pick<ToolContext, "cfg" | "threadLog" | "clock
  * than the model's memory of it. A repository that cannot be resolved is left alone: an ask about something this program
  * cannot read is not a lie about GitHub.
  */
-async function checkOwnerAsk(ctx: { gh: Partial<GithubApi>; cfg: ToolContext["cfg"]; clock: ToolContext["clock"] }, body: string): Promise<{ refuse?: string; facts?: string }> {
+async function checkOwnerAsk(ctx: { gh: Partial<GithubApi>; cfg: ToolContext["cfg"]; clock: ToolContext["clock"]; packages?: SharedContext["packages"] }, body: string): Promise<{ refuse?: string; facts?: string }> {
+  // A report may name a merged PR freely; only a message that asks the owner for something is stale about a closed PR
+  // (#185: the status report naming campaign-toolkit #169 as already merged was refused).
+  const asks = /[?？]/.test(body)
+    || /\b(please|can you|could you|would you|need you to|need your (approval|decision|go-ahead)|go-?ahead|ready for (your|the) merge|ok to merge|approve it|merge it)\b/i.test(body)
+    || /(?:merge|マージ|進め|判断|承認|許可|確認)[^\n]{0,20}(?:ください|ますか|しますか|でしょうか|お願い)/.test(body);
+  // #195: a publish or tag approval ask for a crate version that is already on the registry is stale. Read crates.io (and
+  // the other registries through the same PackageRegistry) before the ask goes out; the sender gets the publish date back.
+  // This runs even when the message names no PR: the publish ask that went wrong was about a crate and a tag only.
+  const publishAsk = (asks && /\b(publish|publishes|publishing|release|tag|tagging|approve|approval)\b|公開|タグ|リリース|承認/i.test(body))
+    || /(publish|公開|タグ|リリース)[^\n]{0,40}(お願い|おねがい|してください|して下さい|いただけ|ますか|できますか)/i.test(body);
+  if (publishAsk && ctx.packages?.versions) {
+    const pairs = [...String(body).matchAll(/\b([a-z][a-z0-9_-]{1,63})\s+v?(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)\b/g)].map((m) => ({ name: m[1], version: m[2] })).slice(0, 4);
+    for (const { name, version } of pairs) {
+      try {
+        const r = await ctx.packages.versions("crates", name);
+        const hit = r.versions.find((v) => v.version === version);
+        if (hit && !hit.yanked) {
+          return { refuse: `${name} ${version} is already published on crates.io${hit.publishedAt ? ` (published ${hit.publishedAt})` : ""}${r.maxVersion ? `; the latest version is ${r.maxVersion}` : ""}: do not ask the owner to approve publishing it. Record the publish as done (a package_published step settles from the registry), or ask about what actually remains.` };
+        }
+      } catch { /* the registry could not be read: do not refuse on a guess */ }
+    }
+  }
   // The message's PR mentions with their positions, so a sha can be attributed to the PR it is about (#185: a report
   // naming two PRs and the head of one was refused as "the head moved" of the other).
   const mentions: Array<{ repo: string; n: number; start: number; end: number }> = [];
@@ -1239,11 +1290,6 @@ async function checkOwnerAsk(ctx: { gh: Partial<GithubApi>; cfg: ToolContext["cf
     const key = `${best.repo}#${best.n}`;
     shasByKey.set(key, [...(shasByKey.get(key) ?? []), m[1].toLowerCase()]);
   }
-  // A report may name a merged PR freely; only a message that asks the owner for something is stale about a closed PR
-  // (#185: the status report naming campaign-toolkit #169 as already merged was refused).
-  const asks = /[?？]/.test(body)
-    || /\b(please|can you|could you|would you|need you to|need your (approval|decision|go-ahead)|go-?ahead|ready for (your|the) merge|ok to merge|approve it|merge it)\b/i.test(body)
-    || /(?:merge|マージ|進め|判断|承認|許可|確認)[^\n]{0,20}(?:ください|ますか|しますか|でしょうか|お願い)/.test(body);
   const lines: string[] = [];
   for (const { repo, n } of uniq) {
     const pr = await ctx.gh.pr!(repo, n).catch(() => undefined);
@@ -1485,7 +1531,7 @@ export function planRefs(title: string, steps: Array<Record<string, any>>, repos
   return [...out];
 }
 
-function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "thread" | "cfg"> & { gh: Pick<GithubApi, "pr" | "issue"> & Partial<Pick<GithubApi, "issueKind">>; schedules?: { active(): Array<{ gate: string }> }; log?: (m: string) => void; repos?: string[]; upstream?: string[] }, actor: string): AgentTool<any>[] {
+function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "thread" | "cfg"> & { gh: Pick<GithubApi, "pr" | "issue"> & Partial<Pick<GithubApi, "issueKind">>; schedules?: { active(): Array<{ gate: string }> }; log?: (m: string) => void; repos?: string[]; upstream?: string[]; packages?: SharedContext["packages"] }, actor: string): AgentTool<any>[] {
   const { ledger, memory } = ctx;
   const tools: AgentTool<any>[] = [];
   const ownedBy = (s: any) => ({ ...s, owner: s.owner ?? s.owner_of_step ?? actor });
@@ -1532,10 +1578,48 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
             }
           }
         }
+        // #195: a step that names crate_publish needs the package_published step it settles by; an approval step alone is
+        // what asked the owner again after t4a-gemm 0.21.0 was already on crates.io.
+        {
+          const pkgs = (a.steps as any[]).filter((st) => st?.done_when?.type === "package_published");
+          for (const st of a.steps as any[]) {
+            const txt = `${st?.title ?? ""}\n${st?.notes ?? st?.detail ?? ""}`;
+            if (!/\bcrate_publish\b/i.test(txt)) continue;
+            if (st?.done_when?.type === "package_published") continue;
+            const m = /\b([A-Za-z0-9][A-Za-z0-9_.-]*)\s+v?(\d+\.\d+\.\d+[A-Za-z0-9.+-]*)\b/.exec(txt);
+            const same = m ? pkgs.some((p) => p.done_when.name === m[1] && p.done_when.version === m[2]) : pkgs.length > 0;
+            if (!same) throw new LedgerError(`refused: a step names crate_publish but this plan has no step done_when: package_published${m ? ` for ${m[1]} ${m[2]}` : ""}: a publish is settled by the registry (or its owner_confirms), not by a crate_publish approval alone. Add the package_published step for the same crate and version (#195).`);
+          }
+        }
         const hand = delegation(a.instruction);
         const { plan, steps } = ledger.createPlan({ title: a.title, thread: ctx.thread, ...(hand ? { delegated_by: { from: hand.from, event: hand.event_id } } : { instruction: a.instruction }), steps: a.steps.map((s: any) => ownedBy(s)) }, actor);
         if (a.instruction) setInstruction(a.instruction, "planned", { plan: plan.id });
-        return text({ plan, steps: steps.map((s) => ({ id: s.id, title: s.title, kind: s.kind, after: s.after, state: ledger.derive(s).state })) });
+        // #195: when a package_published step's version is already on the registry at plan time, settle it (and the
+        // owner_confirms steps that only gate it) at once instead of leaving them waiting for the owner.
+        const settled: string[] = [];
+        if (ctx.packages?.published) {
+          const after = (from: string, target: string, seen = new Set<string>()): boolean => {
+            if (seen.has(from)) return false; seen.add(from);
+            for (const x of steps) if ((x.after ?? []).includes(from) && (x.id === target || after(from, x.id, seen))) return true;
+            return false;
+          };
+          for (const st of steps) {
+            if (st.done_when.type !== "package_published") continue;
+            let already = false;
+            try { already = await ctx.packages.published!(st.done_when.registry, st.done_when.name, st.done_when.version); } catch { /* registry unreadable: leave it to the check */ }
+            if (!already) continue;
+            const evidence = `${st.done_when.name} ${st.done_when.version} is already published on ${st.done_when.registry} (read at ${ctx.clock().toISOString()})`;
+            if (ledger.step(st.id)?.state !== "done") ledger.setState(st.id, "done", { actor: "program", evidence });
+            settled.push(`${st.id} (${st.done_when.name} ${st.done_when.version} already published: done)`);
+            for (const pre of steps) {
+              if (pre.done_when.type !== "owner_confirms" || pre.state === "done" || pre.state === "dropped") continue;
+              if (!after(pre.id, st.id)) continue;
+              ledger.setState(pre.id, "done", { actor: "program", evidence: `${evidence}: the publish approval is moot` });
+              settled.push(`${pre.id} (the publish approval is moot)`);
+            }
+          }
+        }
+        return text({ plan, steps: steps.map((s) => ({ id: s.id, title: s.title, kind: s.kind, after: s.after, state: ledger.derive(s).state })), ...(settled.length ? { settled: `settled at once: ${settled.join("; ")}` } : {}) });
       }),
     // #187: an owner instruction whose work is over (done, superseded, no longer wanted) is closed here with a reason;
     // the runs stop listing it as open. Automatic resolution covers the plans that finished; this covers the rest.

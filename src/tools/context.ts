@@ -1,5 +1,5 @@
 import { LoadedConfig } from "../config.js";
-import { GithubApi, GithubReader, GithubWriter } from "../github.js";
+import { GithubApi, GithubReader, GithubWriter, PackageRegistry } from "../github.js";
 import { Ledger } from "../ledger/ledger.js";
 import { MatrixPort } from "../matrix/types.js";
 import { ThreadLog } from "../matrix/threadlog.js";
@@ -59,6 +59,8 @@ export interface SharedContext {
   inThread?: boolean;
   /** #188: one JSON line per merge attempt, written by the lead to the project state dir (outside every slot). */
   auditMerge?: (line: Record<string, unknown>) => void;
+  /** #195: crates.io / npm / PyPI, read by package_status, the publish checks and the owner-message check. */
+  packages?: PackageRegistry;
   /** The lane of the run (`dispatch` for the dispatch lane): only there may a worker start or a request be answered. */
   lane?: string;
   /** This agent's own schedules and scripts. Absent: the schedule tools say they are not available. */

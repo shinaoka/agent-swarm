@@ -147,6 +147,24 @@ export async function settleSteps(ledger: Ledger, world: World): Promise<Step[]>
   // already closed, a PR that was already merged) is exactly the case that used to sit in `todo` for ever (#34). Last,
   // so a parent that waits on children sees them settled first.
   for (const s of ledger.steps({ state: "todo" })) await settle(s);
+  // #195: an owner_confirms step that only gates a publish which is already on the registry is moot (t4a-gemm 0.21.0:
+  // p737.2 package_published was done while p737.1 waited for the owner). Settle it instead of reporting it again.
+  {
+    const all = ledger.steps();
+    const after = (from: string, target: string, seen = new Set<string>()): boolean => {
+      if (seen.has(from)) return false; seen.add(from);
+      for (const x of all) if ((x.after ?? []).includes(from) && (x.id === target || after(x.id, target, seen))) return true;
+      return false;
+    };
+    for (const s of all) {
+      if (s.done_when.type !== "owner_confirms" || s.state === "done" || s.state === "dropped") continue;
+      for (const p of all) {
+        if (p.done_when.type !== "package_published" || !after(s.id, p.id)) continue;
+        const r = await checkCondition(p.done_when, world, ledger, p).catch(() => ({ met: false } as { met: boolean; evidence?: string }));
+        if (r.met) { finished.push(ledger.setState(s.id, "done", { actor: "program", evidence: `${r.evidence}: the owner_confirms step is moot (#195)` })); break; }
+      }
+    }
+  }
   // A dropped child never completes: the umbrella goes to the owner once for it, and stays there until someone resolves it.
   for (const s of ledger.steps()) {
     if (s.done_when.type !== "children_done" || s.state === "done" || s.state === "dropped" || s.state === "parked" || s.state === "needs_owner") continue;

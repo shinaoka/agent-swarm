@@ -876,7 +876,7 @@ export class LeadDaemon {
     const scratchDir = join(this.o.stateDir, "scratch", id);
     ensureDir(scratchDir);
     const ctx: LeadContext = {
-      cfg, memory: this.memory, ledger: this.ledger, matrix: this.o.matrix, threadLog: this.threadLog, clock: this.clock, runId: id, thread, replyRoom: roomOf, dmRoom: first.find((i) => i.dm)?.roomId, schedules: this.book, guard: this.guard, toolCalls: () => toolCalls,
+      cfg, memory: this.memory, ledger: this.ledger, matrix: this.o.matrix, packages: this.world.packages, threadLog: this.threadLog, clock: this.clock, runId: id, thread, replyRoom: roomOf, dmRoom: first.find((i) => i.dm)?.roomId, schedules: this.book, guard: this.guard, toolCalls: () => toolCalls,
       actor: `lead:${this.lead.id}`, workRoom: this.lead.workRoom ?? cfg.project.matrix.workRoom, workerAlive: this.world.workerAlive ? async (n: string) => !!(await this.world.workerAlive!(n)) : undefined,
       // Bound: a method reference would lose the client's `this` (`this.call is not a function`, issue #33).
       ...(this.o.workers?.leadWorkerRecords ? { workerRecords: () => this.o.workers!.leadWorkerRecords!() } : {}),

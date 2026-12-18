@@ -3,7 +3,7 @@ import { StreamFn } from "@mariozechner/pi-agent-core";
 import { Model } from "@mariozechner/pi-ai";
 import { join } from "node:path";
 import { LoadedConfig } from "./config.js";
-import { GithubApi } from "./github.js";
+import { GithubApi, PackageRegistry } from "./github.js";
 import { Lanes } from "./lanes.js";
 import { Ledger } from "./ledger/ledger.js";
 import type { LedgerView } from "./ledger/ledger.js";
@@ -34,6 +34,8 @@ export interface SessionDeps {
   /** The leads' ledgers, for the superagent's portfolio view (absent for a lead's own runs). */
   portfolio?: () => LedgerView[];
   gh: GithubApi;
+  /** #195: the package registries (crates.io, npm, PyPI), read by package_status and the publish checks. */
+  packages?: PackageRegistry;
   matrix: MatrixPort;
   threadLog: ThreadLog;
   cursors: JsonState<CursorData>;
@@ -228,7 +230,7 @@ export function makeRunFn(d: SessionDeps): (lane: string, first: InboundItem[], 
     let typingRoom: string | undefined;
     let ownerSends = 0;
     const tools = buildTools({
-      cfg, memory: d.memory, ledger: d.ledger, gh: d.gh, matrix: d.matrix, threadLog: d.threadLog, subagents: d.subagents,
+      cfg, memory: d.memory, ledger: d.ledger, gh: d.gh, packages: d.packages, matrix: d.matrix, threadLog: d.threadLog, subagents: d.subagents,
       workers: d.workers, requests: d.requests, wakeDispatch: d.wakeDispatch, dispatchState: d.dispatchState, clock: d.clock,
       // The promise guard: a message that only announces a check is refused while the run has called no tool (#2026-12-09).
       toolCalls: () => toolCalls, runId: id, thread, lane, scratchDir, replyRoom: first.find((i) => i.dm)?.roomId, dmRoom: first.find((i) => i.dm)?.roomId, colleagueThread: first.some((i) => i.kind === "other" || i.kind === "ask"), wokenRoom: first.find((i) => i.roomId)?.roomId, inThread: first.some((i) => i.thread !== undefined && i.thread !== i.eventId), schedules: d.schedules, guard: d.guard, onOwnerReply: () => { acked = true; ownerSends++; }, onOwnerAck: () => { acked = true; },
