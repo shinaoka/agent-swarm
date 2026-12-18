@@ -157,10 +157,18 @@ export class Memory {
     return [...latest.values()];
   }
 
-  instructions(): Array<{ event_id: string; time: string; thread?: string; room?: string; body: string; status: string; note?: string }> {
+  /** `asked` is the time of the owner's original message (the first record), when it differs from `time` (#187). */
+  instructions(): Array<{ event_id: string; time: string; asked?: string; thread?: string; room?: string; body: string; status: string; note?: string }> {
     const latest = new Map<string, any>();
-    for (const r of readJsonl(this.path("instructions.jsonl"))) latest.set(r.event_id, { ...latest.get(r.event_id), ...r });
-    return [...latest.values()];
+    const first = new Map<string, string>();
+    for (const r of readJsonl(this.path("instructions.jsonl"))) {
+      if (!first.has(r.event_id)) first.set(r.event_id, String(r.asked_at ?? r.time ?? ""));
+      latest.set(r.event_id, { ...latest.get(r.event_id), ...r });
+    }
+    return [...latest.values()].map((r) => {
+      const asked = first.get(r.event_id) ?? "";
+      return { ...r, ...(asked && asked !== String(r.time ?? "") ? { asked } : {}) };
+    });
   }
 
   /**

@@ -55,6 +55,16 @@ describe("conditions", () => {
 });
 
 describe("stall check", () => {
+  it("closes a waiting step whose package is already published, without a stall repost (#187)", async () => {
+    const s = setup();
+    s.ledger.createPlan({ title: "release", steps: [{ title: "publish pkg 1.0", done_when: { type: "package_published", registry: "crates", name: "pkg", version: "1.0" } }] }, "lead:core");
+    s.ledger.setState("p1.1", "waiting", { actor: "lead:core", waiting_on: "owner publish", until: "2026-03-01T01:00:00Z" });
+    const r = await s.tick("2026-03-01T02:00:00Z");
+    expect(r.finished.map((x) => x.id)).toContain("p1.1");
+    expect(s.ledger.step("p1.1")!.state).toBe("done");
+    expect(r.stalled.some((x) => x.kind === "until_passed" && x.id === "p1.1")).toBe(false);
+  });
+
   it("marks a merged step done and announces its dependent", async () => {
     const s = setup();
     s.ledger.createPlan({ title: "x", thread: "$t", steps: [{ title: "A", done_when: { type: "pr_merged", repo: "org/repo", pr: 1 } }, { title: "B", after: ["1"], done_when: { type: "owner_confirms" } }] }, "superagent");

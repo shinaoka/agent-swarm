@@ -1023,6 +1023,7 @@ export const TOOL_TABLE: Record<string, ToolEntry> = {
   schedule_remove: { superagent: sched("schedule_remove"), lead: sched("schedule_remove") },
   script_write: { superagent: sched("script_write"), lead: sched("script_write") },
   task_plan: { superagent: of(superagentOnly, "task_plan"), lead: (c) => taskTools(c, c.actor).find((t) => t.name === "task_plan")! },
+  instruction_close: { superagent: of(superagentOnly, "instruction_close"), lead: (c) => taskTools(c, c.actor).find((t) => t.name === "instruction_close")! },
   task_add: { superagent: of(superagentOnly, "task_add"), lead: (c) => taskTools(c, c.actor).find((t) => t.name === "task_add")! },
   task_update: { superagent: of(superagentOnly, "task_update"), lead: (c) => taskTools(c, c.actor).find((t) => t.name === "task_update")! },
   owner_confirm: { superagent: of(superagentOnly, "owner_confirm"), lead: (c) => taskTools(c, c.actor).find((t) => t.name === "owner_confirm")! },
@@ -1112,9 +1113,46 @@ function contributorTool(ctx: ToolContext): AgentTool<any> {
     async (a) => {
       const f = (ctx.gh as any).contributorClass as ((repo: string, login: string, extra?: string[], owner?: string) => Promise<unknown>) | undefined;
       if (!f) throw new NotAvailableYet("contributor_class", "this program cannot ask GitHub");
-      const r = await f(a.repo, a.login, ctx.cfg.project.github.members ?? [], ctx.cfg.project.github.owner);
-      return text(r);
+      try {
+        // Called on its object: detaching the method (`const f = ctx.gh.contributorClass; f(...)`) lost `this` and failed
+        // every call with "Cannot read properties of undefined (reading 'o')" (#186).
+        const r = await (ctx.gh as any).contributorClass(a.repo, a.login, ctx.cfg.project.github.members ?? [], ctx.cfg.project.github.owner);
+        return text(r);
+      } catch (e) {
+        // A broken lookup is not an outside contributor: name the failure so the caller can tell the two apart.
+        throw new Error(`contributor_class could not read ${a.repo} for ${a.login}: ${(e as Error).message}. This is a failed lookup, not a classification of the login as outside.`);
+      }
     });
+}
+
+/**
+ * Why an old owner instruction must not be relayed as new work (#187): when the message is older than the stale threshold
+ * and the PRs or issues it names are already merged/closed, the relay is refused; the model is told what is finished.
+ */
+async function staleRelayRefusal(ctx: Pick<ToolContext, "cfg" | "memory" | "gh" | "clock">, id: string): Promise<string | undefined> {
+  const i = ctx.memory.instructions().find((x) => x.event_id === id);
+  if (!i) return undefined;
+  const staleHours = ctx.cfg.project.stall.instructionStaleHours ?? 24;
+  const asked = Date.parse(i.asked ?? i.time);
+  const ageHours = (ctx.clock().getTime() - asked) / 3_600_000;
+  if (!Number.isFinite(asked) || ageHours <= staleHours) return undefined;
+  // The PRs and issues the owner's message names, full `owner/repo#N` or a repository's short name, as the other checks read them.
+  const refs = new Map<string, { repo: string; n: number }>();
+  const body = String(i.body ?? "");
+  for (const m of body.matchAll(/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)/g)) refs.set(`${m[1]}#${m[2]}`, { repo: m[1], n: Number(m[2]) });
+  for (const m of body.matchAll(/(?<![\w./-])([A-Za-z0-9_.-]+)\s*#(\d+)/g)) {
+    const hit = ctx.cfg.project.repositories.find((r) => r.split("/")[1] === m[1]);
+    if (hit) refs.set(`${hit}#${m[2]}`, { repo: hit, n: Number(m[2]) });
+  }
+  const done: string[] = [];
+  for (const { repo, n } of [...refs.values()].slice(0, 6)) {
+    const p = await ctx.gh.pr?.(repo, n).catch(() => undefined);
+    if (p) { if (p.state !== "open") done.push(`${repo}#${n} is ${p.state}`); continue; }
+    const t = await ctx.gh.issue?.(repo, n).catch(() => undefined);
+    if (t && t.state === "closed") done.push(`${repo}#${n} is closed`);
+  }
+  if (!done.length) return undefined;
+  return `the owner's instruction ${id} is from ${new Date(asked).toISOString()} (${Math.floor(ageHours)}h ago, older than ${staleHours}h), and what it names is already finished (${done.join("; ")}). Do not relay it as new work: the work is done; check what actually remains (gh, the ledger) and say that instead.`;
 }
 
 /**
@@ -1259,6 +1297,11 @@ function matrixAndGh(ctx: ToolContext): AgentTool<any>[] {
         // for your merge" for a PR carrying another PR's commits, and one asked for a merge that had already happened).
         // An answer posted to the owner's room is an answer, whatever word the model chose for it.
         const answersOwner = ownerRoomCheck;
+        // #187: an owner message older than the stale threshold is re-read against GitHub before it is carried as new work.
+        if (a.relayed_from && !ownerRoomCheck) {
+          const stale = await staleRelayRefusal(ctx, a.relayed_from);
+          if (stale) return `not sent: ${stale}`;
+        }
         // A decision the owner wrote in #sir carried into a lead's room: the header is what makes it checkable there (#110).
         const relayed = a.relayed_from && !ownerRoomCheck ? `${RELAY_PREFIX}${a.relayed_from}\n${a.body}` : a.body;
         const text = await postChecked(ctx, { roomId: room, threadRoot: thread, body: relayed, mentions, needs: a.needs }, answersOwner);
@@ -1464,6 +1507,18 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
         const { plan, steps } = ledger.createPlan({ title: a.title, thread: ctx.thread, ...(hand ? { delegated_by: { from: hand.from, event: hand.event_id } } : { instruction: a.instruction }), steps: a.steps.map((s: any) => ownedBy(s)) }, actor);
         if (a.instruction) setInstruction(a.instruction, "planned", { plan: plan.id });
         return text({ plan, steps: steps.map((s) => ({ id: s.id, title: s.title, kind: s.kind, after: s.after, state: ledger.derive(s).state })) });
+      }),
+    // #187: an owner instruction whose work is over (done, superseded, no longer wanted) is closed here with a reason;
+    // the runs stop listing it as open. Automatic resolution covers the plans that finished; this covers the rest.
+    mk("instruction_close", "Close an owner instruction explicitly with a reason when its work is finished, superseded or no longer wanted. The next runs stop listing it as open.",
+      Type.Object({ instruction: Type.String({ description: "the event id of the owner's instruction" }), reason: Type.String({ description: "why it is closed (already done, superseded, no longer wanted)" }) }),
+      async (a) => {
+        const known = memory.instructions().find((i) => i.event_id === a.instruction);
+        if (!known) throw new LedgerError(`no such instruction: ${a.instruction}`);
+        const reason = String(a.reason ?? "").trim();
+        if (!reason) throw new LedgerError("say why the instruction is closed");
+        setInstruction(a.instruction, "closed", { note: reason.slice(0, 500) });
+        return `closed ${a.instruction}: ${reason.slice(0, 200)}`;
       }),
     mk("task_add", "Add a step to an existing plan.",
       Type.Object({ plan: Type.String(), ...StepSchema.properties }),

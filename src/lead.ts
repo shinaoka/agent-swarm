@@ -777,7 +777,7 @@ export class LeadDaemon {
 
   /** What a run starts from: this lead's own small files, its open work and its thread. Never the superagent's. */
   private context(thread: string | undefined, first: InboundItem[], extra?: string): string {
-    return buildContext({ memory: this.memory, ledger: this.ledger, threadLog: this.threadLog, cursors: this.cursors }, thread, first, first.find((i) => i.roomId)?.roomId, this.clock(), this.cfg.project.timezone, extra);
+    return buildContext({ memory: this.memory, ledger: this.ledger, threadLog: this.threadLog, cursors: this.cursors }, thread, first, first.find((i) => i.roomId)?.roomId, this.clock(), this.cfg.project.timezone, extra, this.cfg.project.stall.instructionStaleHours);
   }
 
   /**

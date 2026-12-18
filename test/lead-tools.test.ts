@@ -6,6 +6,7 @@ import { isOwnPrReviewRefusal } from "../src/subagents.js";
 import { DISPATCH_LANE } from "../src/session.js";
 import { LeadContext, NotAvailableYet, ToolContext } from "../src/tools/context.js";
 import { FakeGh, FakeMatrix, makeConfigDir, tmp } from "./helpers.js";
+import { GhCli } from "../src/github.js";
 import { loadConfig } from "../src/config.js";
 import { Memory } from "../src/memory.js";
 import { ThreadLog } from "../src/matrix/threadlog.js";
@@ -14,7 +15,7 @@ import { systemClock } from "../src/util.js";
 
 /** The lead's tools, exactly. Adding one here is a design decision, not a refactor. */
 const LEAD_TOOLS = [
-  "ci_approve", "ci_logs", "config_read", "crate_publish", "gh", "matrix_read", "matrix_send", "memory_read", "memory_search", "memory_write", "owner_confirm", "pr_merge", "pr_read",
+  "ci_approve", "ci_logs", "config_read", "crate_publish", "gh", "instruction_close", "matrix_read", "matrix_send", "memory_read", "memory_search", "memory_write", "owner_confirm", "pr_merge", "pr_read",
   "repo_read", "review_carry", "schedule_add", "schedule_list", "schedule_remove", "scratch_read", "scratch_write", "script_write", "subagent_start", "task_add", "task_plan", "task_query", "task_update", "upstream_request", "worker_kill", "worker_list", "worker_request", "worker_request_cancel", "worker_tail",
 ];
 
@@ -83,7 +84,7 @@ describe("the lead's tool list", () => {
       gh: {} as any, subagents: {} as any, onOwnerReply: () => {},
     };
     expect(buildTools(ctx).map((t) => t.name).sort()).toEqual(
-      ["config_read", "contributor_class", "dispatch_wake", "gh", "matrix_read", "matrix_send", "memory_read", "memory_search", "memory_write", "owner_confirm", "schedule_add", "schedule_list", "schedule_remove", "scratch_read", "scratch_write", "script_write", "subagent_start", "task_add", "task_plan", "task_query", "task_update"],
+      ["config_read", "contributor_class", "dispatch_wake", "gh", "instruction_close", "matrix_read", "matrix_send", "memory_read", "memory_search", "memory_write", "owner_confirm", "schedule_add", "schedule_list", "schedule_remove", "scratch_read", "scratch_write", "script_write", "subagent_start", "task_add", "task_plan", "task_query", "task_update"],
     );
   });
 });
@@ -1061,5 +1062,58 @@ describe("the owner-ask guard does not refuse reports (#185)", () => {
     // the same sha next to the other PR is a stale head and is refused
     const stale = await send(ctx, "org/repo#86 at adeeb0185 is ready for your merge");
     expect(stale.content[0].text).toMatch(/not sent: .*#86's head is 32999cf635/);
+  });
+});
+
+
+describe("contributor_class calls the client on its object (#186)", () => {
+  const ctxWith = (gh: any) => {
+    const cfg = loadConfig(makeConfigDir());
+    const root = tmp();
+    const memory = new Memory(root);
+    memory.init();
+    const ctx: ToolContext = { cfg, memory, ledger: new Ledger(root), matrix: new FakeMatrix(), threadLog: new ThreadLog(tmp()), clock: systemClock, runId: "r", scratchDir: tmp(), gh, subagents: {} as any, onOwnerReply: () => {} };
+    return ctx;
+  };
+  it("classifies with the real client instead of failing on an undefined this", async () => {
+    const ctx = ctxWith(new GhCli(1000, async () => ""));
+    const out = await buildTools(ctx).find((t) => t.name === "contributor_class")!.execute("id", { repo: "org/repo", login: "shinaoka" });
+    expect((out.content[0] as any).text).toContain("owner");
+  });
+  it("names the failed lookup when the client throws: a broken lookup is not an outside contributor", async () => {
+    const ctx = ctxWith({ contributorClass: async () => { throw new Error("boom"); } });
+    await expect(buildTools(ctx).find((t) => t.name === "contributor_class")!.execute("id", { repo: "org/repo", login: "x" })).rejects.toThrow(/contributor_class could not read org\/repo for x: boom.*not a classification of the login as outside/);
+  });
+});
+
+describe("owner instructions that are over are resolved and closed (#187)", () => {
+  it("instruction_close closes an instruction with its reason", async () => {
+    const ctx = leadCtx();
+    ctx.memory.appendJsonl("instructions.jsonl", { event_id: "$i1", time: "2026-12-16T00:00:00Z", body: "do it", status: "open" });
+    const out = await callTool(ctx, "instruction_close", { instruction: "$i1", reason: "already done on 12-15" });
+    expect(out.content[0].text).toContain("closed $i1");
+    const i = ctx.memory.instructions().find((x) => x.event_id === "$i1")!;
+    expect([i.status, i.note]).toEqual(["closed", "already done on 12-15"]);
+    await expect(callTool(ctx, "instruction_close", { instruction: "$nope", reason: "x" })).rejects.toThrow(/no such instruction/);
+  });
+
+  it("refuses to relay an owner instruction older than the threshold whose PRs are already merged", async () => {
+    const cfg = loadConfig(makeConfigDir());
+    const root = tmp();
+    const memory = new Memory(root);
+    memory.init();
+    const gh = new FakeGh();
+    gh.prs.set(5, { number: 5, state: "merged", headSha: "abc1234", title: "t", url: "u", draft: false, author: "a", labels: [], reviewDecision: "", checks: "success", comments: 0, updatedAt: "2026-12-16T00:00:00Z" } as any);
+    memory.appendJsonl("instructions.jsonl", { event_id: "$old", time: new Date(Date.now() - 48 * 3_600_000).toISOString(), body: "org/repo#5 is approved: merge it", status: "open" });
+    const ctx: ToolContext = { cfg, memory, ledger: new Ledger(root), matrix: new FakeMatrix(), threadLog: new ThreadLog(tmp()), clock: systemClock, runId: "r", scratchDir: tmp(), gh, subagents: {} as any, onOwnerReply: () => {} };
+    const send = buildTools(ctx).find((t) => t.name === "matrix_send")!;
+    const out = await send.execute("id", { room: "work", relayed_from: "$old", body: "the owner says: merge #5", mentions: [] });
+    expect((out.content[0] as any).text).toMatch(/^not sent: .*older than 24h.*org\/repo#5 is merged/);
+    expect((ctx.matrix as FakeMatrix).sent).toHaveLength(0);
+    // a fresh instruction, or one naming nothing finished, is relayed
+    memory.appendJsonl("instructions.jsonl", { event_id: "$fresh", time: new Date().toISOString(), body: "org/repo#5 is approved", status: "open" });
+    const fresh = await send.execute("id", { room: "work", relayed_from: "$fresh", body: "the owner says: merge #5", mentions: [] });
+    expect((fresh.content[0] as any).text).toMatch(/^sent /);
+    expect((ctx.matrix as FakeMatrix).sent).toHaveLength(1);
   });
 });

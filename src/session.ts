@@ -20,6 +20,7 @@ import { RequestBook, describeRequest, formatAnswer } from "./worker-requests.js
 import { systemPrompt } from "./prompt.js";
 import { costFnFor } from "./cost.js";
 import { formatIn } from "./time.js";
+import { DEFAULT_INSTRUCTION_STALE_HOURS, instructionAge, resolveInstructions } from "./instructions.js";
 import { InboundItem, RunOutcome, executeRun, mentionToRun } from "./run.js";
 import { CursorData, JsonState } from "./state.js";
 import { SubagentStarter, WorkerPort } from "./tools/context.js";
@@ -69,7 +70,7 @@ export const DISPATCH_LANE = "job:dispatch";
 /** History is read for the gist, not for the full report: a long message is clipped (the current items are not). */
 const clipHistory = (s: string, n = 400): string => (s.length > n ? `${s.slice(0, n)}… (${s.length} chars)` : s);
 
-export function buildContext(d: Pick<SessionDeps, "memory" | "ledger" | "threadLog" | "cursors">, thread: string | undefined, first: InboundItem[], room?: string, now: Date = new Date(), tz = "UTC", extra?: string): string {
+export function buildContext(d: Pick<SessionDeps, "memory" | "ledger" | "threadLog" | "cursors">, thread: string | undefined, first: InboundItem[], room?: string, now: Date = new Date(), tz = "UTC", extra?: string, staleHours: number = DEFAULT_INSTRUCTION_STALE_HOURS): string {
   const { memory, ledger } = d;
   const parts: string[] = [];
   const read = (f: string) => { try { return memory.read(f).trim(); } catch { return ""; } };
@@ -79,13 +80,19 @@ export function buildContext(d: Pick<SessionDeps, "memory" | "ledger" | "threadL
   if (handoff) parts.push(`# handoff.md\n\n${handoff}`);
   // One line per instruction, a title and a short summary: 408 `planned` entries with 160 characters each were ~72K of every
   // run's first message, and nothing closed them (issue #121). The full text is one tool call away.
+  // #187: an instruction whose plans all finished is resolved here; each line shows when the owner asked and its age, and
+  // one older than the threshold is flagged STALE (the relay of an old message is re-read against GitHub before it is sent).
+  resolveInstructions(memory, ledger, now);
   const open = memory.instructions().filter((i) => i.status === "open" || i.status === "planned");
   const OPEN_CAP = 20;
-  const line = (i: { event_id: string; status: string; body?: string }) => {
+  const ages = open.map((i) => instructionAge(i, now, staleHours));
+  const staleCount = ages.filter((a) => a.stale).length;
+  const line = (i: { event_id: string; status: string; body?: string; asked?: string; time: string }, a: { askedMs: number; hours: number; stale: boolean }) => {
     const one = String(i.body ?? "").replace(/\s+/g, " ").trim();
-    return `- ${i.event_id} [${i.status}] ${one.length > 100 ? `${one.slice(0, 100)}…` : one}`;
+    const asked = Number.isFinite(a.askedMs) ? formatIn(a.askedMs, tz).slice(0, 16) : "?";
+    return `- ${i.event_id} [${i.status}] asked ${asked} (${Math.round(a.hours)}h ago${a.stale ? ", STALE" : ""}) ${one.length > 100 ? `${one.slice(0, 100)}…` : one}`;
   };
-  parts.push(`# Open instructions (${open.length})\n${open.slice(0, OPEN_CAP).map(line).join("\n") || "(none)"}${open.length > OPEN_CAP ? `\n… ${open.length - OPEN_CAP} more: instruction_list` : ""}`);
+  parts.push(`# Open instructions (${open.length}${staleCount ? `, ${staleCount} stale > ${staleHours}h` : ""})\n${open.slice(0, OPEN_CAP).map((i, k) => line(i, ages[k])).join("\n") || "(none)"}${open.length > OPEN_CAP ? `\n… ${open.length - OPEN_CAP} more: instruction_list` : ""}`);
   // The open steps a run needs in front of it: what is moving, what waits on someone, and what is ready to start. A step
   // that still waits on its dependencies is in the ledger and one `task_query view=steps` away; listing all of them was 77%
   // of a lead's context on 2026-12-05 (19.8 KB of 25.6 KB) and every run re-sent it.
@@ -243,7 +250,7 @@ export function makeRunFn(d: SessionDeps): (lane: string, first: InboundItem[], 
       id, model: d.resolveModel(cfg.project.model), streamFn: d.streamFn, tools,
       systemPrompt: systemPrompt(cfg.project, cfg.rules, cfg.rulesHash, memoryText(d)),
       context: buildContext(d, thread, first, first.find((i) => i.roomId)?.roomId, d.clock(), cfg.project.timezone,
-        [lane === DISPATCH_LANE && d.requests ? dispatchContext(cfg.machines, d.requests, cfg.project.timezone, cfg.dispatchKinds) : "", d.portfolio ? portfolioText(d.portfolio()) : ""].filter(Boolean).join("\n\n") || undefined), first, inbox,
+        [lane === DISPATCH_LANE && d.requests ? dispatchContext(cfg.machines, d.requests, cfg.project.timezone, cfg.dispatchKinds) : "", d.portfolio ? portfolioText(d.portfolio()) : ""].filter(Boolean).join("\n\n") || undefined, cfg.project.stall.instructionStaleHours), first, inbox,
       idleMs: 0, // answer and end; with serial runs an idle conversation would hold the queue
       budget: { toolCalls: cfg.project.budget.toolCallsPerMessage, toolMs: cfg.project.budget.toolSecondsPerMessage * 1000 },
       requireAck: first.some((i) => i.kind === "owner"),

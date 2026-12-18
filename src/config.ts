@@ -116,7 +116,7 @@ export interface ProjectConfig {
   /** Hand over when the context reaches this fraction of the model's window. */
   handoverFraction: number;
   idleMinutes: number;
-  stall: { activeSilentHours: number; prReadyHours: number; ciRedHours: number; instructionMinutes: number; parkMaxDays?: number };
+  stall: { activeSilentHours: number; prReadyHours: number; ciRedHours: number; instructionMinutes: number; parkMaxDays?: number; instructionStaleHours?: number };
   /** Logins counted as `member` by github-patrol. Empty: the repository owner. */
   /** The bot is the deployment's own GitHub App login (the App slug, without `[bot]`): its PRs are the swarm's own. */
   github: { members: string[]; /** The owner's GitHub login: a PR by anyone else is the owner's to merge. */ owner?: string; bot?: string };
@@ -418,6 +418,8 @@ export function parseProject(text: string): ProjectConfig {
       prReadyHours: t.stall?.pr_ready_hours ?? 6,
       ciRedHours: t.stall?.ci_red_hours ?? 1,
       instructionMinutes: t.stall?.instruction_minutes ?? 10,
+      // #187: older than this, an open instruction is flagged stale in the context and a relay of it is re-checked.
+      instructionStaleHours: t.stall?.instruction_stale_hours ?? 24,
     },
     github: { members: parseMembers(t.github?.members), ...(typeof t.github?.owner === "string" && t.github.owner ? { owner: t.github.owner } : {}), ...(typeof t.github?.bot === "string" && t.github.bot ? { bot: t.github.bot } : {}) },
     digestCron: t.digest?.schedule ?? "0 8 * * *",
