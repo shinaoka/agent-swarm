@@ -1127,9 +1127,11 @@ export function buildTools(ctx: ToolContext): AgentTool<any>[] {
   if (ctx.workers) tools.push(workerReportTool(ctx), ...workerTools({ ...ctx.workers, ledger: ctx.ledger }, dirname(dirname(ctx.memory.path("reports"))), ctx.gh, (repo) => trustedVerdictAuthors(ctx.cfg.project.github, hasOwnerToken(repo.split("/")[0]))));
   tools.push(dispatchWakeTool(ctx), contributorTool(ctx));
   if (ctx.requests) tools.push(...dispatchTools(ctx, ctx.requests));
-  // Starting a worker, killing one and answering a request belong to the dispatch lane: in a run woken by the owner (or a
-  // report) those tools are absent, so the run answers instead of disappearing into dispatch work.
-  if (ctx.lane !== DISPATCH_LANE) tools = tools.filter((t) => !["worker_spawn", "worker_kill", "dispatch_answer"].includes(t.name));
+  // Starting a worker and answering a request belong to the dispatch lane: in a run woken by the owner (or a report)
+  // those tools are absent, so the run answers instead of disappearing into dispatch work.
+  // #194: stopping a worker is not dispatching — an idle worker holding a slot must be stoppable from any run (the
+  // superagent could only kill from the dispatch lane, and a lead asking it to free a slot got nowhere).
+  if (ctx.lane !== DISPATCH_LANE) tools = tools.filter((t) => !["worker_spawn", "dispatch_answer"].includes(t.name));
   return tools;
 }
 
@@ -1917,7 +1919,7 @@ export function workerTools(w: WorkerPort & { ledger?: { workerRequests(): Array
       }),
     mk("worker_tail", "The current screen and recent scrollback of a worker.", Type.Object({ name: Type.String(), lines: opt(Type.Integer()) }), (a) => w.tail(a)),
     mk("worker_send", "Type into a worker, for a stuck prompt. Conversation goes through Matrix.", Type.Object({ name: Type.String(), text: Type.String() }), (a) => w.send(a)),
-    mk("worker_kill", "Stop a worker.", Type.Object({ name: Type.String() }), (a) => w.kill(a)),
+    mk("worker_kill", "Stop one of your workers (free its slot now): an idle worker whose turn ended or whose step is closed, dropped or needs_owner. Unpushed work in its slot is lost. Available from any run, not only the dispatch lane (#194).", Type.Object({ name: Type.String() }), (a) => w.kill(a)),
   ];
 }
 

@@ -1169,3 +1169,30 @@ describe("a lead writes into a job thread it only has answers in (#191)", () => 
     expect(bad).toContain("$jobroot"); // names a thread it may use
   });
 });
+
+describe("an idle worker can be stopped from any run (#194)", () => {
+  it("the superagent has worker_kill outside the dispatch lane; spawning stays in it", () => {
+    const cfg = loadConfig(makeConfigDir());
+    const root = tmp(); const memory = new Memory(root); memory.init();
+    const workers = { list: async () => "", spawn: async () => "started", tail: async () => "", send: async () => "", kill: async () => "killed w1" } as any;
+    const ctx: ToolContext = { cfg, memory, ledger: new Ledger(root), matrix: new FakeMatrix(), threadLog: new ThreadLog(tmp()), clock: systemClock, runId: "r", scratchDir: tmp(), gh: {} as any, subagents: {} as any, onOwnerReply: () => {}, workers };
+    const names = buildTools(ctx).map((t) => t.name);
+    expect(names).toContain("worker_kill");
+    expect(names).not.toContain("worker_spawn");
+    expect(names).not.toContain("dispatch_answer");
+    const dispatch = buildTools({ ...ctx, lane: DISPATCH_LANE } as ToolContext).map((t) => t.name);
+    expect(dispatch).toContain("worker_kill");
+    expect(dispatch).toContain("worker_spawn");
+  });
+
+  it("an owner-woken run calls worker_kill and the dispatcher kills the superagent's worker", async () => {
+    const calls: string[] = [];
+    const cfg = loadConfig(makeConfigDir());
+    const root = tmp(); const memory = new Memory(root); memory.init();
+    const workers = { list: async () => "", spawn: async () => "", tail: async () => "", send: async () => "", kill: async (a: any) => { calls.push(a.name); return `killed ${a.name}`; } } as any;
+    const ctx: ToolContext = { cfg, memory, ledger: new Ledger(root), matrix: new FakeMatrix(), threadLog: new ThreadLog(tmp()), clock: systemClock, runId: "r", scratchDir: tmp(), gh: {} as any, subagents: {} as any, onOwnerReply: () => {}, workers };
+    const out = await buildTools(ctx).find((t) => t.name === "worker_kill")!.execute("id", { name: "evo-w4" });
+    expect((out.content[0] as any).text).toContain("killed evo-w4");
+    expect(calls).toEqual(["evo-w4"]);
+  });
+});

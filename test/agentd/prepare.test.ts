@@ -295,7 +295,8 @@ describe("mirror and clone", () => {
     expect(md).toContain("checked out in this directory");
     expect(md).toContain("`repo-a/` is org/repo-a");
     expect(md).toContain(r.clones[0].sha.slice(0, 12));
-    expect(md).toContain("gh` is logged in on this machine");
+    expect(md).toContain("GitHub App installation token");
+    expect(md).toContain("gh-preflight");
   });
 });
 
@@ -546,10 +547,15 @@ describe("the slot's gh refuses a merge or an approval (#158)", () => {
     writeFileSync(join(bin, "gh"), GH_WRAPPER, { mode: 0o755 });
     writeFileSync(join(fake, "gh"), "#!/bin/sh\necho REAL \"$@\"\n", { mode: 0o755 });
     const homeDir = join(dir, "home");
-    mkdirSync(homeDir, { recursive: true });
+    mkdirSync(join(homeDir, ".config", "agent-swarm"), { recursive: true });
+    // #196: a slot with a token (an owner for which the App is installed); HOME is a temp dir so the merge audit stays out of
+    // the real host's work/audit.
+    writeFileSync(join(homeDir, ".config", "agent-swarm", "gh-app-token-o"), "ghs_test_o\n");
+    writeFileSync(join(homeDir, ".config", "agent-swarm", "gh-app-token-org"), "ghs_test_org\n");
     try {
-      // HOME is a temp dir: the wrapper's merge audit must not land in the real host's work/audit during tests.
-      return { out: execFileSync("/bin/sh", [join(bin, "gh"), ...args], { env: { ...process.env, HOME: homeDir, PATH: `${bin}:${fake}:/usr/bin:/bin` }, encoding: "utf8" }), err: "" };
+      // cwd is the temp dir (not a git checkout): otherwise the wrapper reads this repository's origin (a real github remote)
+      // as the repository the command is about, which no test token matches.
+      return { out: execFileSync("/bin/sh", [join(bin, "gh"), ...args], { cwd: dir, env: { ...process.env, HOME: homeDir, PATH: `${bin}:${fake}:/usr/bin:/bin` }, encoding: "utf8" }), err: "" };
     } catch (e: any) {
       return { out: String(e.stdout ?? ""), err: String(e.stderr ?? "") };
     }
@@ -628,8 +634,14 @@ esac
 echo REAL "$@"
 `);
     chmodSync(join(fake, "gh"), 0o755);
+    const homeDir = join(dir, "home");
+    mkdirSync(join(homeDir, ".config", "agent-swarm"), { recursive: true });
+    writeFileSync(join(homeDir, ".config", "agent-swarm", "gh-app-token-org"), "ghs_test_org\n");
+    writeFileSync(join(homeDir, ".config", "agent-swarm", "gh-app-token-o"), "ghs_test_o\n");
     try {
-      return { out: execFileSync("/bin/sh", [join(bin, "gh"), ...args], { env: { ...process.env, PATH: `${bin}:${fake}:/usr/bin:/bin` }, encoding: "utf8" }), err: "" };
+      // cwd is the temp dir (not a git checkout): otherwise the wrapper reads this repository's origin (a real github remote)
+      // as the repository the command is about, which no test token matches.
+      return { out: execFileSync("/bin/sh", [join(bin, "gh"), ...args], { cwd: dir, env: { ...process.env, HOME: homeDir, PATH: `${bin}:${fake}:/usr/bin:/bin` }, encoding: "utf8" }), err: "" };
     } catch (e: any) {
       return { out: String(e.stdout ?? ""), err: String(e.stderr ?? "") };
     }
@@ -684,9 +696,11 @@ describe("the slot's gh uses the App token for the repository's owner (#166)", (
     // an hour-old file is stale (the dispatcher refreshes every 20 minutes)
     const stale = runWith(["pr", "view", "1", "-R", "org/repo"], "ghs_old123", 61);
     expect(stale.out).not.toContain("ghs_old123");
-    // an owner with no token file falls back to the host's own login
+    // #196: an owner with no token file is refused with a plain message, never handed to the host's personal login
     const none = runWith(["pr", "view", "1", "-R", "other/repo"], "ghs_fresh123");
-    expect(none.out).not.toContain("ghs_fresh123");
+    expect(none.out).toBe("");
+    expect(none.err).toMatch(/no usable GitHub App installation token for other in this slot/);
+    expect(none.err).not.toContain("To get started with GitHub CLI");
   });
 });
 
@@ -729,11 +743,13 @@ describe("the slot has its own HOME and credentials, never the owner's gh login 
     expect(out).toContain(`HOME=${slotHome()}`);
     expect(out).toContain("TOKEN=ghs_abc123");
     expect(out).toContain(`CFG=${join(slotHome(), ".config", "gh")}`);
-    // a stale token: no token is passed, and nothing from the inherited environment or the owner's login is used
+    // a stale token: the wrapper refuses with a plain message and passes no token (nothing from the inherited environment
+    // or the owner's login is used; gh's generic "not logged in" never appears because gh is not run)
     utimesSync(join(slotHome(), ".config", "agent-swarm", "gh-app-token-org"), new Date(0), new Date(0));
     const stale = spawnSync("/bin/sh", [wrapper, "pr", "list", "-R", "org/repo"], { env, encoding: "utf8" });
-    expect(stale.stdout).toContain("TOKEN= ");
-    expect(stale.stderr).toContain("no fresh GitHub App installation token for org");
+    expect(stale.stdout).toBe("");
+    expect(stale.stderr).toContain("no usable GitHub App installation token for org");
+    expect(stale.stderr).not.toContain("To get started with GitHub CLI");
   });
   it("the git credential helper returns the App token for the repository's owner and nothing for another host or a stale token", () => {
     mkdirSync(join(home, ".config", "agent-swarm"), { recursive: true });
@@ -757,6 +773,9 @@ describe("the slot has its own HOME and credentials, never the owner's gh login 
 
 describe("a merge attempt from a slot leaves an audit line outside the slot (#188/#189)", () => {
   it("records gh pr merge and gh api merge attempts in the host's work/audit, with time, slot, route and argv", () => {
+    mkdirSync(join(home, ".config", "agent-swarm"), { recursive: true });
+    writeFileSync(join(home, ".config", "agent-swarm", "gh-app-token-tensor4all"), "ghs_t4\n");
+    writeFileSync(join(home, ".config", "agent-swarm", "gh-app-token-org"), "ghs_org\n");
     prep();
     const fake = join(tmp, "fakebin");
     mkdirSync(fake, { recursive: true });
@@ -802,5 +821,74 @@ describe("the slot gitconfig is not glued and the push credential is verified (#
     let err = "";
     try { prep(); } catch (e) { err = (e as Error).message; }
     expect(err).toMatch(/no GitHub App installation token for any of org/);
+  });
+});
+
+
+describe("the slot gh says plainly when its App token is absent, and gh auth works the slot way (#196)", () => {
+  const runSlot = (args: string[], tokens: Record<string, string>, cwd?: string) => {
+    const dir = mkdtempSync(join(tmpdir(), "slotgh196-"));
+    const bin = join(dir, "bin");
+    const fake = join(dir, "fake");
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(fake, { recursive: true });
+    mkdirSync(join(dir, "home", ".config", "agent-swarm"), { recursive: true });
+    writeFileSync(join(bin, "gh"), GH_WRAPPER, { mode: 0o755 });
+    writeFileSync(join(fake, "gh"), "#!/bin/sh\necho TOKEN=\"\${GH_TOKEN:-none}\" REAL \"$@\"\n", { mode: 0o755 });
+    for (const [owner, content] of Object.entries(tokens)) writeFileSync(join(dir, "home", ".config", "agent-swarm", `gh-app-token-${owner}`), content);
+    // default cwd: the temp dir, not this repository (a real github remote would resolve to its owner). spawnSync so stderr
+    // is read on success too (the wrapper warns when it cannot choose a token and still runs gh).
+    const r = spawnSync("/bin/sh", [join(bin, "gh"), ...args], { cwd: cwd ?? dir, env: { ...process.env, HOME: join(dir, "home"), PATH: `${bin}:${fake}:/usr/bin:/bin`, GH_TOKEN: "" } as any, encoding: "utf8" });
+    return { out: String(r.stdout ?? ""), err: String(r.stderr ?? "") };
+  };
+
+  it("an empty, malformed or stale token file is named as such — not gh's 'not logged in' text", () => {
+    const empty = runSlot(["pr", "view", "1", "-R", "org/repo"], { org: "\n" });
+    expect(empty.out).toBe("");
+    expect(empty.err).toMatch(/no usable GitHub App installation token for org in this slot \(missing, stale or malformed\)/);
+    expect(empty.err).toMatch(/not a login problem/);
+    expect(empty.err).not.toContain("To get started with GitHub CLI");
+    const bad = runSlot(["pr", "view", "1", "-R", "org/repo"], { org: "not-a-token\n" });
+    expect(bad.err).toMatch(/no usable GitHub App installation token for org/);
+  });
+
+  it("gh auth status shows the slot token, gh auth setup-git is a no-op, gh auth login is refused", () => {
+    const status = runSlot(["auth", "status"], { org: "ghs_abc123\n" });
+    expect(status.out).toContain("the slot's GitHub App installation token for org is available");
+    expect(status.out).toContain("no personal gh login");
+    const none = runSlot(["auth", "status"], {});
+    expect(none.err).toMatch(/no GitHub App token chosen/);
+    const setup = runSlot(["auth", "setup-git"], { org: "ghs_abc123\n" });
+    expect(setup.out).toContain("nothing to set up");
+    expect(setup.out).toContain(".agent/bin/git-credential");
+    const login = runSlot(["auth", "login"], { org: "ghs_abc123\n" });
+    expect(login.err).toMatch(/refused: a worker slot has no personal GitHub login/);
+  });
+
+  it("uses the slot's only fresh token when the command names no repository (but not when two owners' tokens are there)", () => {
+    const one = runSlot(["pr", "view", "1"], { org: "ghs_only\n" });
+    expect(one.out).toContain("TOKEN=ghs_only REAL pr view 1");
+    const two = runSlot(["pr", "view", "1"], { org: "ghs_a\n", other: "ghs_b\n" });
+    expect(two.out).toContain("TOKEN=none");
+    expect(two.err).toMatch(/no GitHub App token could be chosen/);
+  });
+
+  it("prepares gh-preflight: it prints the gh identity and whether git can reach origin", () => {
+    mkdirSync(join(home, ".config", "agent-swarm"), { recursive: true });
+    writeFileSync(join(home, ".config", "agent-swarm", "gh-app-token-org"), "ghs_abc123\n");
+    prep();
+    const bin = join(root, "s1", ".agent", "bin");
+    expect(existsSync(join(bin, "gh-preflight"))).toBe(true);
+    const fake = join(tmp, "fakebin");
+    mkdirSync(fake, { recursive: true });
+    writeFileSync(join(fake, "gh"), "#!/bin/sh\ncase \"$1 $2\" in \"api user\") echo agent-swarm-shinaoka[bot] ;; *) echo REAL \"$@\" ;; esac\n", { mode: 0o755 });
+    const clone = join(root, "s1", "repo-a");
+    const out = execFileSync("/bin/sh", [join(bin, "gh-preflight")], {
+      cwd: clone, encoding: "utf8",
+      env: { ...process.env, HOME: join(root, "s1", ".agent", "home"), GIT_CONFIG_GLOBAL: join(root, "s1", ".agent", "home", ".gitconfig"), GIT_CONFIG_NOSYSTEM: "1", PATH: `${bin}:${fake}:/usr/bin:/bin` },
+    });
+    expect(out).toContain("repo: ");
+    expect(out).toContain("gh identity: agent-swarm-shinaoka[bot]");
+    expect(out).toContain("git push credential: ok");
   });
 });

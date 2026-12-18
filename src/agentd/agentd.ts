@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { archiveSlotDir, execGit, prepareSlot, PrepareRefused, type Git } from "./prepare.js";
@@ -100,15 +100,22 @@ export class Agentd {
       // returned for this App on 2026-12-15, not only the 40-char one).
       if (typeof token !== "string" || !/^ghs_[A-Za-z0-9_.-]+$/.test(token)) continue;
       const f = join(dir, `gh-app-token-${owner.toLowerCase()}`);
-      writeFileSync(f, `${token}\n`, { mode: 0o600 });
-      chmodSync(f, 0o600);
+      // Atomic (#196): the wrapper may read the file while the dispatcher refreshes it; a truncate-then-write window
+      // used to hand an empty token to a running worker, which then reported gh's "not logged in".
+      const tmp = join(dir, `.gh-app-token-${owner.toLowerCase()}.${process.pid}.tmp`);
+      writeFileSync(tmp, `${token}\n`, { mode: 0o600 });
+      chmodSync(tmp, 0o600);
+      renameSync(tmp, f);
       // #189: the same token in each prepared slot's own HOME (the slot's gh reads only that one).
       try {
         for (const slot of readdirSync(join(this.d.home ?? homedir(), "projects", "workers"))) {
           const d = join(this.d.home ?? homedir(), "projects", "workers", slot, ".agent", "home", ".config", "agent-swarm");
           if (!existsSync(d)) continue;
-          writeFileSync(join(d, `gh-app-token-${owner.toLowerCase()}`), `${token}\n`, { mode: 0o600 });
-          chmodSync(join(d, `gh-app-token-${owner.toLowerCase()}`), 0o600);
+          const sf = join(d, `gh-app-token-${owner.toLowerCase()}`);
+          const stmp = join(d, `.gh-app-token-${owner.toLowerCase()}.${process.pid}.tmp`);
+          writeFileSync(stmp, `${token}\n`, { mode: 0o600 });
+          chmodSync(stmp, 0o600);
+          renameSync(stmp, sf);
         }
       } catch { /* a slot being prepared has no token dir yet; the next refresh covers it */ }
       n++;
