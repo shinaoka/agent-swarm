@@ -545,8 +545,11 @@ describe("the slot's gh refuses a merge or an approval (#158)", () => {
     mkdirSync(fake, { recursive: true });
     writeFileSync(join(bin, "gh"), GH_WRAPPER, { mode: 0o755 });
     writeFileSync(join(fake, "gh"), "#!/bin/sh\necho REAL \"$@\"\n", { mode: 0o755 });
+    const homeDir = join(dir, "home");
+    mkdirSync(homeDir, { recursive: true });
     try {
-      return { out: execFileSync("/bin/sh", [join(bin, "gh"), ...args], { env: { ...process.env, PATH: `${bin}:${fake}:/usr/bin:/bin` }, encoding: "utf8" }), err: "" };
+      // HOME is a temp dir: the wrapper's merge audit must not land in the real host's work/audit during tests.
+      return { out: execFileSync("/bin/sh", [join(bin, "gh"), ...args], { env: { ...process.env, HOME: homeDir, PATH: `${bin}:${fake}:/usr/bin:/bin` }, encoding: "utf8" }), err: "" };
     } catch (e: any) {
       return { out: String(e.stdout ?? ""), err: String(e.stderr ?? "") };
     }
@@ -562,6 +565,18 @@ describe("the slot's gh refuses a merge or an approval (#158)", () => {
     expect(runWrapper(["pr", "review", "1", "--approve"]).err).toContain("review-post");
     expect(runWrapper(["api", "repos/o/r/pulls/1/merge", "-X", "PUT"]).err).toContain("does not merge");
     expect(runWrapper(["api", "repos/o/r/pulls/1/reviews", "-f", "event=APPROVE"]).err).toContain("review-post");
+  });
+  it("refuses GraphQL mergePullRequest and enablePullRequestAutoMerge, inline and from a query file (#189)", () => {
+    expect(runWrapper(["api", "graphql", "-f", "query=mutation { mergePullRequest(input:{pullRequestId:\"x\"}) { pullRequest { id } } }"]).err).toContain("does not merge");
+    expect(runWrapper(["api", "graphql", "-f", "query=mutation { enablePullRequestAutoMerge(input:{pullRequestId:\"x\"}) { pullRequest { id } } }"]).err).toContain("does not merge");
+    const q = join(mkdtempSync(join(tmpdir(), "slotq-")), "merge.graphql");
+    writeFileSync(q, "mutation { mergePullRequest(input:{pullRequestId:\"x\"}) { pullRequest { id } } }\n");
+    expect(runWrapper(["api", "graphql", "-F", `query=@${q}`]).err).toContain("does not merge");
+    expect(runWrapper(["api", "graphql", "--input", q]).err).toContain("does not merge");
+    // a read-only GraphQL query passes through; a query on stdin is refused (it cannot be inspected)
+    expect(runWrapper(["api", "graphql", "-f", "query={viewer{login}}"]).out).toContain("REAL api graphql");
+    expect(runWrapper(["api", "graphql", "--input", "-"]).err).toContain("GraphQL query from stdin");
+    expect(runWrapper(["api", "graphql", "-F", "query=@-"]).err).toContain("GraphQL query from stdin");
   });
 });
 

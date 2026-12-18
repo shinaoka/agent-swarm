@@ -199,6 +199,40 @@ case "$1 $2" in
       fi
     fi ;;
   "api "*)
+    # #189 (owner decision, 2026-12-18): refuse every merge path, not only 'gh pr merge' and the REST merge URLs — the
+    # GraphQL mutations mergePullRequest and enablePullRequestAutoMerge too. The args and any file they name
+    # (query=@file, -f/-F/--field/--raw-field/--input file) are scanned; a query fed over stdin is the stopgap's limit.
+    scan=$(printf '%s\n' "$@")
+    prev_scan=""
+    for a in "$@"; do
+      case "$a" in
+        @*) f=\${a#@}; [ -f "$f" ] && scan="$scan
+$(cat "$f")" ;;
+        *=@*) f=\${a#*=@}; [ -f "$f" ] && scan="$scan
+$(cat "$f")" ;;
+      esac
+      case "$prev_scan" in -f|--field|-F|--raw-field|--input)
+        f=$a; case "$f" in @*) f=\${f#@} ;; esac
+        [ -f "$f" ] && scan="$scan
+$(cat "$f")" ;;
+      esac
+      prev_scan=$a
+    done
+    if printf '%s' "$scan" | grep -qiE 'mergePullRequest|enablePullRequestAutoMerge'; then
+      audit_merge gh-graphql-merge "$@"
+      echo "refused: a worker does not merge a PR from its slot (gh api GraphQL mergePullRequest / enablePullRequestAutoMerge): the lead merges with pr_merge after the verdict and the checks." >&2
+      exit 1
+    fi
+    # A GraphQL query fed on stdin cannot be inspected: refuse it in a slot (a merge could hide there).
+    if [ "\${2:-}" = "graphql" ]; then
+      for a in "$@"; do
+        case "$a" in -|@-|*=@-)
+          audit_merge gh-graphql-merge "$@"
+          echo "refused: a worker does not run a GraphQL query from stdin from its slot (it cannot be inspected; a merge could hide in it): write the query inline or in a file; merges are the lead's pr_merge." >&2
+          exit 1 ;;
+        esac
+      done
+    fi
     for a in "$@"; do
       case "$a" in *"/pulls/"*"/merge"|*"/merges"|*"/merges/"*)
         audit_merge gh-api-merge "$@"
