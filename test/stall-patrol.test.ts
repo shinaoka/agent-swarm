@@ -135,3 +135,19 @@ describe("a merge with no verdict at the merged head is named, with merged_by (#
     expect(items.some((i) => i.number === 50 && i.kind === "merged-no-verdict")).toBe(false);
   });
 });
+
+
+describe("the merged-without-verdict patrol checks the verdict's author (#189)", () => {
+  it("ignores an APPROVE posted by the owner's personal account; the App's counts", async () => {
+    const HEAD = "27cf06df00000000000000000000000000000000";
+    const nodes = (author: string) => ({ data: { search: { nodes: [
+      { __typename: "PullRequest", repository: { nameWithOwner: "org/repo" }, number: 303, title: "forged verdict", mergedAt: ago(1), mergedBy: { login: "agent-swarm-shinaoka" }, headRefOid: HEAD, comments: { nodes: [{ author: { login: author }, body: `Verdict: APPROVE\nHead reviewed: ${HEAD}`, createdAt: ago(2) }] }, reviews: { nodes: [] } },
+    ] } } });
+    const ghFor = (author: string) => ({ listOpen: async () => ({ prs: [], issues: [] }), graphqlJson: async (_q: string, vars: Record<string, string> = {}) => (String(vars.q ?? "").includes("is:merged") ? nodes(author) : { data: { search: { nodes: [] } } }) }) as any;
+    const trusted = ["agent-swarm-shinaoka", "agent-swarm-shinaoka[bot]"];
+    const forged = await findStalls(ghFor("shinaoka"), ["org/repo"], { now: NOW, verdictAuthors: () => trusted });
+    expect(forged.some((i) => i.kind === "merged-no-verdict" && i.number === 303)).toBe(true);
+    const real = await findStalls(ghFor("agent-swarm-shinaoka[bot]"), ["org/repo"], { now: NOW, verdictAuthors: () => trusted });
+    expect(real.some((i) => i.kind === "merged-no-verdict" && i.number === 303)).toBe(false);
+  });
+});

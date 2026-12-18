@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { verdictAtHead, verdictCheck, verdictHead, verdictKind } from "../src/verdicts.js";
+import { verdictAtHead, verdictAuthors, verdictCheck, verdictHead, verdictKind } from "../src/verdicts.js";
 
 const HEAD = "49ab34afea12bcdef0123456789abcdef01234567";
 
@@ -62,5 +62,28 @@ describe("a carried verdict names the head it carries from (#172)", () => {
     expect(verdictAtHead(HEAD, { comments: [{ author: "rev", body: `Verdict: APPROVE\nHead reviewed: ${HEAD}` }] })?.carry).toBeUndefined();
     // both markers are needed: a Carried from line alone is not a carry
     expect(verdictAtHead(HEAD, { comments: [{ author: "lead", body: `Verdict: APPROVE\nHead reviewed: ${HEAD}\nCarried from: 0123456789abcdef` }] })?.carry).toBeUndefined();
+  });
+});
+
+
+describe("a verdict must come from the swarm's own posting path (#189)", () => {
+  const HEAD = "27cf06df00000000000000000000000000000000";
+  const approve = `Verdict: APPROVE\nBlocking items: 0\nHead reviewed: ${HEAD}`;
+  it("with [github] bot configured only the App's comments and reviews count; a recorded verdict does", () => {
+    const trusted = verdictAuthors({ bot: "agent-swarm-shinaoka" });
+    expect(trusted).toEqual(["agent-swarm-shinaoka", "agent-swarm-shinaoka[bot]"]);
+    // the owner's personal account is exactly the token a worker could reach: its APPROVE is not a verdict
+    expect(verdictAtHead(HEAD, { comments: [{ author: "shinaoka", body: approve }], trusted })).toBeUndefined();
+    expect(verdictAtHead(HEAD, { comments: [{ author: "agent-swarm-shinaoka[bot]", body: approve }], trusted })).toMatchObject({ kind: "approve", source: "comment" });
+    expect(verdictAtHead(HEAD, { comments: [{ author: "agent-swarm-shinaoka", body: approve }], trusted })).toMatchObject({ kind: "approve" });
+    expect(verdictAtHead(HEAD, { reviews: [{ author: "shinaoka", commit: HEAD, state: "APPROVED" }], trusted })).toBeUndefined();
+    expect(verdictAtHead(HEAD, { reviews: [{ author: "agent-swarm-shinaoka[bot]", commit: HEAD, state: "APPROVED" }], trusted })).toMatchObject({ kind: "approve", source: "review" });
+    expect(verdictAtHead(HEAD, { recorded: [{ head: HEAD, by: "subagent:reviewer", verdict: "approve" }], trusted })).toMatchObject({ source: "ledger" });
+    // no bot configured: the project cannot verify, and the old behaviour (any author) stands
+    expect(verdictAuthors({})).toBeUndefined();
+    expect(verdictAtHead(HEAD, { comments: [{ author: "shinaoka", body: approve }] })).toMatchObject({ kind: "approve" });
+  });
+  it("verdict_authors extends the list (an App-less repository), and the slug is case-insensitive", () => {
+    expect(verdictAuthors({ bot: "Agent-Swarm-Shinaoka", verdictAuthors: ["Shinaoka"] })).toEqual(["shinaoka", "agent-swarm-shinaoka", "agent-swarm-shinaoka[bot]"]);
   });
 });

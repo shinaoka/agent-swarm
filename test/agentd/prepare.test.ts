@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { renameSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { main } from "../../src/agentd/main.js";
-import { execGit, prepareSlot, PrepareRefused, type Git, stripBuildDirs, GH_WRAPPER, KILLER_WRAPPER } from "../../src/agentd/prepare.js";
+import { execGit, prepareSlot, PrepareRefused, type Git, stripBuildDirs, GH_WRAPPER, GIT_CREDENTIAL, KILLER_WRAPPER, stripCredentialSections } from "../../src/agentd/prepare.js";
 import { parseWorkers } from "../../src/agentd/workers.js";
 import { FakeTmux } from "./fake-tmux.js";
 
@@ -672,5 +672,94 @@ describe("the slot's gh uses the App token for the repository's owner (#166)", (
     // an owner with no token file falls back to the host's own login
     const none = runWith(["pr", "view", "1", "-R", "other/repo"], "ghs_fresh123");
     expect(none.out).not.toContain("ghs_fresh123");
+  });
+});
+
+
+describe("the slot has its own HOME and credentials, never the owner's gh login (#189)", () => {
+  const slotHome = () => join(root, "s1", ".agent", "home");
+  it("copies the App tokens into the slot HOME and points git and gh there; the owner's credential helper is stripped", () => {
+    // the host has an App token and a personal gh login; the slot gets the token, not the login
+    mkdirSync(join(home, ".config", "agent-swarm"), { recursive: true });
+    mkdirSync(join(home, ".config", "gh"), { recursive: true });
+    writeFileSync(join(home, ".config", "agent-swarm", "gh-app-token-org"), "ghs_abc123\n", { mode: 0o600 });
+    writeFileSync(join(home, ".config", "agent-swarm", "secrets.env"), "GH_TOKEN=personal\nOLLAMA_API_KEY=keep\n");
+    writeFileSync(join(home, ".config", "gh", "hosts.yml"), "github.com:\n  oauth_token: gho_personal\n");
+    writeFileSync(join(home, ".gitconfig"), "[user]\n\tname = Hiroshi\n\temail = h@example.invalid\n[credential \"https://github.com\"]\n\thelper = !gh auth git-credential\n[alias]\n\tst = status\n");
+    prep();
+    expect(existsSync(join(slotHome(), ".config", "gh"))).toBe(false);
+    expect(existsSync(join(slotHome(), ".config", "agent-swarm", "secrets.env"))).toBe(false);
+    expect(readFileSync(join(slotHome(), ".config", "agent-swarm", "gh-app-token-org"), "utf8")).toBe("ghs_abc123\n");
+    expect(statSync(join(slotHome(), ".config", "agent-swarm", "gh-app-token-org")).mode & 0o777).toBe(0o600);
+    const env = JSON.parse(readFileSync(join(root, "s1", ".agent", "env.json"), "utf8"));
+    expect(env.GIT_CONFIG_GLOBAL).toBe(join(slotHome(), ".gitconfig"));
+    expect(env.GIT_CONFIG_NOSYSTEM).toBe("1");
+    expect(env.GH_CONFIG_DIR).toBe(join(slotHome(), ".config", "gh"));
+    const gitconfig = readFileSync(join(slotHome(), ".gitconfig"), "utf8");
+    expect(gitconfig).toContain("name = Hiroshi"); // the rest of the owner's git config is kept
+    expect(gitconfig).not.toContain("gh auth git-credential"); // the personal credential helper is not
+    expect(gitconfig).toContain(join(root, "s1", ".agent", "bin", "git-credential"));
+    expect(stripCredentialSections("[user]\n\tname = X\n[credential \"https://github.com\"]\n\thelper = store\n[alias]\n\tco = checkout\n")).toBe("[user]\n\tname = X\n[alias]\n\tco = checkout\n");
+  });
+  it("the wrapper runs gh in the slot HOME with the App token only, and warns instead of falling back to the personal login", () => {
+    mkdirSync(join(home, ".config", "agent-swarm"), { recursive: true });
+    writeFileSync(join(home, ".config", "agent-swarm", "gh-app-token-org"), "ghs_abc123\n");
+    prep();
+    const fake = join(tmp, "fakebin");
+    mkdirSync(fake, { recursive: true });
+    writeFileSync(join(fake, "gh"), "#!/bin/sh\necho HOME=\"$HOME\" TOKEN=\"\${GH_TOKEN:-}\" CFG=\"\${GH_CONFIG_DIR:-}\"\n", { mode: 0o755 });
+    const wrapper = join(root, "s1", ".agent", "bin", "gh");
+    const env = { ...process.env, PATH: `${join(root, "s1", ".agent", "bin")}:${fake}:/usr/bin:/bin`, HOME: home, GH_TOKEN: "inherited-personal", GH_CONFIG_DIR: join(home, ".config", "gh") };
+    const out = (spawnSync("/bin/sh", [wrapper, "pr", "list", "-R", "org/repo"], { env, encoding: "utf8" }).stdout ?? "").trim();
+    expect(out).toContain(`HOME=${slotHome()}`);
+    expect(out).toContain("TOKEN=ghs_abc123");
+    expect(out).toContain(`CFG=${join(slotHome(), ".config", "gh")}`);
+    // a stale token: no token is passed, and nothing from the inherited environment or the owner's login is used
+    utimesSync(join(slotHome(), ".config", "agent-swarm", "gh-app-token-org"), new Date(0), new Date(0));
+    const stale = spawnSync("/bin/sh", [wrapper, "pr", "list", "-R", "org/repo"], { env, encoding: "utf8" });
+    expect(stale.stdout).toContain("TOKEN= ");
+    expect(stale.stderr).toContain("no fresh GitHub App installation token for org");
+  });
+  it("the git credential helper returns the App token for the repository's owner and nothing for another host or a stale token", () => {
+    mkdirSync(join(home, ".config", "agent-swarm"), { recursive: true });
+    writeFileSync(join(home, ".config", "agent-swarm", "gh-app-token-org"), "ghs_abc123\n");
+    prep();
+    const helper = join(root, "s1", ".agent", "bin", "git-credential");
+    writeFileSync(helper, GIT_CREDENTIAL, { mode: 0o755 });
+    const ask = (input: string) => spawnSync("/bin/sh", [helper], { input, encoding: "utf8" });
+    const ok = ask("protocol=https\nhost=github.com\npath=org/repo\n\n");
+    expect(ok.stdout).toBe("username=x-access-token\npassword=ghs_abc123\n");
+    expect(ask("protocol=https\nhost=gitlab.com\npath=org/repo\n\n").stdout).toBe("");
+    expect(ask("protocol=http\nhost=github.com\npath=org/repo\n\n").stdout).toBe("");
+    utimesSync(join(slotHome(), ".config", "agent-swarm", "gh-app-token-org"), new Date(0), new Date(0));
+    const stale = ask("protocol=https\nhost=github.com\npath=org/repo\n\n");
+    expect(stale.stdout).toBe("");
+    expect(stale.status).not.toBe(0);
+    expect(stale.stderr).toContain("stale");
+  });
+});
+
+
+describe("a merge attempt from a slot leaves an audit line outside the slot (#188/#189)", () => {
+  it("records gh pr merge and gh api merge attempts in the host's work/audit, with time, slot, route and argv", () => {
+    prep();
+    const fake = join(tmp, "fakebin");
+    mkdirSync(fake, { recursive: true });
+    writeFileSync(join(fake, "gh"), "#!/bin/sh\necho REAL \"$@\"\n", { mode: 0o755 });
+    const wrapper = join(root, "s1", ".agent", "bin", "gh");
+    const env = { ...process.env, PATH: `${join(root, "s1", ".agent", "bin")}:${fake}:/usr/bin:/bin`, HOME: home };
+    spawnSync("/bin/sh", [wrapper, "pr", "merge", "303", "-R", "tensor4all/colmat-benchmark"], { env, encoding: "utf8" });
+    spawnSync("/bin/sh", [wrapper, "api", "repos/tensor4all/colmat-benchmark/pulls/303/merge", "-X", "PUT"], { env, encoding: "utf8" });
+    const file = join(home, "work", "audit", "merge-attempts.jsonl");
+    expect(existsSync(file)).toBe(true);
+    const lines = readFileSync(file, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toMatchObject({ slot: "s1", route: "gh-pr-merge", result: "refused" });
+    expect(lines[0].at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+    expect(lines[0].argv).toContain("pr merge 303 -R tensor4all/colmat-benchmark");
+    expect(lines[1]).toMatchObject({ route: "gh-api-merge" });
+    // the audit survives a prepare of the slot (it is outside the slot)
+    prep();
+    expect(readFileSync(file, "utf8").trim().split("\n")).toHaveLength(2);
   });
 });

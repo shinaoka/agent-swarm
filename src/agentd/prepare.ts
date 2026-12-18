@@ -100,9 +100,27 @@ done
 IFS='
 '
 [ -n "$real" ] || { echo "gh: not found on PATH" >&2; exit 127; }
-# #166: use the GitHub App's installation token for the repository's owner when the dispatcher has planted a fresh one
-# (refreshed every 20 minutes; a file older than 55 minutes is stale). It is separate from the personal account's quota;
-# an owner without a token (an App that is not installed there) falls back to the host's own gh login.
+# #189: the slot's gh keeps its own HOME (<slot>/.agent/home), which has no ~/.config/gh and no ~/.git-credentials: the
+# owner's personal gh login is not reachable from here. #166: the GitHub App's installation token for the repository's
+# owner, planted in that HOME and refreshed every 20 minutes (older than 55 minutes is stale); it is the only credential
+# this wrapper uses, and an owner without one gets no auth rather than the host's personal login.
+host_home="$HOME"
+slot_dir=$(cd "$(dirname "$self_dir")/.." 2>/dev/null && pwd || true)
+slot_home="$slot_dir/.agent/home"
+# #188/#189: a merge attempt from a slot leaves one JSON line outside the slot (the host's work/audit, kept across prepares):
+# time, slot, route and argv; refused or not. The audit says an attempt was made even when the command is refused.
+audit_merge() {
+  ad="$host_home/work/audit"
+  mkdir -p "$ad" 2>/dev/null || true
+  slot_name=$(basename "\${slot_dir:-unknown}" 2>/dev/null || echo unknown)
+  audit_args=$(printf '%s' "$*" | tr '\n\r\t' '   ' | tr -d '"\\' | cut -c1-400)
+  printf '{"at":"%s","slot":"%s","route":"%s","argv":"%s","result":"refused"}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$slot_name" "$1" "$audit_args" >> "$ad/merge-attempts.jsonl" 2>/dev/null || true
+}
+if [ -n "$slot_dir" ] && [ -d "$slot_home" ]; then
+  HOME="$slot_home"; export HOME
+  GH_CONFIG_DIR="$slot_home/.config/gh"; export GH_CONFIG_DIR
+fi
+unset GH_TOKEN GITHUB_TOKEN
 owner=""; repo_arg=""; prev=""
 for a in "$@"; do
   case "$a" in --repo=*|-R=*) repo_arg=\${a#*=} ;; esac
@@ -120,14 +138,17 @@ fi
 if [ -z "$owner" ]; then
   case "$*" in *"repos/"*) owner=$(printf '%s' "$*" | sed -n 's|.*repos/\\([^/ ]*\\)/.*|\\1|p' | head -1) ;; esac
 fi
-if [ -n "$owner" ] && [ -z "\${GH_TOKEN:-}" ]; then
+if [ -n "$owner" ]; then
   tf="$HOME/.config/agent-swarm/gh-app-token-$(printf '%s' "$owner" | tr 'A-Z' 'a-z')"
   if [ -f "$tf" ] && [ -n "$(find "$tf" -mmin -55 2>/dev/null || true)" ]; then
     GH_TOKEN=$(head -n 1 "$tf"); GITHUB_TOKEN=$GH_TOKEN; export GH_TOKEN GITHUB_TOKEN
+  else
+    echo "gh: no fresh GitHub App installation token for $owner in this slot; the owner's personal gh login is not used" >&2
   fi
 fi
 case "$1 $2" in
   "pr merge")
+    audit_merge gh-pr-merge "$@"
     echo "refused: a worker does not merge a PR from its slot: the lead merges with pr_merge after the cross-provider verdict, the required checks and (where the repository requires it) the owner's go-ahead. Reply to the lead in the job thread and let it merge." >&2
     exit 1 ;;
   "pr review")
@@ -180,6 +201,7 @@ case "$1 $2" in
   "api "*)
     for a in "$@"; do
       case "$a" in *"/pulls/"*"/merge"|*"/merges"|*"/merges/"*)
+        audit_merge gh-api-merge "$@"
         echo "refused: a worker does not merge a PR from its slot (gh api merge): the lead merges with pr_merge after the verdict and the checks." >&2
         exit 1 ;;
       esac
@@ -195,6 +217,34 @@ case "$1 $2" in
     esac ;;
 esac
 exec "$real" "$@"
+`;
+
+/**
+ * The slot's git credential helper (#189): the GitHub App installation token for the repository's owner, read from the
+ * slot's own HOME. The slot's gitconfig (GIT_CONFIG_GLOBAL) resets the owner's credential helpers, so `git push` cannot
+ * pick up the personal login from ~/.config/gh or ~/.git-credentials.
+ */
+export const GIT_CREDENTIAL = `#!/bin/sh
+# git credential helper for a worker slot (#189): App installation token only, for the repository's owner.
+set -eu
+slot_dir=$(cd "$(dirname "$0")/../.." && pwd)
+protocol=""; host=""; path=""
+while IFS= read -r line; do
+  case "$line" in
+    protocol=*) protocol=\${line#protocol=} ;;
+    host=*) host=\${line#host=} ;;
+    path=*) path=\${line#path=} ;;
+    "") break ;;
+  esac
+done
+[ "$protocol" = "https" ] || exit 0
+case "$host" in github.com|www.github.com) ;; *) exit 0 ;; esac
+owner=\${path%%/*}
+case "$owner" in ""|*[!A-Za-z0-9_.-]*) exit 0 ;; esac
+tf="$slot_dir/.agent/home/.config/agent-swarm/gh-app-token-$(printf '%s' "$owner" | tr 'A-Z' 'a-z')"
+[ -f "$tf" ] || { echo "git: no GitHub App installation token for $owner in this slot (the owner's personal login is not used)" >&2; exit 1; }
+[ -n "$(find "$tf" -mmin -55 2>/dev/null || true)" ] || { echo "git: the GitHub App installation token for $owner is stale" >&2; exit 1; }
+printf 'username=x-access-token\npassword=%s\n' "$(head -n 1 "$tf")"
 `;
 
 /**
@@ -251,7 +301,7 @@ const JOB_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 // dots only — that is a path traversal, and it is refused separately below (#142).
 const REPO_RE = /^([A-Za-z0-9][A-Za-z0-9_.-]*)\/(?!\.+$)([A-Za-z0-9_.-]+)$/;
 /** What `prepare` itself writes into `<slot>/.agent`. */
-const AGENT_OWN = new Set(["facts", "env.json", "job.json", "runner.json", "bin", "lock"]);
+const AGENT_OWN = new Set(["facts", "env.json", "job.json", "runner.json", "bin", "lock", "home"]);
 /** Ignored paths that are build products, not work. */
 const IGNORED_OK = /(^|\/)(target|node_modules)\//;
 
@@ -265,8 +315,8 @@ function isOwn(dir: string, name: string): boolean {
     return readdirSync(p).every((e) => {
       if (!AGENT_OWN.has(e)) return false;
       const s2 = lstatSync(join(p, e));
-      // `facts` and `bin` are directories prepare writes; everything else is one of its files
-      return e === "facts" || e === "bin" ? s2.isDirectory() : s2.isFile();
+      // `facts`, `bin` and `home` are directories prepare writes; everything else is one of its files
+      return e === "facts" || e === "bin" || e === "home" ? s2.isDirectory() : s2.isFile();
     });
   }
   return false;
@@ -474,6 +524,34 @@ export function prepareSlot(i: PrepareInput): PrepareResult {
   // Sharing compiled crates between slots and machines is kache's job (rustc wrapper), not a shared target directory's.
   const env: Record<string, string> = {};
   mkdirSync(join(dir, ".agent"), { recursive: true });
+  // #189: the slot's own HOME (no .config/gh, no .git-credentials, no .gitconfig of the owner), its App installation tokens,
+  // and a gitconfig that resets the owner's credential helpers. GIT_CONFIG_GLOBAL and GH_CONFIG_DIR point the worker's git
+  // and gh at these; the model CLIs keep the host HOME. Slots run as the same OS user, so this closes the default lookup
+  // paths, not the absolute paths (a worker that names /home/shinaoka/.config/gh can still read it: that is #164).
+  const hostHome = dirname(dirname(resolve(i.root)));
+  const slotHome = join(dir, ".agent", "home");
+  mkdirSync(slotHome, { recursive: true, mode: 0o700 });
+  const slotTokens = join(slotHome, ".config", "agent-swarm");
+  mkdirSync(slotTokens, { recursive: true, mode: 0o700 });
+  try {
+    const from = join(hostHome, ".config", "agent-swarm");
+    for (const f of readdirSync(from)) {
+      if (!/^gh-app-token-[A-Za-z0-9_.-]+$/.test(f)) continue;
+      writeFileSync(join(slotTokens, f), readFileSync(join(from, f)), { mode: 0o600 });
+      chmodSync(join(slotTokens, f), 0o600);
+    }
+  } catch { /* no tokens on this host yet: the wrapper fails closed until agentd tokens plants them */ }
+  const slotGitconfig = join(slotHome, ".gitconfig");
+  try {
+    const src = join(hostHome, ".gitconfig");
+    const hostText = existsSync(src) ? readFileSync(src, "utf8") : "";
+    // Copy the host's git config (user.name/email, aliases) without its credential helpers: the personal `gh auth
+    // git-credential` or `store` entries are what let a push use the owner's token.
+    writeFileSync(slotGitconfig, `${stripCredentialSections(hostText)}[credential]\n\thelper = ${join(dir, ".agent", "bin", "git-credential")}\n[credential "https://github.com"]\n\tuseHttpPath = true\n`);
+  } catch { /* an unreadable gitconfig leaves only the credential helper absent; git then fails closed */ }
+  env.GIT_CONFIG_GLOBAL = slotGitconfig;
+  env.GIT_CONFIG_NOSYSTEM = "1";
+  env.GH_CONFIG_DIR = join(slotHome, ".config", "gh");
 
   const factsDir = copyFacts(i.facts, join(dir, ".agent", "facts"));
   writeFileSync(join(dir, ".agent", "env.json"), JSON.stringify(env, null, 2) + "\n");
@@ -492,6 +570,8 @@ export function prepareSlot(i: PrepareInput): PrepareResult {
     writeFileSync(join(dir, ".agent", "bin", "review-post"), REVIEW_POST, { mode: 0o755 });
     // The slot's `gh` comes first on PATH, so a merge or an approval from the slot is refused there (#158).
     writeFileSync(join(dir, ".agent", "bin", "gh"), GH_WRAPPER, { mode: 0o755 });
+    // #189: git push uses the App installation token, not the owner's personal credential helper.
+    writeFileSync(join(dir, ".agent", "bin", "git-credential"), GIT_CREDENTIAL, { mode: 0o755 });
     // #161 follow-up: a kill by user is refused in the slot; a specific pattern or pid passes.
     for (const k of ["pkill", "killall"]) writeFileSync(join(dir, ".agent", "bin", k), KILLER_WRAPPER, { mode: 0o755 });
     env.PATH = `${join(dir, ".agent", "bin")}:${process.env.PATH ?? "/usr/bin:/bin"}`;
@@ -499,6 +579,18 @@ export function prepareSlot(i: PrepareInput): PrepareResult {
   writeFileSync(join(dir, ".agent", "env.json"), JSON.stringify(env, null, 2) + "\n");
   writeFileSync(join(dir, ".agent", "job.json"), JSON.stringify({ job, preparedAt: now.toISOString(), clones, factsDir }, null, 2) + "\n");
   return result;
+}
+
+/** The gitconfig without its `[credential ...]` sections (#189): the slot gets its own helper, never the owner's login. */
+export function stripCredentialSections(text: string): string {
+  const out: string[] = [];
+  let skipping = false;
+  for (const line of text.split("\n")) {
+    const h = /^\s*\[\s*([^\]"\s]+)/.exec(line);
+    if (h) skipping = /^credential(\s|$)/i.test(h[1]);
+    if (!skipping) out.push(line);
+  }
+  return out.join("\n").replace(/\n+$/, "\n");
 }
 
 /** Copies a directory tree read-only. A missing or empty source makes no directory at all: there is nothing to point at. */

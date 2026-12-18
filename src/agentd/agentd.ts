@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, statSync, writeFileSync, chmodSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { archiveSlotDir, execGit, prepareSlot, PrepareRefused, type Git } from "./prepare.js";
@@ -102,6 +102,15 @@ export class Agentd {
       const f = join(dir, `gh-app-token-${owner.toLowerCase()}`);
       writeFileSync(f, `${token}\n`, { mode: 0o600 });
       chmodSync(f, 0o600);
+      // #189: the same token in each prepared slot's own HOME (the slot's gh reads only that one).
+      try {
+        for (const slot of readdirSync(join(this.d.home ?? homedir(), "projects", "workers"))) {
+          const d = join(this.d.home ?? homedir(), "projects", "workers", slot, ".agent", "home", ".config", "agent-swarm");
+          if (!existsSync(d)) continue;
+          writeFileSync(join(d, `gh-app-token-${owner.toLowerCase()}`), `${token}\n`, { mode: 0o600 });
+          chmodSync(join(d, `gh-app-token-${owner.toLowerCase()}`), 0o600);
+        }
+      } catch { /* a slot being prepared has no token dir yet; the next refresh covers it */ }
       n++;
     }
     return `tokens written: ${n}\n`;

@@ -44,11 +44,15 @@ export const MERGED_LOOKBACK_HOURS = 24;
 const MERGED_SEARCH = `query($q:String!){search(query:$q,type:ISSUE,first:100){nodes{__typename ... on PullRequest{repository{nameWithOwner} number title mergedAt mergedBy{login} headRefOid comments(last:30){nodes{author{login} body createdAt}} reviews(first:20){nodes{author{login} state commit{oid} body submittedAt}}}}}}`;
 
 /** The verdicts at `head` with their times: a merge is fine only when an APPROVE existed at the head before it (#183). */
-function verdictsAtHead(comments: Array<{ author: string; body: string; at: number }>, reviews: Array<{ author: string; state: string; commit: string; at: number; body: string }>, head: string): Array<{ kind: VerdictKind; by: string; at: number }> {
+function verdictsAtHead(comments: Array<{ author: string; body: string; at: number }>, reviews: Array<{ author: string; state: string; commit: string; at: number; body: string }>, head: string, trusted?: string[]): Array<{ kind: VerdictKind; by: string; at: number }> {
   const out: Array<{ kind: VerdictKind; by: string; at: number }> = [];
   const want = head.toLowerCase();
-  for (const c of comments) { const k = verdictKind(c.body); const h = verdictHead(c.body); if (k && h && sameHead(h, want)) out.push({ kind: k, by: c.author, at: c.at }); }
+  // #189: a verdict by the owner's personal account (the token a worker could reach) is not a verdict; only the App (or an
+  // explicitly trusted login) counts here too, or a forged APPROVE would hide the merge from this patrol.
+  const ok = (a: string) => !trusted || trusted.includes(String(a ?? "").toLowerCase());
+  for (const c of comments) { if (!ok(c.author)) continue; const k = verdictKind(c.body); const h = verdictHead(c.body); if (k && h && sameHead(h, want)) out.push({ kind: k, by: c.author, at: c.at }); }
   for (const r of reviews) {
+    if (!ok(r.author)) continue;
     if (!r.commit || !sameHead(r.commit.toLowerCase(), want)) continue;
     const k = verdictKind(r.body) ?? (r.state === "APPROVED" ? "approve" : r.state === "CHANGES_REQUESTED" ? "changes_requested" : undefined);
     if (k) out.push({ kind: k, by: r.author, at: r.at });
@@ -65,6 +69,8 @@ export interface StallOptions {
   seen?: Record<string, string>;
   /** A repository (or an owner's search) that could not be read: the patrol names it and carries on (#173). */
   onSkip?: (s: StallSkip) => void;
+  /** #189: logins whose verdict comments count for a merge, per repository (default: any; the daemon passes the App's). */
+  verdictAuthors?: (repo: string) => string[] | undefined;
 }
 
 /** A repository the patrol could not read (#173): skipped with a row, never a whole-patrol failure. */
@@ -202,7 +208,7 @@ export async function findStalls(gh: OpenGh, repos: string[], o: StallOptions = 
       const head = String(m.headRefOid ?? "");
       const comments = (Array.isArray(m.comments?.nodes) ? m.comments.nodes : []).filter(Boolean).map((c: any) => ({ author: String(c.author?.login ?? ""), body: String(c.body ?? ""), at: Date.parse(c.createdAt ?? "") || 0 }));
       const reviews = (Array.isArray(m.reviews?.nodes) ? m.reviews.nodes : []).filter(Boolean).map((r: any) => ({ author: String(r.author?.login ?? ""), state: String(r.state ?? ""), commit: String(r.commit?.oid ?? ""), at: Date.parse(r.submittedAt ?? "") || 0, body: String(r.body ?? "") }));
-      const vs = verdictsAtHead(comments, reviews, head);
+      const vs = verdictsAtHead(comments, reviews, head, o.verdictAuthors?.(repo));
       if (vs.some((v) => v.kind === "approve" && v.at <= mergedAt)) continue; // a real verdict at the head before the merge
       const late = vs.find((v) => v.kind === "approve" && v.at > mergedAt);
       const bad = vs.find((v) => v.kind !== "approve" && v.at <= mergedAt);

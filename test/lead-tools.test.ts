@@ -6,7 +6,7 @@ import { isOwnPrReviewRefusal } from "../src/subagents.js";
 import { DISPATCH_LANE } from "../src/session.js";
 import { LeadContext, NotAvailableYet, ToolContext } from "../src/tools/context.js";
 import { FakeGh, FakeMatrix, makeConfigDir, tmp } from "./helpers.js";
-import { GhCli } from "../src/github.js";
+import { clearOwnerTokens, GhCli, setOwnerToken } from "../src/github.js";
 import { loadConfig } from "../src/config.js";
 import { Memory } from "../src/memory.js";
 import { ThreadLog } from "../src/matrix/threadlog.js";
@@ -1115,5 +1115,22 @@ describe("owner instructions that are over are resolved and closed (#187)", () =
     const fresh = await send.execute("id", { room: "work", relayed_from: "$fresh", body: "the owner says: merge #5", mentions: [] });
     expect((fresh.content[0] as any).text).toMatch(/^sent /);
     expect((ctx.matrix as FakeMatrix).sent).toHaveLength(1);
+  });
+});
+
+
+describe("pr_merge counts only the App's verdict when [github] bot is configured (#189)", () => {
+  it("refuses an APPROVE by the owner's personal account, merges after the App's", async () => {
+    const ctx = leadCtx({ merges: { merge: async () => "merged" } });
+    ctx.cfg.project.github.bot = "agent-swarm-shinaoka";
+    setOwnerToken("org", "ghs_test"); // this process posts as the App in org/ (it has the installation token)
+    const gh = ctx.gh as unknown as FakeGh;
+    gh.prs.set(20, { number: 20, author: "shinaoka", labels: [], headSha: "abcdef1", reviewHeads: ["abcdef1"] } as any);
+    const verdict = "Verdict: APPROVE\nBlocking items: 0\nHead reviewed: abcdef1";
+    gh.comments.set(20, [{ author: "shinaoka", at: "2026-12-03T10:00:00Z", body: verdict }]);
+    await expect(callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 20 })).rejects.toThrow(/no APPROVE verdict at its current head/);
+    gh.comments.set(20, [{ author: "agent-swarm-shinaoka[bot]", at: "2026-12-03T10:00:00Z", body: verdict }]);
+    expect((await callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 20 })).content[0].text).toBe("merged");
+    clearOwnerTokens();
   });
 });

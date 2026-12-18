@@ -3,7 +3,8 @@ import { Model, Type } from "@mariozechner/pi-ai";
 import { LoadedConfig, SubagentRole } from "./config.js";
 import { GithubApi, GithubReader } from "./github.js";
 import { Ledger } from "./ledger/ledger.js";
-import { verdictAtHead } from "./verdicts.js";
+import { trustedVerdictAuthors, verdictAtHead } from "./verdicts.js";
+import { hasOwnerToken } from "./github.js";
 import { Memory } from "./memory.js";
 import { Spend } from "./spend.js";
 import { InboundItem, executeRun } from "./run.js";
@@ -155,7 +156,7 @@ export class SubagentRunner implements SubagentStarter {
             const verdicts: Array<{ head: string; by: string }> = await recVerdicts?.(a.repo, a.pr).catch(() => []) ?? [];
             // The shared predicate: a comment counts only with both lines (Verdict + Head reviewed), so a status report
             // that mentions the head and the word "approve" no longer blocks the real verdict (#72).
-            const at = verdictAtHead(head, { comments, reviews: (pr?.reviews ?? []) as any, recorded: verdicts as any });
+            const at = verdictAtHead(head, { comments, reviews: (pr?.reviews ?? []) as any, recorded: verdicts as any, trusted: trustedVerdictAuthors(this.d.cfg.project.github, hasOwnerToken(a.repo.split("/")[0])) });
             // A comment is not a review: it moves no label, so `pr_merge` still refuses the head for `xreview:requested`. Refusing
             // here as well leaves the head with no agent-reachable merge path at all (#139), so a comment is superseded and only
             // a review or a recorded verdict blocks the second one.

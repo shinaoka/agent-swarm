@@ -7,7 +7,7 @@ import { ScheduleBook } from "./agent-schedules.js";
 import { primeAppTokens } from "./gh-app-prime.js";
 import { GateRunner, gateExitCode, makeGateRunner } from "./gates/run.js";
 import { OwnRepoMerger } from "./merge.js";
-import { GhCli, GithubApi, GithubMerger, GithubReader, GithubWriter, HttpRegistry, PackageRegistry } from "./github.js";
+import { GhCli, GithubApi, GithubMerger, GithubReader, GithubWriter, HttpRegistry, PackageRegistry, hasOwnerToken } from "./github.js";
 import { Dispatch, Lanes } from "./lanes.js";
 import { World, workerAliveFrom } from "./ledger/checks.js";
 import { stallCheck } from "./ledger/stall.js";
@@ -37,6 +37,7 @@ import { buildLeadTools } from "./tools/index.js";
 import { SendGuard, isAcknowledgement } from "./chatter.js";
 import { parseAnswer, withoutMentionPrefix } from "./worker-requests.js";
 import { Clock, Inbox, dateOf, ensureDir, sleep, stamp, systemClock } from "./util.js";
+import { trustedVerdictAuthors } from "./verdicts.js";
 
 export { leadMemoryDir } from "./ledger/peers.js";
 
@@ -326,7 +327,7 @@ export class LeadDaemon {
     this.fingerprint = base.fingerprint;
     this.book = new ScheduleBook({ memory: this.memory, clock: this.clock, agent: `lead:${o.lead}`, cfg: () => this.cfg, repos: () => this.lead.repos, onChange: () => this.applyJobs(), log: this.log });
     const gateRunner = o.gateRunner ?? makeGateRunner(o.configDir, this.gh, {
-      members: this.cfg.project.github.members, memory: this.memory, clock: this.clock, scratchRoot: join(o.stateDir, "gate-scratch"),
+      members: this.cfg.project.github.members, verdictAuthors: (repo: string) => trustedVerdictAuthors(this.cfg.project.github, hasOwnerToken(repo.split("/")[0])), memory: this.memory, clock: this.clock, scratchRoot: join(o.stateDir, "gate-scratch"),
       limits: () => ({ timeoutMs: this.cfg.project.schedules.scriptTimeoutSeconds * 1000, maxBytes: this.cfg.project.schedules.scriptOutputBytes }),
       log: (line) => this.memory.append(`log/${dateOf(this.clock())}/scripts.md`, line + "\n"),
     });

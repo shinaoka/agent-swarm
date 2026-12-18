@@ -15,12 +15,13 @@ import { DEFAULT_PRIORITY, describeRequest, formatAnswer, formatCancel, formatRe
 import { formatIn } from "../time.js";
 import { RequestBook } from "../worker-requests.js";
 import { LeadContext, SubagentStarter, NotAvailableYet, SharedContext, ToolContext, WorkerPort } from "./context.js";
-import { VERDICT_CHECK, verdictAtHead, verdictCheck, type CarryRule, type VerdictCarry } from "../verdicts.js";
+import { VERDICT_CHECK, verdictAtHead, verdictCheck, type CarryRule, trustedVerdictAuthors, type VerdictCarry } from "../verdicts.js";
 import { verifyCarry } from "../carry.js";
 import { aiReadyRefusal, missingAiReady, reviewOnly } from "../ai-ready.js";
 import { RELAY_PREFIX } from "../matrix/relay.js";
 import { cargoPublish, verifyPublished } from "../release.js";
 import { approvalRefusal } from "../release-approval.js";
+import { hasOwnerToken } from "../github.js";
 import { kindFamily } from "../worker-kinds.js";
 
 function mk<T extends TSchema>(name: string, description: string, parameters: T, run: (a: Static<T>) => Promise<string> | string): AgentTool<T> {
@@ -753,6 +754,7 @@ const prMerge = (ctx: LeadContext) =>
       // reviews), so the program does.
       // Best effort: a PR that cannot be read (a fake, a transient failure) is left to GitHub's own checks.
       const pr = await ctx.gh.pr(a.repo, a.number).catch(() => undefined);
+      const vTrusted = trustedVerdictAuthors(ctx.cfg.project.github, hasOwnerToken(a.repo.split("/")[0]));
       if (pr) {
       const labels = new Set(pr.labels.map((l) => l.toLowerCase()));
       // A required context that is red, pending or absent blocks the merge unless the three traces exist — and this is
@@ -774,7 +776,7 @@ const prMerge = (ctx: LeadContext) =>
 	// A required context that IS the repository's verdict check is satisfied by a verdict comment naming this head: the
       // comment is the record, and the check is a derived view of it that can be red while the record is fine (#86) or
       // green over a REJECT (#88). Reading the record first is what makes the two agree.
-      const verdictSaid = (await ctx.gh.issueComments?.(a.repo, a.number).catch(() => []) ?? []).filter((c) => verdictAtHead(pr.headSha, { comments: [c] })?.kind === "approve");
+      const verdictSaid = (await ctx.gh.issueComments?.(a.repo, a.number).catch(() => []) ?? []).filter((c) => verdictAtHead(pr.headSha, { comments: [c], trusted: vTrusted })?.kind === "approve");
       const blocking = [...new Set(required.filter((name) => stateOf(name) !== "success" && !(VERDICT_CHECK.test(name) && verdictSaid.length > 0)))];
       if (blocking.length && !a.why) {
         const said = await ctx.gh.issueComments?.(a.repo, a.number).catch(() => []) ?? [];
@@ -794,7 +796,7 @@ const prMerge = (ctx: LeadContext) =>
       }
       // Computed here as well as below: the label gate needs it, and the same predicate answers both questions.
       const vComments = await ctx.gh.issueComments?.(a.repo, a.number).catch(() => []) ?? [];
-      const headVerdict = verdictAtHead(pr.headSha, { comments: vComments as any, reviews: (pr.reviews ?? []) as any, recorded: ctx.ledger.verdicts(a.repo, a.number) as any });
+      const headVerdict = verdictAtHead(pr.headSha, { comments: vComments as any, reviews: (pr.reviews ?? []) as any, recorded: ctx.ledger.verdicts(a.repo, a.number) as any, trusted: vTrusted });
       if (labels.has("xreview:requested") && !labels.has("xreview:done") && !headVerdict) {
         throw new Error(`refused: ${a.repo}#${a.number} still carries xreview:requested, and no verdict names this head (${pr.headSha.slice(0, 8)}): the cross-provider review is not done. Ask for it, then merge after the verdict. A verdict comment at the head satisfies this even when the label lingers (this refusal names the label because the verdict was missing, not because the label is authority).`);
       }
@@ -831,7 +833,7 @@ const prMerge = (ctx: LeadContext) =>
       // the head, a review counts by its commit, and the lead's own ledger counts as a record (#39). A status report that
       // happens to say "waiting for the approve at 49ab34af" is not a verdict any more.
       const recorded = ctx.ledger.verdicts(a.repo, a.number) as Array<{ head: string; by: string; verdict: string }>;
-      const atHead = verdictAtHead(pr.headSha, { comments: verdictComments as any, reviews: (pr.reviews ?? []) as any, recorded });
+      const atHead = verdictAtHead(pr.headSha, { comments: verdictComments as any, reviews: (pr.reviews ?? []) as any, recorded, trusted: vTrusted });
       // Where the repository runs the shared `verdict at head` check, GitHub has already run this predicate over the same
       // comment, and its answer is the one the branch policy uses: read it first and agree with it (#81).
       const prot = await (ctx.gh as any).protection?.(a.repo).catch(() => undefined);
@@ -855,7 +857,7 @@ const prMerge = (ctx: LeadContext) =>
       // docs-only diff, or a small diff the lead checked. The comment names the old head and the rule; the program checks
       // the rule from the commits, and a carry that does not hold is refused (not silently treated as a new review).
       if (newest?.kind === "approve" && newest.carry) {
-        const oldAt = verdictAtHead(newest.carry.from, { comments: verdictComments as any, reviews: (pr.reviews ?? []) as any, recorded });
+        const oldAt = verdictAtHead(newest.carry.from, { comments: verdictComments as any, reviews: (pr.reviews ?? []) as any, recorded, trusted: vTrusted });
         const check = await verifyCarry({ gh: ctx.gh as any, repo: a.repo, base: pr.base, newHead: pr.headSha, carry: newest.carry, oldApprove: oldAt?.kind === "approve" });
         if (!check.ok && !a.why) {
           throw new Error(`refused: ${a.repo}#${a.number}: the carried verdict at ${pr.headSha.slice(0, 8)} (from ${newest.carry.from.slice(0, 8)}, rule ${newest.carry.rule}) does not hold: ${check.why}. The earlier verdict stands only at its own head — carry it with facts the rule can check, or get a verdict at this head.`);
@@ -908,9 +910,10 @@ const reviewCarry = (ctx: LeadContext) =>
       const pr = await ctx.gh.pr(a.repo, a.number);
       const comments = await ctx.gh.issueComments?.(a.repo, a.number).catch(() => []) ?? [];
       const recorded = ctx.ledger.verdicts(a.repo, a.number) as Array<{ head: string; by: string; verdict: string }>;
-      const at = verdictAtHead(pr.headSha, { comments: comments as any, reviews: (pr.reviews ?? []) as any, recorded });
+      const vTrusted = trustedVerdictAuthors(ctx.cfg.project.github, hasOwnerToken(a.repo.split("/")[0]));
+      const at = verdictAtHead(pr.headSha, { comments: comments as any, reviews: (pr.reviews ?? []) as any, recorded, trusted: vTrusted });
       if (at && at.kind === "approve") throw new Error(`refused: ${a.repo}#${a.number} already has an APPROVE verdict at its current head (${pr.headSha.slice(0, 8)}, ${at.by}): there is nothing to carry.`);
-      const oldAt = verdictAtHead(a.from, { comments: comments as any, reviews: (pr.reviews ?? []) as any, recorded });
+      const oldAt = verdictAtHead(a.from, { comments: comments as any, reviews: (pr.reviews ?? []) as any, recorded, trusted: vTrusted });
       if (!oldAt || oldAt.kind !== "approve") throw new Error(`refused: no APPROVE verdict at ${a.repo}#${a.number} head ${a.from.slice(0, 8)}: a carry needs an earlier approval to carry (a new head with no verdict needs a review).`);
       const rules: CarryRule[] = a.rule ? [a.rule as CarryRule] : ["merge-of-main", "docs-only", "diff-checked"];
       const checkedBy = a.checked_by ?? ctx.actor;
@@ -1094,7 +1097,7 @@ export const dispatchWakeTool = (ctx: Pick<ToolContext, "wakeDispatch" | "dispat
 
 export function buildTools(ctx: ToolContext): AgentTool<any>[] {
   let tools = Object.values(TOOL_TABLE).flatMap((e) => (e.superagent ? [e.superagent(ctx)] : []));
-  if (ctx.workers) tools.push(workerReportTool(ctx), ...workerTools({ ...ctx.workers, ledger: ctx.ledger }, dirname(dirname(ctx.memory.path("reports"))), ctx.gh));
+  if (ctx.workers) tools.push(workerReportTool(ctx), ...workerTools({ ...ctx.workers, ledger: ctx.ledger }, dirname(dirname(ctx.memory.path("reports"))), ctx.gh, (repo) => trustedVerdictAuthors(ctx.cfg.project.github, hasOwnerToken(repo.split("/")[0]))));
   tools.push(dispatchWakeTool(ctx), contributorTool(ctx));
   if (ctx.requests) tools.push(...dispatchTools(ctx, ctx.requests));
   // Starting a worker, killing one and answering a request belong to the dispatch lane: in a run woken by the owner (or a
@@ -1734,7 +1737,7 @@ function scratchAndConfig(ctx: Pick<ToolContext, "cfg" | "scratchDir">): AgentTo
 }
 
 /** The `worker_*` tools: each is a request to the dispatcher, which checks it against the rules of its caller and answers a refusal with its reason. */
-export function workerTools(w: WorkerPort & { ledger?: { workerRequests(): Array<{ id: string; details?: string }> } }, memoryBase?: string, gh?: GithubApi): AgentTool<any>[] {
+export function workerTools(w: WorkerPort & { ledger?: { workerRequests(): Array<{ id: string; details?: string }> } }, memoryBase?: string, gh?: GithubApi, trustedForRepo?: (repo: string) => string[] | undefined): AgentTool<any>[] {
   return [
     mk("worker_spawn", "Start a worker for a kind; the dispatcher chooses the slot (the first free one of that kind, in dispatch.toml order) and the answer names it. Name `slot` only when the choice is not free: an owner approval token issued for that slot, or a worker that must resume in its old directory. It refuses, with the reason, a slot that is busy, unknown or on a machine that does not match the kind, a repository that is not the lead's (its upstream is for reading only), and a kind with no free slot. A kind that needs the owner's yes takes the token the owner gave you as `approval`.",
       Type.Object({ kind: Type.String(), slot: opt(Type.String({ description: "leave it out: the dispatcher takes the first free slot of the kind and says which. Name it only for an approval token issued for that slot, or a worker that must resume in its old directory" })), lead: opt(Type.String({ description: "for a lead's request: the lead's name as dispatch.toml has it (tensor4all-core; lead-tensor4all-core is accepted too); the worker is invited to its work room" })), repos: opt(Type.Array(Type.String(), { description: "owner/name of each repository to clone: the lead's own, or its upstream (read only)" })), approval: opt(Type.String({ description: "the owner's approval token, for a kind that needs it" })), step: opt(Type.String({ description: "the lead's step this worker serves, from the request" })), brief_file: opt(Type.String({ description: "the `details:` path printed in the request message: the program reads that file and the worker gets all of it, so the long text never passes through you" })), request: opt(Type.String({ description: "the request's event id, when it is in your own ledger (a lead's request is not: use brief_file)" })), pr: opt(Type.Integer({ description: "a review spawn: the PR number, so the program can refuse it when the head already has a verdict" })), brief: opt(Type.String({ description: "the request's brief, verbatim (omit it when you name a details file: the program reads it)" })) }),
@@ -1745,7 +1748,7 @@ export function workerTools(w: WorkerPort & { ledger?: { workerRequests(): Array
           const pr = await gh.pr(a.repos[0], a.pr).catch(() => undefined);
           if (pr) {
             const comments: Array<{ author: string; body: string }> = await gh.issueComments?.(a.repos[0], a.pr).catch(() => []) ?? [];
-            const at = verdictAtHead(pr.headSha, { comments, reviews: (pr.reviews ?? []) as any });
+            const at = verdictAtHead(pr.headSha, { comments, reviews: (pr.reviews ?? []) as any, trusted: trustedForRepo?.(a.repos[0]) });
             if (at) throw new Error(`refused: ${a.repos[0]}#${a.pr} already has a verdict at head ${pr.headSha.slice(0, 8)}: ${at.by} (${at.source}, ${at.kind}). Do not start another review worker; read it with gh action=comments.`);
           }
         }

@@ -21,6 +21,8 @@ export const sha256 = (b: Buffer | string): string => createHash("sha256").updat
 
 export interface GateRunnerOptions {
   members?: string[];
+  /** #189: logins whose verdict comments count for the merged-without-verdict patrol, per repository. */
+  verdictAuthors?: (repo: string) => string[] | undefined;
   /** The agent's memory: where `script:<name>` scripts are. */
   memory?: Memory;
   clock?: Clock;
@@ -74,6 +76,7 @@ export function makeGateRunner(configDir: string, gh: GithubApi & Partial<Pick<G
           leadOf: leadOfFromConfig(configDir),
           readSeen: () => { try { return JSON.parse(readFileSync(o.memory!.path("gates/stall-patrol.json"), "utf8")) as Record<string, string>; } catch { return {}; } },
           writeSeen: (next) => { try { const p = o.memory!.path("gates/stall-patrol.json"); mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, JSON.stringify(next, null, 2) + "\n"); } catch { /* the next patrol reports again */ } },
+          ...(o.verdictAuthors ? { verdictAuthors: o.verdictAuthors } : {}),
         })
           : ref.name === "github-patrol" ? githubPatrol(ref.args, gh, o.members ?? [])
           : ref.name === "github-prs" ? githubPrs(ref.args, gh, clock)

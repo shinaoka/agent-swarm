@@ -119,7 +119,7 @@ export interface ProjectConfig {
   stall: { activeSilentHours: number; prReadyHours: number; ciRedHours: number; instructionMinutes: number; parkMaxDays?: number; instructionStaleHours?: number };
   /** Logins counted as `member` by github-patrol. Empty: the repository owner. */
   /** The bot is the deployment's own GitHub App login (the App slug, without `[bot]`): its PRs are the swarm's own. */
-  github: { members: string[]; /** The owner's GitHub login: a PR by anyone else is the owner's to merge. */ owner?: string; bot?: string };
+  github: { members: string[]; /** The owner's GitHub login: a PR by anyone else is the owner's to merge. */ owner?: string; bot?: string; /** Logins whose verdict comments count (#189): default the App (bot/slug[bot]); an empty list means the App alone. */ verdictAuthors?: string[] };
   digestCron: string;
   /** Nudge a run to write its handoff when it moved something and left the handoff older (default off). */
   handoffNudge: boolean;
@@ -421,7 +421,7 @@ export function parseProject(text: string): ProjectConfig {
       // #187: older than this, an open instruction is flagged stale in the context and a relay of it is re-checked.
       instructionStaleHours: t.stall?.instruction_stale_hours ?? 24,
     },
-    github: { members: parseMembers(t.github?.members), ...(typeof t.github?.owner === "string" && t.github.owner ? { owner: t.github.owner } : {}), ...(typeof t.github?.bot === "string" && t.github.bot ? { bot: t.github.bot } : {}) },
+    github: { members: parseMembers(t.github?.members), ...(typeof t.github?.owner === "string" && t.github.owner ? { owner: t.github.owner } : {}), ...(typeof t.github?.bot === "string" && t.github.bot ? { bot: t.github.bot } : {}), ...(Array.isArray(t.github?.verdict_authors) ? { verdictAuthors: (t.github!.verdict_authors as unknown[]).filter((x): x is string => typeof x === "string" && x.trim() !== "").map((x) => x.trim()) } : {}) },
     digestCron: t.digest?.schedule ?? "0 8 * * *",
     handoffNudge: t.budget?.handoff_nudge === true,
     schedules: {

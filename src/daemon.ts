@@ -8,7 +8,7 @@ import { CustomModel, LoadedConfig, ScheduleJob, leadUserId, loadConfig, schedul
 import { ScheduleBook } from "./agent-schedules.js";
 import { GateRunner, gateExitCode, makeGateRunner } from "./gates/run.js";
 import { primeAppTokens } from "./gh-app-prime.js";
-import { GhCli, GithubApi, GithubReader, HttpRegistry, PackageRegistry } from "./github.js";
+import { GhCli, GithubApi, GithubReader, HttpRegistry, PackageRegistry, hasOwnerToken } from "./github.js";
 import { Dispatch, Lanes } from "./lanes.js";
 import { World, workerAliveFrom } from "./ledger/checks.js";
 import { buildDigest } from "./ledger/digest.js";
@@ -33,6 +33,7 @@ import { WorkerPort } from "./tools/context.js";
 import { aiReadyRefusal, missingAiReady, reviewOnly } from "./ai-ready.js";
 import { REQUEST_HEADER, RequestBook, parseRequest, parseCancel, describeRequest, formatAnswer } from "./worker-requests.js";
 import { Clock, dateOf, sleep, systemClock } from "./util.js";
+import { trustedVerdictAuthors } from "./verdicts.js";
 
 export interface DaemonOptions {
   configDir: string;
@@ -177,7 +178,7 @@ export class Daemon {
 
     this.book = new ScheduleBook({ memory: this.memory, clock: this.clock, agent: "superagent", cfg: () => this.cfg, repos: () => this.cfg.project.repositories, onChange: () => this.applyJobs(), log: this.log });
     const gateRunner = o.gateRunner ?? makeGateRunner(o.configDir, this.gh, {
-      members: this.cfg.project.github.members, memory: this.memory, clock: this.clock, scratchRoot: join(o.stateDir, "gate-scratch"),
+      members: this.cfg.project.github.members, verdictAuthors: (repo: string) => trustedVerdictAuthors(this.cfg.project.github, hasOwnerToken(repo.split("/")[0])), memory: this.memory, clock: this.clock, scratchRoot: join(o.stateDir, "gate-scratch"),
       limits: () => ({ timeoutMs: this.cfg.project.schedules.scriptTimeoutSeconds * 1000, maxBytes: this.cfg.project.schedules.scriptOutputBytes }),
       log: (line) => this.memory.append(`log/${dateOf(this.clock())}/scripts.md`, line + "\n"),
     });

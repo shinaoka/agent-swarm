@@ -202,6 +202,10 @@ export const ghRun: GhRunner = async (args, timeoutMs, env) => {
 /** Installation tokens minted for an App, by owner (see `src/gh-app.ts`): read synchronously per call, by the owner. */
 const appTokens = new Map<string, string>();
 export const setOwnerToken = (owner: string, token: string): void => { appTokens.set(owner.toLowerCase(), token); };
+/** Whether this process has the App's installation token for `owner` (#189): the identity its comments/reviews are posted as. */
+export const hasOwnerToken = (owner: string): boolean => appTokens.has(owner.toLowerCase());
+/** Test hook: forget the primed installation tokens (#189). */
+export const clearOwnerTokens = (): void => { appTokens.clear(); };
 
 /** A tag or ref name that cannot be read as an option and carries no whitespace. */
 const TAG_RE = /^(?!-)[\w.\-/]+$/;

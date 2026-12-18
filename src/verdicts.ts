@@ -11,6 +11,32 @@
  */
 export type VerdictKind = "approve" | "reject" | "changes_requested" | "comment";
 
+/**
+ * The trusted authors for one repository (#189): the App (and [github] verdict_authors) always; when this process has no
+ * App token for the owner — an App-less repository such as AtelierArith, where the program itself posts as the host's
+ * personal login — that login is the posting path there and counts too. `undefined` when no App is configured at all.
+ */
+export function trustedVerdictAuthors(github: { bot?: string; owner?: string; verdictAuthors?: string[] } | undefined, appTokenForOwner: boolean): string[] | undefined {
+  const base = verdictAuthors(github);
+  if (!base || appTokenForOwner) return base;
+  const owner = github?.owner?.trim().toLowerCase();
+  if (owner && !base.includes(owner)) return [...base, owner];
+  return base;
+}
+
+/**
+ * The logins whose verdict comments and reviews count (#189): the deployment's GitHub App (`[github] bot`, written either
+ * as the slug or `slug[bot]`), plus any explicit `[github] verdict_authors`. `undefined` when nothing is configured: a
+ * project without an App cannot tell its own agents' posts apart, and the old behaviour (any author) stands.
+ */
+export function verdictAuthors(github: { bot?: string; verdictAuthors?: string[] } | undefined): string[] | undefined {
+  const out = new Set<string>();
+  for (const a of github?.verdictAuthors ?? []) if (a.trim()) out.add(a.trim().toLowerCase());
+  const b = github?.bot?.trim().toLowerCase();
+  if (b) { out.add(b); out.add(`${b}[bot]`); }
+  return out.size ? [...out] : undefined;
+}
+
 const VERDICT_LINE = /^[ \t>*_#-]*Verdict[ \t]*:[ \t]*(APPROVE|REJECT|CHANGES[ _]REQUESTED)\b/im;
 const HEAD_LINE = /^[ \t>*_#-]*(?:Head(?:[ \t]+reviewed)?|Reviewed[ \t]+head)[ \t]*:[ \t]*`?([0-9a-f]{7,40})`?/im;
 /** The head written on the verdict's own line: `Verdict: APPROVE 905c32f7…`, which is what the reviewers post in practice. */
@@ -81,9 +107,16 @@ export function verdictAtHead(
     comments?: Array<{ author: string; body: string }>;
     reviews?: Array<{ author: string; commit: string; state?: string; body?: string }>;
     recorded?: Array<{ head: string; by: string; verdict: string }>;
+    /** #189: when given, only these logins' comments/reviews count (the ledger records are the program's own and always count). */
+    trusted?: string[];
   },
 ): VerdictAtHead | undefined {
+  // #189: a verdict is a post by the swarm's own posting path (the App token: review-post / reviewer subagents / carry).
+  // A `Verdict: APPROVE` comment by the owner's personal account (the token a worker could reach) is not one; fail closed.
+  const trusted = d.trusted?.map((x) => x.toLowerCase());
+  const byTrusted = (a: string) => !trusted || trusted.includes(String(a ?? "").toLowerCase());
   for (const c of d.comments ?? []) {
+    if (!byTrusted(c.author)) continue;
     const kind = verdictKind(c.body);
     const named = verdictHead(c.body);
     if (kind && named && sameHead(named, head)) {
@@ -92,6 +125,7 @@ export function verdictAtHead(
     }
   }
   for (const r of d.reviews ?? []) {
+    if (!byTrusted(r.author)) continue;
     if (!r.commit || !sameHead(r.commit.toLowerCase(), head)) continue;
     const kind = verdictKind(r.body ?? "") ?? (r.state === "APPROVED" ? "approve" : r.state === "CHANGES_REQUESTED" ? "changes_requested" : undefined);
     if (kind) return { kind, by: r.author, source: "review" };
