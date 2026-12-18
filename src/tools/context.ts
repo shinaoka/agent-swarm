@@ -57,6 +57,8 @@ export interface SharedContext {
   wokenRoom?: string;
   /** True when the message that woke this run was itself a thread reply: the answer belongs in that thread. */
   inThread?: boolean;
+  /** #188: one JSON line per merge attempt, written by the lead to the project state dir (outside every slot). */
+  auditMerge?: (line: Record<string, unknown>) => void;
   /** The lane of the run (`dispatch` for the dispatch lane): only there may a worker start or a request be answered. */
   lane?: string;
   /** This agent's own schedules and scripts. Absent: the schedule tools say they are not available. */

@@ -21,7 +21,7 @@ import { sameHead, verdictHead, verdictKind, type VerdictKind } from "../verdict
 export interface StallFinding {
   key: string;
   repo: string;
-  kind: "green-unmerged" | "untouched-ai-ready" | "conflict" | "red" | "draft-idle" | "merged-no-verdict";
+  kind: "green-unmerged" | "untouched-ai-ready" | "conflict" | "red" | "draft-idle" | "merged-no-verdict" | "merged-no-pr-merge";
   number: number;
   ageHours: number;
   title: string;
@@ -71,6 +71,8 @@ export interface StallOptions {
   onSkip?: (s: StallSkip) => void;
   /** #189: logins whose verdict comments count for a merge, per repository (default: any; the daemon passes the App's). */
   verdictAuthors?: (repo: string) => string[] | undefined;
+  /** #188: whether `pr_merge` recorded this merged PR (merge-audit.jsonl in the project state dir). */
+  mergeAudit?: (repo: string, pr: number) => boolean;
 }
 
 /** A repository the patrol could not read (#173): skipped with a row, never a whole-patrol failure. */
@@ -208,12 +210,18 @@ export async function findStalls(gh: OpenGh, repos: string[], o: StallOptions = 
       const head = String(m.headRefOid ?? "");
       const comments = (Array.isArray(m.comments?.nodes) ? m.comments.nodes : []).filter(Boolean).map((c: any) => ({ author: String(c.author?.login ?? ""), body: String(c.body ?? ""), at: Date.parse(c.createdAt ?? "") || 0 }));
       const reviews = (Array.isArray(m.reviews?.nodes) ? m.reviews.nodes : []).filter(Boolean).map((r: any) => ({ author: String(r.author?.login ?? ""), state: String(r.state ?? ""), commit: String(r.commit?.oid ?? ""), at: Date.parse(r.submittedAt ?? "") || 0, body: String(r.body ?? "") }));
+      const who = m.mergedBy?.login ? String(m.mergedBy.login) : "unknown";
+      // #188/#189: a merge that is not in the leads' pr_merge audit (merge-audit.jsonl in the project state dir) went
+      // around pr_merge: reported whatever the verdict says; an owner's click leaves no audit line either, so merged_by is
+      // named next to the head here too.
+      if (o.mergeAudit && !o.mergeAudit(repo, m.number)) {
+        out.push({ key: `merged-audit:${repo}#${m.number}`, repo, kind: "merged-no-pr-merge", number: m.number, ageHours: age, title: String(m.title ?? ""), action: `merged at ${head.slice(0, 8)} by ${who} with no pr_merge record (the leads' merge-audit.jsonl has no merged line for it) — an owner click leaves none either; otherwise the merge went around pr_merge` });
+      }
       const vs = verdictsAtHead(comments, reviews, head, o.verdictAuthors?.(repo));
       if (vs.some((v) => v.kind === "approve" && v.at <= mergedAt)) continue; // a real verdict at the head before the merge
       const late = vs.find((v) => v.kind === "approve" && v.at > mergedAt);
       const bad = vs.find((v) => v.kind !== "approve" && v.at <= mergedAt);
       const blame = bad ? `${bad.kind} by ${bad.by} at that head before the merge` : late ? `only an APPROVE by ${late.by} arrived after the merge` : "no verdict at that head";
-      const who = m.mergedBy?.login ? String(m.mergedBy.login) : "unknown";
       out.push({ key: `merged:${repo}#${m.number}`, repo, kind: "merged-no-verdict", number: m.number, ageHours: age, title: String(m.title ?? ""), action: `merged at ${head.slice(0, 8)} by ${who} with no APPROVE verdict at that head (${blame}) — if ${who} is not the owner's click the merge went around pr_merge; check the change and the gate` });
     }
     for (const t of issues) {

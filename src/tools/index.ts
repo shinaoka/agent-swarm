@@ -747,6 +747,9 @@ const prMerge = (ctx: LeadContext) =>
   mk("pr_merge", "Merge a PR of your own repositories with the repository's own method. The program checks first: a cross-provider review must be done (no `xreview:requested` left), a review must cover the current head (or the `xreview:done` label, or a carried verdict the program can verify — see `review_carry`), and an external contributor's PR is never yours to merge — those belong to the owner. GitHub then enforces the repository's own rules and a refusal is returned with its reason. Upstream is never merged.",
     Type.Object({ repo: Type.String(), number: Type.Integer(), why: opt(Type.String({ description: "one line for the PR's timeline when the merge is a deliberate exception (the owner said so)" })) }),
     async (a) => {
+      // #188: one audit line per merge attempt, success or refusal: time, agent, repo, PR, head, verdict, labels, steps.
+      const audit: Record<string, unknown> = { at: ctx.clock().toISOString(), agent: ctx.actor, route: "pr_merge", repo: a.repo, pr: a.number, thread: ctx.thread ?? null };
+      try {
       leadRepo(ctx, a.repo, "write");
       if (!ctx.merges) throw new NotAvailableYet("pr_merge", "the merge is not available yet; leave the merge to a worker or the owner");
       // The three ways a merge went wrong on 2026-12-03: a review still requested, no review at the head, and an
@@ -757,6 +760,11 @@ const prMerge = (ctx: LeadContext) =>
       const vTrusted = trustedVerdictAuthors(ctx.cfg.project.github, hasOwnerToken(a.repo.split("/")[0]));
       if (pr) {
       const labels = new Set(pr.labels.map((l) => l.toLowerCase()));
+      audit.head = pr.headSha;
+      audit.labels = [...labels];
+      audit.xreview_requested = labels.has("xreview:requested");
+      audit.xreview_done = labels.has("xreview:done");
+      audit.steps = ctx.ledger.steps().filter((s) => (s.handle?.repo === a.repo && s.handle?.pr === a.number) || (s.done_when.type === "pr_merged" && s.done_when.repo === a.repo && s.done_when.pr === a.number)).map((s) => s.id);
       // A required context that is red, pending or absent blocks the merge unless the three traces exist — and this is
       // checked **here**, not left to GitHub: a repository with no branch protection (t4a-cuda-kernels before 2026-12-07)
       // accepts any merge, and the override gate used to run the wrong way round, so a merge without the label skipped it
@@ -834,6 +842,7 @@ const prMerge = (ctx: LeadContext) =>
       // happens to say "waiting for the approve at 49ab34af" is not a verdict any more.
       const recorded = ctx.ledger.verdicts(a.repo, a.number) as Array<{ head: string; by: string; verdict: string }>;
       const atHead = verdictAtHead(pr.headSha, { comments: verdictComments as any, reviews: (pr.reviews ?? []) as any, recorded, trusted: vTrusted });
+      audit.verdict = atHead ? { kind: atHead.kind, by: atHead.by, source: atHead.source } : null;
       // Where the repository runs the shared `verdict at head` check, GitHub has already run this predicate over the same
       // comment, and its answer is the one the branch policy uses: read it first and agree with it (#81).
       const prot = await (ctx.gh as any).protection?.(a.repo).catch(() => undefined);
@@ -888,7 +897,14 @@ const prMerge = (ctx: LeadContext) =>
         throw new Error(`refused: ${a.repo}#${a.number} has no APPROVE verdict at its current head (${pr.headSha.slice(0, 8)}): ${said.join("; ")}. The verdict is a comment with "Verdict: APPROVE" and the head it reviewed, or the repository's verdict check passing. A review that is still running has not judged this head — wait for its verdict, or pass "why" when the owner has said to merge anyway.`);
       }
       }
-      return ctx.merges.merge({ repo: a.repo, pr: a.number });
+      const merged = await ctx.merges.merge({ repo: a.repo, pr: a.number });
+      ctx.auditMerge?.({ ...audit, result: "merged" });
+      return merged;
+      } catch (e) {
+        // The refusal is audited too: a merge attempted without a verdict must leave a trace even when it did not land.
+        ctx.auditMerge?.({ ...audit, result: `refused: ${String((e as Error)?.message ?? e).replace(/\s+/g, " ").slice(0, 300)}` });
+        throw e;
+      }
     });
 
 /**

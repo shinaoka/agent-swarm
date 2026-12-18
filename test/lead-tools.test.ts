@@ -1134,3 +1134,24 @@ describe("pr_merge counts only the App's verdict when [github] bot is configured
     clearOwnerTokens();
   });
 });
+
+
+describe("pr_merge leaves one audit line per attempt (#188)", () => {
+  it("records head, labels, verdict, steps and result, for a merger and for a refusal", async () => {
+    const lines: any[] = [];
+    const ctx = leadCtx({ merges: { merge: async () => "merged" }, auditMerge: (l: any) => lines.push(l) });
+    ctx.ledger.createPlan({ title: "p", steps: [{ title: "ship it", kind: "pr", handle: { repo: "org/repo-a", pr: 9 }, done_when: { type: "pr_merged", repo: "org/repo-a" } }] }, "lead:demo");
+    const gh = ctx.gh as unknown as FakeGh;
+    gh.prs.set(9, { number: 9, author: "shinaoka", labels: ["xreview:done"], headSha: "abcdef1", reviewHeads: ["abcdef1"] } as any);
+    gh.comments.set(9, [{ author: "reviewer", at: "2026-12-03T10:00:00Z", body: "Verdict: APPROVE\nBlocking items: 0\nHead reviewed: abcdef1" }]);
+    await callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 9 });
+    expect(lines[0]).toMatchObject({ route: "pr_merge", agent: "lead:demo", repo: "org/repo-a", pr: 9, head: "abcdef1", result: "merged", verdict: { kind: "approve", source: "comment" } });
+    expect(lines[0].steps).toContain("p1.1");
+    expect(lines[0].xreview_done).toBe(true);
+    // a refused attempt is recorded with the reason
+    gh.prs.set(7, { number: 7, author: "shinaoka", labels: [], headSha: "h2", reviewHeads: ["h1"] } as any);
+    await expect(callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 7 })).rejects.toThrow();
+    expect(lines[1]).toMatchObject({ route: "pr_merge", pr: 7, head: "h2", verdict: null });
+    expect(lines[1].result).toMatch(/^refused: .*no APPROVE verdict/);
+  });
+});

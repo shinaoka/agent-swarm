@@ -151,3 +151,29 @@ describe("the merged-without-verdict patrol checks the verdict's author (#189)",
     expect(real.some((i) => i.kind === "merged-no-verdict" && i.number === 303)).toBe(false);
   });
 });
+
+
+describe("the merged PR audit: a merge with no pr_merge record (#188/#189)", () => {
+  it("names the merge when merge-audit.jsonl has no merged line, and stays quiet when pr_merge recorded it", async () => {
+    const HEAD = "b01a91b4870bd86d40c8b2b91b1e4dfa3e7496a7";
+    const node = { __typename: "PullRequest", repository: { nameWithOwner: "org/repo" }, number: 303, title: "merged outside", mergedAt: ago(1), mergedBy: { login: "agent-swarm-shinaoka" }, headRefOid: HEAD, comments: { nodes: [{ author: { login: "agent-swarm-shinaoka[bot]" }, body: `Verdict: APPROVE\nHead reviewed: ${HEAD}`, createdAt: ago(2) }] }, reviews: { nodes: [] } };
+    const gh = {
+      listOpen: async () => ({ prs: [], issues: [] }),
+      graphqlJson: async (_q: string, vars: Record<string, string> = {}) => {
+        if (String(vars.q ?? "").includes("is:merged")) return { data: { search: { nodes: [node] } } };
+        return { data: { search: { nodes: [] } } };
+      },
+    } as any;
+    const none = await findStalls(gh, ["org/repo"], { now: NOW, mergeAudit: () => false });
+    const finding = none.find((i) => i.kind === "merged-no-pr-merge");
+    expect(finding).toMatchObject({ number: 303, key: "merged-audit:org/repo#303" });
+    expect(finding!.action).toContain("agent-swarm-shinaoka");
+    expect(finding!.action).toContain(HEAD.slice(0, 8));
+    // a verdicted merge with no audit record is still reported (the audit is about pr_merge, not the verdict)
+    expect(none.some((i) => i.kind === "merged-no-verdict")).toBe(false);
+    const recorded = await findStalls(gh, ["org/repo"], { now: NOW, mergeAudit: () => true });
+    expect(recorded.some((i) => i.kind === "merged-no-pr-merge")).toBe(false);
+    // without the audit reader (an older caller) the finding is not made
+    expect((await findStalls(gh, ["org/repo"], { now: NOW })).some((i) => i.kind === "merged-no-pr-merge")).toBe(false);
+  });
+});
