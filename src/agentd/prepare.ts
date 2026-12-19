@@ -343,9 +343,11 @@ else
   echo "repo: none (not inside a git checkout)"
 fi
 err=$(mktemp)
-if [ -n "$repo" ] && login=$(cd "$repo" && "$gh_bin" api user --jq .login 2>"$err"); then
+# #205: GET /user answers 403 for an App installation token (Resource not accessible by integration); the GraphQL viewer
+# returns the identity for both an installation token (the App bot login) and a personal token.
+if [ -n "$repo" ] && login=$(cd "$repo" && "$gh_bin" api graphql -f 'query={ viewer { login } }' --jq .data.viewer.login 2>"$err"); then
   echo "gh identity: $login"
-elif login=$("$gh_bin" api user --jq .login 2>"$err"); then
+elif login=$("$gh_bin" api graphql -f 'query={ viewer { login } }' --jq .data.viewer.login 2>"$err"); then
   echo "gh identity: $login"
 else
   echo "gh identity: unavailable - $(head -n 2 "$err" | tr '\\n' ' ')"

@@ -881,7 +881,7 @@ describe("the slot gh says plainly when its App token is absent, and gh auth wor
     expect(existsSync(join(bin, "gh-preflight"))).toBe(true);
     const fake = join(tmp, "fakebin");
     mkdirSync(fake, { recursive: true });
-    writeFileSync(join(fake, "gh"), "#!/bin/sh\ncase \"$1 $2\" in \"api user\") echo agent-swarm-shinaoka[bot] ;; *) echo REAL \"$@\" ;; esac\n", { mode: 0o755 });
+    writeFileSync(join(fake, "gh"), "#!/bin/sh\ncase \"$1 $2\" in \"api graphql\") echo agent-swarm-shinaoka[bot] ;; *) echo REAL \"$@\" ;; esac\n", { mode: 0o755 });
     const clone = join(root, "s1", "repo-a");
     const out = execFileSync("/bin/sh", [join(bin, "gh-preflight")], {
       cwd: clone, encoding: "utf8",
