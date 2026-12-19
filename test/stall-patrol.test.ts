@@ -177,3 +177,20 @@ describe("the merged PR audit: a merge with no pr_merge record (#188/#189)", () 
     expect((await findStalls(gh, ["org/repo"], { now: NOW })).some((i) => i.kind === "merged-no-pr-merge")).toBe(false);
   });
 });
+
+
+describe("a provisional verdict is not the merged head's verdict (#198)", () => {
+  it("reports a merge whose only APPROVE at the head was provisional", async () => {
+    const HEAD = "c8ba642100000000000000000000000000000000";
+    const node = { __typename: "PullRequest", repository: { nameWithOwner: "org/repo" }, number: 1831, title: "provisional", mergedAt: ago(1), mergedBy: { login: "agent-swarm-shinaoka" }, headRefOid: HEAD, comments: { nodes: [{ author: { login: "agent-swarm-shinaoka[bot]" }, body: `**Verdict: APPROVE (provisional — review truncated)**\nHead reviewed: ${HEAD}`, createdAt: ago(2) }] }, reviews: { nodes: [] } };
+    const gh = {
+      listOpen: async () => ({ prs: [], issues: [] }),
+      graphqlJson: async (_q: string, vars: Record<string, string> = {}) => {
+        if (String(vars.q ?? "").includes("is:merged")) return { data: { search: { nodes: [node] } } };
+        return { data: { search: { nodes: [] } } };
+      },
+    } as any;
+    const out = await findStalls(gh, ["org/repo"], { now: NOW });
+    expect(out.some((i) => i.kind === "merged-no-verdict" && i.number === 1831)).toBe(true);
+  });
+});

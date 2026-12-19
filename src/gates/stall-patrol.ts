@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { parse } from "smol-toml";
 import type { GithubApi } from "../github.js";
 import { reposArg } from "./ref.js";
-import { sameHead, verdictHead, verdictKind, type VerdictKind } from "../verdicts.js";
+import { sameHead, verdictHead, verdictKind, verdictProvisional, type VerdictKind } from "../verdicts.js";
 
 /**
  * `stall-patrol --repos …`: work that has stopped moving, in the owner's own terms (#159).
@@ -50,9 +50,10 @@ function verdictsAtHead(comments: Array<{ author: string; body: string; at: numb
   // #189: a verdict by the owner's personal account (the token a worker could reach) is not a verdict; only the App (or an
   // explicitly trusted login) counts here too, or a forged APPROVE would hide the merge from this patrol.
   const ok = (a: string) => !trusted || trusted.includes(String(a ?? "").toLowerCase());
-  for (const c of comments) { if (!ok(c.author)) continue; const k = verdictKind(c.body); const h = verdictHead(c.body); if (k && h && sameHead(h, want)) out.push({ kind: k, by: c.author, at: c.at }); }
+  for (const c of comments) { if (!ok(c.author)) continue; if (verdictProvisional(c.body)) continue; const k = verdictKind(c.body); const h = verdictHead(c.body); if (k && h && sameHead(h, want)) out.push({ kind: k, by: c.author, at: c.at }); }
   for (const r of reviews) {
     if (!ok(r.author)) continue;
+    if (verdictProvisional(r.body)) continue; // #198: a provisional verdict is not the head's verdict
     if (!r.commit || !sameHead(r.commit.toLowerCase(), want)) continue;
     const k = verdictKind(r.body) ?? (r.state === "APPROVED" ? "approve" : r.state === "CHANGES_REQUESTED" ? "changes_requested" : undefined);
     if (k) out.push({ kind: k, by: r.author, at: r.at });
