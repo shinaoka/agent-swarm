@@ -2,7 +2,7 @@ import { ProjectConfig } from "../config.js";
 import { Memory } from "../memory.js";
 import { observeSteps, settleSteps, World } from "./checks.js";
 import { stepKey } from "./ledger.js";
-import { Ledger } from "./ledger.js";
+import { conditionMissing, Ledger } from "./ledger.js";
 import { Observation } from "./derive.js";
 import { Step } from "./types.js";
 
@@ -11,7 +11,9 @@ export interface StallItem {
     | "until_passed" | "silent" | "pr_ready_not_merged" | "ci_red" | "ready_not_started" | "instruction_without_task"
     | "park_review_due" | "changes_requested" | "no_closing_reference" | "ready_unattended" | "worker_gone"
     /** The step's PR is merged and this ledger has no record of making the merge (#101). */
-    | "merged_outside";
+    | "merged_outside"
+    /** A checkable condition lacks what it needs to settle from the world (#203): the handle is incomplete. */
+    | "condition_incomplete";
   /** step id, or the instruction's event id */
   id: string;
   /** the thread to wake, when known */
@@ -79,6 +81,10 @@ export async function stallCheck(
 
   for (const s of ledger.steps()) {
     const open = s.state !== "done" && s.state !== "dropped";
+    // #203: a checkable condition whose handle lacks the PR/tag/version cannot settle by itself: say so, once, instead of
+    // offering the step as takeable work.
+    const incomplete = open ? conditionMissing(s.done_when, s) : undefined;
+    if (incomplete) stalled.push({ kind: "condition_incomplete", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: its condition cannot settle — ${incomplete}; put it in the step's handle or done_when (task_update handle, or task_update done_when)` });
     // An issue_closed step whose PR does not close the issue never finishes by itself: reported as soon as it is seen.
     const miss = open ? closingReferenceMissing(s, ledger.observed.get(s.id)) : undefined;
     if (miss) stalled.push({ kind: "no_closing_reference", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: ${miss}` });
@@ -86,14 +92,15 @@ export async function stallCheck(
     if (open && s.state !== "parked" && ledger.observed.get(s.id)?.workerAlive === false && typeof s.handle?.worker === "string") {
       stalled.push({ kind: "worker_gone", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: worker ${s.handle.worker} no longer runs; the ball is with ${s.owner} (${ledger.derive(s).why})` });
     }
-    // A stored wait, park or question hides nothing: a PR that is red or has changes requested is reported whatever the step says.
-    // A park is a contract: no action until `review_at`, so nothing about the PR is reported before then (#84: a parked
-    // step was reported every run for a draft PR's absent verdict).
+    // A wait, park or question is a contract: nothing about its PR is reported while it holds — `until` in the future is
+    // not a stall (#204: a step waiting on a third-party author was reported every ~30 min), and a park says nothing before
+    // `review_at` (#84). When the wait expires the until_passed note says so (what it waits on), not the PR line.
     const parkDue = s.state === "parked" && (!s.parked || Date.parse(s.parked.review_at) <= t);
-    if (open && (s.state === "waiting" || (s.state === "parked" && parkDue) || s.state === "needs_owner")) {
+    if (open && ((s.state === "parked" && parkDue) || s.state === "needs_owner")) {
       const p = ledger.observed.get(s.id)?.pr;
-      // "Red" means a **required** context is not green; the rollup alone counts checks the branch does not require, and a
-      // step waiting on the owner was then reported as stalled every cycle (#80).
+      // "Red" means a **required** context is not green; the rollup alone counts checks the branch does not require (#80).
+      // For a step that is only **waiting**, the wait is a contract and this block does not run (#204): the wait-expired note
+      // replaces it after `until`, so the stale `repository rules review` rollup no longer wakes the lead.
       const red = p?.requiredRed ?? (p?.checks === "failure" ? ["(the rollup)"] : []);
       if (p?.state === "open" && red.length) stalled.push({ kind: "ci_red", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: a required context of its PR is not green (${red.join(", ")}) although the step is ${s.state}; ${ledger.derive(s).why}` });
       else if (p?.state === "open" && p.reviewDecision === "CHANGES_REQUESTED") stalled.push({ kind: "changes_requested", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: changes were requested on its PR although the step is ${s.state}; ${ledger.derive(s).why}` });

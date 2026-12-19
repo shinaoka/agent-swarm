@@ -226,7 +226,7 @@ describe("the program wakes lanes", () => {
   it("a satisfied dependency starts a run for the next step in the plan's thread", async () => {
     const f = faux();
     const { d, matrix, gh } = boot(f);
-    d.ledger.createPlan({ title: "series", thread: "$t1", steps: [{ title: "A", done_when: { type: "pr_merged", repo: "org/repo", pr: 1 } }, { title: "B", after: ["1"], done_when: { type: "owner_confirms" } }] }, "superagent");
+    d.ledger.createPlan({ title: "series", thread: "$t1", steps: [{ title: "A", done_when: { type: "pr_merged", repo: "org/repo", pr: 1 } }, { title: "B", after: ["1"], done_when: { type: "tag_exists", repo: "org/repo", tag: "v2" } }] }, "superagent");
     d.ledger.setState("p1.1", "active", { actor: "superagent" });
     gh.prs.set(1, pr({ state: "merged", mergeCommit: "c1" }));
     let prompt = "";

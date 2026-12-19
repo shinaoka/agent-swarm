@@ -545,7 +545,9 @@ export class LeadDaemon {
     const lines = rep.stalled.map((s) => `STALLED: ${s.detail}`);
     if (!lines.length) { this.lastStallText = ""; return; }
     const text = `The stall check reports. For each stalled step: act, set waiting with a reason and until, or move it to needs_owner with one question. For an instruction without a task, plan it or decline it.\n${lines.join("\n")}`;
-    if (text === this.lastStallText && this.lanes.isBusy("job:stall")) return;
+    // #204: the same STALLED text is not re-sent until the observation changes (the busy condition re-sent it every tick,
+    // which is how a waiting step fired three times in one afternoon).
+    if (text === this.lastStallText) return;
     this.lastStallText = text;
     this.gated("stall", () => this.lanes.dispatch("job:stall", { kind: "stall", text }));
   }

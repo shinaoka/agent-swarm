@@ -117,10 +117,12 @@ describe("what the program enforces (each test fails when its enforcement is rem
 
   it("a lead with ready steps and neither a request nor a worker for them is reported", async () => {
     const l = new Ledger(tmp(), () => T0, { scope: "lead:demo" });
+    // ready, worker-servable steps (#203: an owner_confirms step is not takeable)
+    const job = { type: "ci_green" as const, repo: "org/repo", ref: "main", workflow: "ci" };
     l.createPlan({ title: "x", steps: [
-      { title: "alone", kind: "job", done_when: { type: "owner_confirms" } },
-      { title: "asked", kind: "job", handle: { request: "req-1" }, done_when: { type: "owner_confirms" } },
-      { title: "worked", kind: "job", handle: { worker: "w1" }, done_when: { type: "owner_confirms" } },
+      { title: "alone", kind: "job", done_when: job },
+      { title: "asked", kind: "job", handle: { request: "req-1" }, done_when: job },
+      { title: "worked", kind: "job", handle: { worker: "w1" }, done_when: job },
     ] }, "lead:demo");
     const w = world();
     await stall(l, w); // announces them ready
@@ -129,7 +131,7 @@ describe("what the program enforces (each test fails when its enforcement is rem
     expect(items.map((s) => s.id)).toEqual(["p1.1"]);
     // the superagent's own ledger has no such rule: its ready steps are its own to do
     const sa = new Ledger(tmp(), () => T0);
-    sa.createPlan({ title: "x", steps: [{ title: "alone", done_when: { type: "owner_confirms" } }] }, "superagent");
+    sa.createPlan({ title: "x", steps: [{ title: "alone", done_when: { type: "ci_green", repo: "org/repo", ref: "main", workflow: "ci" } }] }, "superagent");
     await stall(sa, w);
     expect((await stall(sa, w, later)).stalled.map((s) => s.kind)).toEqual(["ready_not_started"]);
   });
@@ -573,11 +575,11 @@ describe("a stored wait, park or question hides neither red CI, requested change
     return l;
   };
 
-  it("waiting on a PR whose CI is red: the author holds the ball and the stall check says so", async () => {
+  it("waiting with until in the future is quiet even on red CI (#204); the wait is a contract", async () => {
     const l = waiting({ handle: { repo: "org/repo", pr: 1, worker: "w1" } });
     const gh = new FakeGh();
     gh.prs.set(1, pr({ checks: "failure" }));
-    expect(await stalledKinds(l, gh)).toEqual(["ci_red"]);
+    expect(await stalledKinds(l, gh)).toEqual([]);
     expect(l.derive(l.step("p1.1")!)).toMatchObject({ state: "review", ball: "worker:w1" });
     expect(l.step("p1.1")!.state).toBe("waiting"); // what is stored does not change
   });
@@ -587,9 +589,8 @@ describe("a stored wait, park or question hides neither red CI, requested change
     const gh = new FakeGh();
     gh.prs.set(1, pr({ reviewDecision: "CHANGES_REQUESTED" }));
     l.setState("p1.1", "waiting", { actor: "lead:demo", waiting_on: "the owner", until: "2026-03-09T00:00:00Z" });
-    // Park is a contract ("no action until review_at"): reporting it every run made the park useless and repeated the same
-    // paragraph to the superagent (owner, issue #84). The park's own due date is reported below, by park_review_due.
-    expect(await stalledKinds(l, gh)).toEqual(["changes_requested"]);
+    // A wait is a contract too (#204): until `until` passes it reports nothing; after it, until_passed says the wait expired.
+    expect(await stalledKinds(l, gh)).toEqual([]);
     expect(l.derive(l.step("p1.1")!)).toMatchObject({ state: "review", ball: "lead:demo" });
     const m = new Ledger(tmp(), () => T0, { scope: "lead:demo" });
     m.createPlan({ title: "x", steps: [prStep({ owner: "lead:demo" })] }, "lead:demo");
@@ -872,5 +873,41 @@ describe("a newer owner message replaces a done step's confirmation (#202)", () 
     m.confirmByOwner("p1.1", "$old");
     m.ownerEventLookup = () => ({ thread: "$t", time: new Date(T0.getTime() + 2000).toISOString(), body: "approved, go on" });
     expect(() => m.confirmByOwner("p1.1", "$new")).toThrow(/only be replaced by an owner message that names the step/);
+  });
+});
+
+
+describe("a step that cannot settle is not takeable (#203)", () => {
+  it("owner_confirms is not ready/takeable; a pr_merged step with no PR is incomplete and reported instead", async () => {
+    const l = new Ledger(tmp(), () => T0, { scope: "lead:demo" });
+    l.createPlan({ title: "x", steps: [
+      { title: "owner", done_when: { type: "owner_confirms" } },
+      { title: "no pr", done_when: { type: "pr_merged", repo: "org/repo" } },
+      { title: "with handle", kind: "pr", handle: { repo: "org/repo", pr: 9 }, done_when: { type: "pr_merged", repo: "org/repo" } },
+    ] }, "lead:demo");
+    expect(l.isStartable(l.step("p1.1")!)).toBe(false);
+    expect(l.isStartable(l.step("p1.2")!)).toBe(false);
+    expect(l.isStartable(l.step("p1.3")!)).toBe(true);
+    expect(l.readySteps().map((s) => s.id)).toEqual(["p1.3"]);
+    const r = await stall(l, world(new FakeGh()));
+    expect(r.ready.map((s) => s.id)).toEqual(["p1.3"]);
+    const incomplete = r.stalled.filter((s) => s.kind === "condition_incomplete");
+    expect(incomplete.map((s) => s.id)).toEqual(["p1.2"]);
+    expect(incomplete[0].detail).toMatch(/names no PR \(done_when\.pr and handle\.pr are both absent\)/);
+    expect(r.stalled.some((s) => s.id === "p1.2" && s.kind === "ready_unattended")).toBe(false);
+  });
+});
+
+describe("a wait is a contract until its until (#204)", () => {
+  it("after until, the note is the expired wait (what it waited on), not the red-CI line", async () => {
+    const l = new Ledger(tmp(), () => T0, { scope: "lead:demo" });
+    l.createPlan({ title: "x", steps: [prStep({ owner: "lead:demo", handle: { repo: "org/repo", pr: 1, worker: "w1" } })] }, "lead:demo");
+    l.setState("p1.1", "waiting", { actor: "lead:demo", waiting_on: "the author to push", until: "2026-03-02T00:00:00Z" });
+    const gh = new FakeGh();
+    gh.prs.set(1, pr({ checks: "failure" }));
+    const r = await stall(l, world(gh), new Date("2026-03-02T00:05:00Z"));
+    expect(r.stalled.map((s) => s.kind)).toEqual(["until_passed"]);
+    expect(r.stalled[0].detail).toMatch(/waiting on the author to push, check time 2026-03-02T00:00:00Z has passed/);
+    expect(r.stalled.some((s) => s.kind === "ci_red")).toBe(false);
   });
 });

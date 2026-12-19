@@ -7,6 +7,26 @@ import { Actor, Artifact, CHECKABLE, DoneWhen, Handle, LedgerEvent, NewEvent, Pl
 
 
 /** What a step is about, as `repo#N`: from its handle, its condition, or the first reference in its title. */
+/**
+ * What a checkable condition still lacks to settle from the world (#203): `pr_merged` with no PR in `done_when` or the
+ * handle, a `tag_exists`/`package_published`/`ci_green` missing its tag, name or ref, ... Undefined when it can settle.
+ */
+export function conditionMissing(d: DoneWhen, s?: { handle?: Handle }): string | undefined {
+  switch (d.type) {
+    case "pr_merged": return d.pr || typeof s?.handle?.pr === "number" ? undefined : "pr_merged names no PR (done_when.pr and handle.pr are both absent)";
+    // checkCondition reads review_passed's PR from done_when only (it does not fall back to the handle), so a handle PR
+    // does not make this condition settle-able.
+    case "review_passed": return d.pr !== undefined ? undefined : "review_passed names no PR";
+    case "issue_closed": return d.repo && typeof d.issue === "number" ? undefined : "issue_closed names no issue";
+    case "tag_exists": return d.tag ? undefined : "tag_exists names no tag";
+    case "release_published": return d.tag ? undefined : "release_published names no tag";
+    case "package_published": return d.registry && d.name && d.version ? undefined : "package_published names no registry/name/version";
+    case "ci_green": return d.repo && d.ref && d.workflow ? undefined : "ci_green names no repo/ref/workflow";
+    case "gate": return d.script ? undefined : "gate names no script";
+    default: return undefined;
+  }
+}
+
 export function stepKey(s: { handle?: { repo?: string; issue?: number; pr?: number }; done_when?: { type: string; repo?: string; issue?: number; pr?: number }; title?: string }): string | undefined {
   const h = s.handle;
   if (h?.repo) {
@@ -142,7 +162,12 @@ export class LedgerView {
   }
   isStartable(s: Step): boolean {
     const p = this.plan(s.plan);
-    return !!p && !p.needs_owner && s.after.every((a) => this.step(a)?.state === "done");
+    if (!p || p.needs_owner) return false;
+    // #203: a step whose completion is the owner's word, or whose checkable condition lacks what it must name, cannot be
+    // taken by a worker: the selection used to offer it every time and the lead spent a turn deciding nothing could move.
+    if (s.done_when.type === "owner_confirms") return false;
+    if (conditionMissing(s.done_when, s)) return false;
+    return s.after.every((a) => this.step(a)?.state === "done");
   }
 
   /** State and ball, derived from what is stored and what the last check observed. */

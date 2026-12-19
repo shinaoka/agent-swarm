@@ -320,7 +320,7 @@ describe("the program wakes the lead when its work can move", () => {
   it("a ready step wakes it, once, from its own ten-minute check; a done or unknown step wakes nobody", async () => {
     const f = faux();
     const { d, matrix } = boot(f);
-    d.ledger.createPlan({ title: "p", steps: [{ title: "fix the macOS job", detail: "see CI", done_when: { type: "owner_confirms" } }] }, "lead:demo");
+    d.ledger.createPlan({ title: "p", steps: [{ title: "fix the macOS job", detail: "see CI", done_when: { type: "ci_green", repo: "org/repo", ref: "main", workflow: "ci" } }] }, "lead:demo");
     let seen = "";
     router(f, { parent: [(ctx: any) => { seen = JSON.stringify(ctx.messages); return f.call("matrix_send", { body: "Taking p1.1.", mentions: [] }); }, f.say("ok")] });
     await d.stallTick();
@@ -340,7 +340,7 @@ describe("the program wakes the lead when its work can move", () => {
   it("several ready steps start ONE run, listing them oldest first, not one run per step", async () => {
     const f = faux();
     const { d } = boot(f);
-    d.ledger.createPlan({ title: "p", steps: [{ title: "first", done_when: { type: "owner_confirms" } }, { title: "second", done_when: { type: "owner_confirms" } }, { title: "third", done_when: { type: "owner_confirms" } }] }, "lead:demo");
+    d.ledger.createPlan({ title: "p", steps: [{ title: "first", done_when: { type: "ci_green", repo: "org/repo", ref: "main", workflow: "ci" } }, { title: "second", done_when: { type: "ci_green", repo: "org/repo", ref: "main", workflow: "ci" } }, { title: "third", done_when: { type: "ci_green", repo: "org/repo", ref: "main", workflow: "ci" } }] }, "lead:demo");
     const seen: string[] = [];
     router(f, { parent: Array.from({ length: 6 }, () => (ctx: any) => { seen.push(JSON.stringify(ctx.messages)); return f.say("ok"); }) });
     await d.stallTick();

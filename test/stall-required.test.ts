@@ -15,7 +15,8 @@ describe("a red non-required check is not a stall (#80)", () => {
     const l = new Ledger(tmp(), () => T0, { scope: "superagent" });
     l.createPlan({ title: "p", steps: [{ title: "wait", kind: "release", done_when: { type: "tag_exists", repo: "tensor4all/tenferro-rs", tag: "v1" } }] }, "superagent");
     const id = l.plans()[0].id + ".1";
-    l.setState(id, "waiting", { actor: "superagent", waiting_on: "the owner's merge", until: new Date(T0.getTime() + 3600_000).toISOString() });
+    // a stored question (not a wait: #204 makes a wait with a future until quiet until it expires)
+    l.setState(id, "needs_owner", { actor: "superagent", question: "the owner's merge?" });
     const memory = new Memory(tmp(), () => T0);
     memory.init();
     const world: any = { gh: {}, packages: { published: async () => false }, gate: async () => 1 };

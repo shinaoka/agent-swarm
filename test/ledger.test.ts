@@ -10,7 +10,8 @@ const merged = (pr?: number) => ({ type: "pr_merged" as const, repo: "org/repo",
 describe("ledger rules", () => {
   it("no plan needs the owner's approval: a multi-step plan starts at once, and its later steps wait only for their dependencies", () => {
     const l = mk();
-    const many = l.createPlan({ title: "many", steps: [{ title: "A", done_when: merged() }, { title: "B", after: ["1"], done_when: merged() }] }, "lead:x");
+    // #203: a pr_merged condition needs its PR to be startable
+    const many = l.createPlan({ title: "many", steps: [{ title: "A", done_when: merged(1) }, { title: "B", after: ["1"], done_when: merged(2) }] }, "lead:x");
     expect(many.plan).not.toHaveProperty("approved");
     expect((l as any).approvePlan).toBeUndefined();
     expect(l.isStartable(l.step("p1.1")!)).toBe(true);
@@ -81,7 +82,7 @@ describe("ledger rules", () => {
 
   it("dependents become ready once, only when their dependencies are done", () => {
     const l = mk();
-    l.createPlan({ title: "x", steps: [{ title: "A", done_when: merged(1) }, { title: "B", after: ["1"], done_when: merged() }] }, "superagent");
+    l.createPlan({ title: "x", steps: [{ title: "A", done_when: merged(1) }, { title: "B", after: ["1"], done_when: merged(2) }] }, "superagent");
     expect(l.readySteps().map((s) => s.id)).toEqual(["p1.1"]);
     l.markReady("p1.1");
     l.setState("p1.1", "active", { actor: "superagent" });
