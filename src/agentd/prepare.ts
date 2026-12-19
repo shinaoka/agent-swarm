@@ -56,12 +56,12 @@ case "$verdict" in APPROVE|REJECT|COMMENTS) ;; *) echo "verdict must be APPROVE,
 head=$(gh pr view "$pr" -R "$repo" --json headRefOid --jq .headRefOid)
 [ -n "$head" ] || { echo "could not read the head of $repo#$pr" >&2; exit 1; }
 short=$(printf '%s' "$head" | cut -c1-8)
-seen=$(gh api "repos/$repo/pulls/$pr/reviews" --jq "[.[] | select(.commit_id == \\"$head\\") | .user.login] | unique | join(\\",\\")")
+seen=$(gh api "repos/$repo/pulls/$pr/reviews" --jq "[.[] | select(.commit_id == \\"$head\\") | select((.body // \\"\\") | test(\\"provisional|truncated\\"; \\"i\\") | not) | .user.login] | unique | join(\\",\\")")
 if [ -n "$seen" ]; then
   echo "refused: $repo#$pr already has a review at $short (by $seen): one verdict per head." >&2
   exit 2
 fi
-said=$(gh api "repos/$repo/issues/$pr/comments?per_page=100" --jq "[.[] | select(.body | test(\\"Head reviewed: $short|Head: $short\\")) | .user.login] | unique | join(\\",\\")" 2>/dev/null || true)
+said=$(gh api "repos/$repo/issues/$pr/comments?per_page=100" --jq "[.[] | select((.body // \\"\\") | test(\\"provisional|truncated\\"; \\"i\\") | not) | select(.body | test(\\"Head reviewed: $short|Head: $short\\")) | .user.login] | unique | join(\\",\\")" 2>/dev/null || true)
 if [ -n "$said" ]; then
   echo "refused: $repo#$pr already has a verdict comment at $short (by $said): one verdict per head." >&2
   exit 2

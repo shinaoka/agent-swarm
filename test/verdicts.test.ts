@@ -87,3 +87,15 @@ describe("a verdict must come from the swarm's own posting path (#189)", () => {
     expect(verdictAuthors({ bot: "Agent-Swarm-Shinaoka", verdictAuthors: ["Shinaoka"] })).toEqual(["shinaoka", "agent-swarm-shinaoka", "agent-swarm-shinaoka[bot]"]);
   });
 });
+
+
+describe("a provisional verdict is never the head's verdict (#198)", () => {
+  const HEAD = "c8ba642100000000000000000000000000000000";
+  const provisional = `**Verdict: CHANGES_REQUESTED (provisional — review truncated)**\nHead reviewed: ${HEAD}`;
+  const full = `Verdict: CHANGES_REQUESTED\nHead reviewed: ${HEAD}`;
+  it("skips provisional comments and reviews; the full verdict at the same head counts", () => {
+    expect(verdictAtHead(HEAD, { comments: [{ author: "a", body: provisional }] })).toBeUndefined();
+    expect(verdictAtHead(HEAD, { reviews: [{ author: "a", commit: HEAD, state: "CHANGES_REQUESTED", body: provisional }] })).toBeUndefined();
+    expect(verdictAtHead(HEAD, { comments: [{ author: "a", body: provisional }, { author: "a", body: full }] })).toMatchObject({ kind: "changes_requested" });
+  });
+});

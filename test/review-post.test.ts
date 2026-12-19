@@ -28,5 +28,7 @@ esac
     expect(args).toContain('select(.commit_id == "2fc2414800000000000000000000000000000000")');
     expect(args).toContain('join(",")');
     expect(args).not.toContain('select(.commit_id == )');
+    // #198: a provisional (truncated) verdict at the head does not block the full one
+    expect(args).toContain("provisional|truncated");
   });
 });

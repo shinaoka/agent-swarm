@@ -60,6 +60,16 @@ export const verdictHead = (body: string): string | undefined => {
 
 export const sameHead = (a: string, b: string) => a === b || (a.length >= 7 && b.startsWith(a)) || (b.length >= 7 && a.startsWith(b));
 
+/**
+ * A verdict a review that was cut short marked provisional (#198), e.g. `Verdict: CHANGES_REQUESTED (provisional —
+ * review truncated)`: the marker is on the Verdict line. It never counts as the head's verdict, so a full review can
+ * replace it at the same head (and the merge gate waits for that full verdict).
+ */
+export const verdictProvisional = (body: string): boolean => {
+  const line = String(body ?? "").split("\n").find((l) => /^[ \t>*_#-]*Verdict[ \t]*:/i.test(l)) ?? "";
+  return /\bprovisional\b|\btruncated\b/i.test(line);
+};
+
 export type CarryRule = "merge-of-main" | "docs-only" | "diff-checked";
 
 /** A verdict carried over from the head that was actually reviewed (#172), named in the verdict comment. */
@@ -117,6 +127,7 @@ export function verdictAtHead(
   const byTrusted = (a: string) => !trusted || trusted.includes(String(a ?? "").toLowerCase());
   for (const c of d.comments ?? []) {
     if (!byTrusted(c.author)) continue;
+    if (verdictProvisional(c.body)) continue; // #198: a provisional verdict is not the head's verdict
     const kind = verdictKind(c.body);
     const named = verdictHead(c.body);
     if (kind && named && sameHead(named, head)) {
@@ -126,6 +137,7 @@ export function verdictAtHead(
   }
   for (const r of d.reviews ?? []) {
     if (!byTrusted(r.author)) continue;
+    if (verdictProvisional(r.body ?? "")) continue; // #198
     if (!r.commit || !sameHead(r.commit.toLowerCase(), head)) continue;
     const kind = verdictKind(r.body ?? "") ?? (r.state === "APPROVED" ? "approve" : r.state === "CHANGES_REQUESTED" ? "changes_requested" : undefined);
     if (kind) return { kind, by: r.author, source: "review" };
