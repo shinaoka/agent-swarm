@@ -81,9 +81,15 @@ export async function stallCheck(
 
   for (const s of ledger.steps()) {
     const open = s.state !== "done" && s.state !== "dropped";
-    // #203: a checkable condition whose handle lacks the PR/tag/version cannot settle by itself: say so, once, instead of
-    // offering the step as takeable work.
-    const incomplete = open ? conditionMissing(s.done_when, s) : undefined;
+    // #203/#206: a checkable condition whose handle lacks the PR/tag/version cannot settle by itself — but a step that is
+    // declared early (dependencies still open), waits with a reason and a future `until`, is parked before its review date,
+    // or is attended by a live worker/request is not a stall: the handle gets filled when the PR opens. Report it only
+    // when it is the step's own turn and nobody is working on it.
+    // A `waiting` step's own note is the wait (until_passed after `until`); the condition note is not added beside it.
+    const waitHeld = s.state === "waiting" || (s.state === "parked" && (!s.parked || Date.parse(s.parked.review_at) > t));
+    const depsPending = s.after.some((a) => ledger.step(a)?.state !== "done");
+    const attended = (typeof s.handle?.request === "string" && s.handle.request !== "") || (typeof s.handle?.worker === "string" && s.handle.worker !== "" && ledger.observed.get(s.id)?.workerAlive !== false);
+    const incomplete = open && !waitHeld && !depsPending && !attended ? conditionMissing(s.done_when, s) : undefined;
     if (incomplete) stalled.push({ kind: "condition_incomplete", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: its condition cannot settle — ${incomplete}; put it in the step's handle or done_when (task_update handle, or task_update done_when)` });
     // An issue_closed step whose PR does not close the issue never finishes by itself: reported as soon as it is seen.
     const miss = open ? closingReferenceMissing(s, ledger.observed.get(s.id)) : undefined;

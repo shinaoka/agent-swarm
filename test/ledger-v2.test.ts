@@ -911,3 +911,35 @@ describe("a wait is a contract until its until (#204)", () => {
     expect(r.stalled.some((s) => s.kind === "ci_red")).toBe(false);
   });
 });
+
+
+describe("declaring a PR step early is not a stall (#206)", () => {
+  it("is quiet while waiting with a future until, and after until the note is the expired wait", async () => {
+    const l = new Ledger(tmp(), () => T0, { scope: "lead:demo" });
+    l.createPlan({ title: "chain", steps: [{ title: "later PR", kind: "pr", handle: { repo: "org/repo" }, done_when: { type: "pr_merged", repo: "org/repo" } }] }, "lead:demo");
+    l.setState("p1.1", "waiting", { actor: "lead:demo", waiting_on: "the previous version", until: "2026-03-02T00:00:00Z" });
+    const w = world(new FakeGh());
+    const r = await stall(l, w);
+    expect(r.stalled.some((s) => s.kind === "condition_incomplete")).toBe(false);
+    const due = await stall(l, w, new Date("2026-03-02T00:05:00Z"));
+    expect(due.stalled.map((s) => s.kind)).toEqual(["until_passed"]);
+  });
+
+  it("is quiet while its dependencies are open or a live worker attends it; reported when its turn comes unattended", async () => {
+    const l = new Ledger(tmp(), () => T0, { scope: "lead:demo" });
+    l.createPlan({ title: "chain", steps: [
+      { title: "first", done_when: { type: "tag_exists", repo: "org/repo", tag: "v1" } },
+      { title: "later PR", after: ["1"], kind: "pr", handle: { repo: "org/repo", worker: "w1" }, done_when: { type: "pr_merged", repo: "org/repo" } },
+    ] }, "lead:demo");
+    const w = world(new FakeGh());
+    const early = await stall(l, w);
+    expect(early.stalled.some((s) => s.kind === "condition_incomplete" && s.id === "p1.2")).toBe(false); // dependency p1.1 still open
+    l.setState("p1.1", "done", { actor: "program", evidence: "tag v1" });
+    l.setState("p1.2", "active", { actor: "lead:demo" });
+    const attended = await stall(l, w);
+    expect(attended.stalled.some((s) => s.kind === "condition_incomplete" && s.id === "p1.2")).toBe(false); // the worker opens the PR
+    l.detachWorker("p1.2", "the worker ended", "lead:demo");
+    const alone = await stall(l, w);
+    expect(alone.stalled.some((s) => s.kind === "condition_incomplete" && s.id === "p1.2")).toBe(true);
+  });
+});
