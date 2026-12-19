@@ -1196,3 +1196,19 @@ describe("an idle worker can be stopped from any run (#194)", () => {
     expect(calls).toEqual(["evo-w4"]);
   });
 });
+
+
+describe("crate_publish validates its workdir before cargo (#200)", () => {
+  it("expands ~ and refuses a missing directory with a clear message, not spawnSync cargo ENOENT", async () => {
+    const ctx = leadCtx();
+    ctx.ledger.createPlan({ title: "p", steps: [{ title: "approve", done_when: { type: "owner_confirms" } }] }, "lead:demo");
+    ctx.ledger.setState("p1.1", "done", { actor: "program", evidence: "owner confirmed in $x" });
+    const call = (workdir: string) => callTool(ctx, "crate_publish", { repo: "org/repo-a", crate: "cbrng", version: "0.15.0", commit: "abcdef1", step: "p1.1", workdir });
+    const tilde = await call("~/swarm/release/does-not-exist-xyz").then(() => "", (e: Error) => e.message);
+    expect(tilde).toMatch(/workdir \/Users\/.*\/swarm\/release\/does-not-exist-xyz does not exist on this machine \(given as ~\/swarm\/release\/does-not-exist-xyz; ~ is expanded here\)/);
+    expect(tilde).not.toMatch(/ENOENT/);
+    const other = await call("/Users/shinaoka/swarm/release/tenferro-rs-v0.15.0").then(() => "", (e: Error) => e.message);
+    expect(other).toMatch(/workdir \/Users\/shinaoka\/swarm\/release\/tenferro-rs-v0\.15\.0 does not exist on this machine/);
+    expect(other).not.toMatch(/ENOENT/);
+  });
+});

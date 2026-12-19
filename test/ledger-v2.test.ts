@@ -841,3 +841,36 @@ describe("owner_confirm resolves the superagent's relay id to the owner's event 
     expect(() => m.confirmByOwner("p1.1", "$unknown")).toThrow(/must post in the room of this step's plan.*#sir.*only through that relay/s);
   });
 });
+
+
+describe("a newer owner message replaces a done step's confirmation (#202)", () => {
+  it("replaces the recorded text when the newer message names the step; older or unnamed messages do not", () => {
+    const l = new Ledger(tmp(), () => T0, { scope: "lead:demo" });
+    l.createPlan({ title: "p", thread: "$t", steps: [{ title: "approve", done_when: { type: "owner_confirms" } }] }, "lead:demo");
+    const ev: any = {
+      "$old": { thread: "$t", time: new Date(T0.getTime() + 1000).toISOString(), body: "p1.1: approve the range cbrng〜tenferro-linalg" },
+      "$new": { thread: "$other", time: new Date(T0.getTime() + 3000).toISOString(), body: "p1.1: approve the 16 crates by name" },
+      "$older": { thread: "$t", time: new Date(T0.getTime() + 500).toISOString(), body: "p1.1: older" },
+    };
+    l.ownerEvents = (id: string) => id in ev;
+    l.ownerEventLookup = (id: string) => ev[id];
+    expect(l.confirmByOwner("p1.1", "$old").state).toBe("done");
+    expect(l.doneEvidence("p1.1")).toContain("$old");
+    // the newer message names the step and replaces the recorded confirmation; the step stays done
+    expect(l.confirmByOwner("p1.1", "$new").state).toBe("done");
+    expect(l.doneEvidence("p1.1")).toContain("$new");
+    expect(l.doneEvidence("p1.1")).not.toContain("$old");
+    // an older message does not replace it
+    expect(() => l.confirmByOwner("p1.1", "$older")).toThrow(/is not newer than the confirmation recorded/);
+    // the same message again is a no-op
+    expect(l.confirmByOwner("p1.1", "$new").state).toBe("done");
+    // a message that only sits in the plan's thread cannot replace a done step's confirmation
+    const m = new Ledger(tmp(), () => T0, { scope: "lead:demo" });
+    m.createPlan({ title: "p", thread: "$t", steps: [{ title: "approve", done_when: { type: "owner_confirms" } }] }, "lead:demo");
+    m.ownerEvents = () => true;
+    m.ownerEventLookup = () => ({ thread: "$t", time: new Date(T0.getTime() + 1000).toISOString(), body: "approve" });
+    m.confirmByOwner("p1.1", "$old");
+    m.ownerEventLookup = () => ({ thread: "$t", time: new Date(T0.getTime() + 2000).toISOString(), body: "approved, go on" });
+    expect(() => m.confirmByOwner("p1.1", "$new")).toThrow(/only be replaced by an owner message that names the step/);
+  });
+});

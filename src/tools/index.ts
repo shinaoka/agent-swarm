@@ -1,4 +1,5 @@
-import { mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { AgentTool } from "@mariozechner/pi-agent-core";
 import { Static, TSchema, Type } from "@mariozechner/pi-ai";
@@ -1671,7 +1672,14 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
         if (at && !String(at).toLowerCase().startsWith(a.commit.toLowerCase().slice(0, 40)) && !a.commit.toLowerCase().startsWith(String(at).toLowerCase().slice(0, 40))) {
           throw new Error(`refused: tag ${tag} points at ${String(at).slice(0, 8)}, not the approved ${a.commit.slice(0, 8)}: publish the commit the owner read`);
         }
-        const out = cargoPublish({ crate: a.crate, version: a.version, commit: a.commit, workdir: a.workdir });
+        // #200: `~` is expanded and the workdir must exist on this machine before cargo is spawned — spawnSync reports a
+        // missing cwd as `cargo ENOENT`, which sent a lead after PATH instead of the missing directory.
+        const workdir = resolve(a.workdir === "~" ? homedir() : a.workdir.startsWith("~/") ? join(homedir(), a.workdir.slice(2)) : a.workdir);
+        if (!existsSync(workdir)) {
+          throw new Error(`refused: crate_publish: workdir ${workdir} does not exist on this machine${workdir !== a.workdir ? ` (given as ${a.workdir}; ~ is expanded here)` : ""} — pass a clean checkout of the tag as a path on this host. Another machine's user path does not exist here.`);
+        }
+        if (!statSync(workdir).isDirectory()) throw new Error(`refused: crate_publish: workdir ${workdir} is not a directory`);
+        const out = cargoPublish({ crate: a.crate, version: a.version, commit: a.commit, workdir });
         const check = await verifyPublished({ crate: a.crate, version: a.version, commit: a.commit });
         return text(`published ${a.crate} ${a.version}${out ? ` (${out.split("\n").slice(-1)[0].slice(0, 120)})` : ""}\narchived commit: ${check.ok ? `matches ${a.commit.slice(0, 8)}` : `NOT VERIFIED: ${check.why}`}`);
       }),
@@ -1722,7 +1730,7 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
         if (!out.length) throw new LedgerError("nothing to do: give step+to, or plan+clear_flag");
         return out.join("; ");
       }),
-    mk("owner_confirm", "A step that is done when the owner confirms: name the owner's message that confirms it. The program checks the message is the owner's, is in the step's thread (or names the step), is newer than the step and has not confirmed another step; then it writes `done`. The model cannot write `done` itself.",
+    mk("owner_confirm", "A step that is done when the owner confirms: name the owner's message that confirms it. The program checks the message is the owner's, is in the step's thread (or names the step), is newer than the step and has not confirmed another step; then it writes `done`. A step already done may have its recorded confirmation replaced by a **newer** owner message that names the step (the owner's better word, e.g. a complete crate list); completion stays done and crate_publish reads the latest one. The model cannot write `done` itself.",
       Type.Object({ step: Type.String(), event_id: Type.String({ description: "the owner's Matrix event id" }) }),
       (a) => { const s = ledger.confirmByOwner(a.step, a.event_id); return `${s.id} is done (the owner confirmed in ${a.event_id})`; }),
     mk("task_query", "Read the ledger. view: plans | steps | ball | needs_owner | history | instructions | leads. State and ball are derived by the program from the handles; `ball` lists who must act next on every open step. `leads` (superagent) lists the open steps of each lead's ledger, read-only. `graph` is the dependency graph as Mermaid (who waits for whom, and each step's state).",

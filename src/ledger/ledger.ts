@@ -515,7 +515,7 @@ export class Ledger extends LedgerView {
   confirmByOwner(stepId: string, eventId: string): Step {
     const s = this.step(stepId);
     if (!s) throw new LedgerError(`no such step: ${stepId}`);
-    if (s.state === "done" || s.state === "dropped") throw new LedgerError(`${stepId} is ${s.state} and cannot change`);
+    if (s.state === "dropped") throw new LedgerError(`${stepId} is dropped and cannot change`);
     eventId = this.resolveOwnerEvent?.(eventId) ?? eventId;
     if (s.done_when.type !== "owner_confirms") throw new LedgerError(`${stepId} is done when ${s.done_when.type}, not when the owner confirms: the program checks that`);
     const ev = this.ownerEventInfo(eventId);
@@ -531,6 +531,21 @@ export class Ledger extends LedgerView {
     // One owner message may settle every step it **names** ("p485.3 OK / p24.1 OK"): the naming is what makes it specific to
     // each. A message that only sits in the plan's thread confirms one step, because nothing in it says which (#118).
     const spent = this.rawEvents().find((x: any) => x.type === "state_changed" && x.to === "done" && x.evidence === evidence);
+    if (spent && (spent as any).step !== stepId && !names) throw new LedgerError(`${eventId} already confirmed ${(spent as any).step}: one message confirms one step unless it names the step it confirms (name ${stepId} in it to settle both)`);
+    if (s.state === "done") {
+      // #202: a done owner_confirms step keeps its completion, but the recorded confirmation text may be replaced by a newer
+      // owner message that **names** the step — the owner's newer approval (a complete crate list) must be usable without
+      // asking the owner again. crate_publish reads the latest confirmation (doneEvidence is the last done event).
+      if (spent) return s; // this exact message is already the confirmation: nothing to change
+      if (!names) throw new LedgerError(`${stepId} is done: its confirmation can only be replaced by an owner message that names the step (a message that merely sits in the plan's thread confirms one step only)`);
+      const current = /owner confirmed in (\S+)/.exec(String(this.doneEvidence(stepId) ?? ""))?.[1];
+      const cur = current ? this.ownerEventInfo(current) : undefined;
+      if (cur && Date.parse(ev.time) <= Date.parse(cur.time)) {
+        throw new LedgerError(`${eventId} is not newer than the confirmation recorded on ${stepId} (${current}): a done step's confirmation is only replaced by a newer owner message (#202)`);
+      }
+      this.emit({ type: "state_changed", step: stepId, to: "done", actor: "program", evidence } as any);
+      return this.step(stepId)!;
+    }
     if (spent && !names) throw new LedgerError(`${eventId} already confirmed ${(spent as any).step}: one message confirms one step unless it names the step it confirms (name ${stepId} in it to settle both)`);
     return this.setState(stepId, "done", { actor: "program", evidence });
   }
