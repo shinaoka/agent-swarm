@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { executeRun, InboundItem } from "../src/run.js";
 import { Inbox } from "../src/util.js";
-import { Type } from "@mariozechner/pi-ai";
+import { Type, streamSimple } from "@mariozechner/pi-ai";
 import { faux, tmp } from "./helpers.js";
 
 const counter = () => {
@@ -148,6 +148,22 @@ describe("a run", () => {
     expect(out.tools).toEqual([{ name: "gh", ok: false }]);
     expect(out.finalText).toBe("recovered");
     expect(aborted).toBe(true);
+    f.reg.unregister();
+  });
+});
+
+
+describe("the thinking level reaches the transport (#213)", () => {
+  it("passes reasoning (pi-ai's thinking level) when reasoningEffort is configured", async () => {
+    const f = faux();
+    const { o } = opts(f, { requireAck: false, reasoningEffort: "low" });
+    const seen: any[] = [];
+    f.reg.setResponses([f.say("done")]);
+    const out = await executeRun({ ...o, streamFn: (model: any, context: any, options: any) => { seen.push(options); return streamSimple(model, context, options); } });
+    expect(out.status).toBe("idle");
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen[0].reasoning).toBe("low");
+    expect(seen[0].reasoningEffort).toBe("low");
     f.reg.unregister();
   });
 });

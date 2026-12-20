@@ -222,8 +222,10 @@ export async function executeRun(o: RunOptions): Promise<RunOutcome> {
   const config = {
     model: o.model,
     // The endpoint's thinking effort, when the configuration names one: "low" keeps some judgement for a fraction of the
-    // output tokens of the default, which is what the agents pay most for.
-    ...(o.reasoningEffort ? { reasoningEffort: o.reasoningEffort } : {}),
+    // output tokens of the default, which is what the agents pay most for. pi-ai's transport reads the level from
+    // `reasoning` (ThinkingLevel); `reasoningEffort` is kept for a custom stream function that read it before (#213:
+    // only reasoningEffort was set, so the default transport ignored it and the agents never thought at all).
+    ...(o.reasoningEffort ? { reasoning: o.reasoningEffort, reasoningEffort: o.reasoningEffort } : {}),
     getApiKey: (provider: string) => customApiKey(o.model) ?? getEnvApiKey(provider),
     convertToLlm: (ms: AgentMessage[]) => ms.filter((m: any) => ["user", "assistant", "toolResult"].includes(m.role)) as Message[],
     toolExecution: "sequential" as const,
