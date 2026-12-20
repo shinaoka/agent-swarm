@@ -5,7 +5,7 @@ import { buildLeadTools, buildTools, readFromLeadReports, toolNames, TOOL_TABLE,
 import { isOwnPrReviewRefusal } from "../src/subagents.js";
 import { DISPATCH_LANE } from "../src/session.js";
 import { LeadContext, NotAvailableYet, ToolContext } from "../src/tools/context.js";
-import { FakeGh, FakeMatrix, makeConfigDir, tmp } from "./helpers.js";
+import { FakeGh, FakeMatrix, issue, makeConfigDir, tmp } from "./helpers.js";
 import { clearOwnerTokens, GhCli, setOwnerToken } from "../src/github.js";
 import { loadConfig } from "../src/config.js";
 import { Memory } from "../src/memory.js";
@@ -1360,5 +1360,33 @@ describe("a multi-release owner message and a later approval of another release 
     const err = await callTool(ctx, "crate_publish", { repo: "tensor4all/t4a-cuda-kernels", crate: "t4a-cuda-kernels", version: "0.7.0", commit: "5a2f97a3964f29cabcdadcd7c32bfeb7c77396d9", tag: "v0.7.0", step: "p1.1", workdir: "/tmp/does-not-exist-xyz" })
       .then(() => "", (e: Error) => e.message);
     expect(err).toMatch(/tag v0\.7\.0 points at deadbeef, not the approved 5a2f97a3/);
+  });
+});
+
+
+describe("a near-duplicate of an open issue is refused (#213)", () => {
+  it("refuses a follow-up with the same parent and title terms, naming the open issue and the step waiting on it", async () => {
+    const ctx = leadCtx();
+    const repo = "org/repo-a";
+    (ctx.gh as any).issues.set(128, issue({
+      repo, number: 128, title: "Ship a fitted Auto route row (FITTED_ROWS) and publish the >10% regret list",
+      body: "Follow-up to #80 and #126 (the Auto route-selection machinery landed there).", labels: [],
+    }));
+    ctx.ledger.createPlan({ title: "owner decision for #128", steps: [{ title: "ask the owner about ai-ready for #128", done_when: { type: "issue_closed", repo, issue: 128 } }] }, "lead:demo");
+    ctx.ledger.setState("p1.1", "needs_owner", { actor: "lead:demo", question: "ai-ready on #128?" });
+    const err = await callTool(ctx, "gh", {
+      action: "issue_create", repo,
+      title: "Follow-up to #80: fill FITTED_ROWS and list regimes with >10% regret in the cost model",
+      body: "Follow-up to #80 (cost-model calibration).",
+    }).then(() => "", (e: Error) => e.message);
+    expect(err).toMatch(/refused: org\/repo-a#128 is already open/);
+    expect(err).toMatch(/same parent #80/);
+    expect(err).toContain("FITTED_ROWS");
+    expect(err).toMatch(/p1\.1/);
+    expect(err).toMatch(/route around the pending decision/);
+    expect(ctx.posted.some((x) => x.startsWith("create-issue"))).toBe(false);
+    // a genuinely different issue is still created
+    await callTool(ctx, "gh", { action: "issue_create", repo, title: "Fix the macOS build of the profiler", body: "unrelated" });
+    expect(ctx.posted.some((x) => x.startsWith("create-issue"))).toBe(true);
   });
 });

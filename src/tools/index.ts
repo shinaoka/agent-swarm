@@ -22,6 +22,7 @@ import { aiReadyRefusal, missingAiReady, reviewOnly } from "../ai-ready.js";
 import { RELAY_PREFIX } from "../matrix/relay.js";
 import { cargoPublish, verifyPublished } from "../release.js";
 import { approvalExcepts, approvalRefusal, approvalTextFor } from "../release-approval.js";
+import { findDuplicateOpenIssue, type OpenIssueLike } from "../issue-duplicate.js";
 import { hasOwnerToken } from "../github.js";
 import { kindFamily } from "../worker-kinds.js";
 
@@ -512,7 +513,15 @@ const leadGh = (ctx: LeadContext) =>
           await ctx.gh.assign(r, need(), login);
           return `assigned ${login}`;
         }
-        case "issue_create": { const r = leadRepo(ctx, a.repo, "write", true); return `created ${await ctx.gh.createIssue(r, { title: req(a.title, "title"), body: a.body ?? "", labels: a.labels })}`; }
+        case "issue_create": {
+          const r = leadRepo(ctx, a.repo, "write", true);
+          const title = req(a.title, "title");
+          // #213: an open issue with the same parent and title terms already covers this work (it may be waiting for the
+          // owner's ai-ready decision): refuse the duplicate and name it.
+          const dup = await duplicateIssueRefusal(ctx, r, title, a.body);
+          if (dup) throw new Error(dup);
+          return `created ${await ctx.gh.createIssue(r, { title, body: a.body ?? "", labels: a.labels })}`;
+        }
         case "pr_create": { const r = leadRepo(ctx, a.repo, "write"); return `created ${await ctx.gh.createPr(r, { title: req(a.title, "title"), body: a.body ?? "", head: req(a.head, "head"), base: req(a.base, "base"), draft: a.draft })}`; }
         case "edit": { const k = kind(); const r = leadRepo(ctx, a.repo, "write", k === "issue"); await ctx.gh.edit(r, k, need(), { title: a.title, body: a.body }); return "edited"; }
         case "close": {
@@ -1082,6 +1091,21 @@ export const TOOL_TABLE: Record<string, ToolEntry> = {
   upstream_request: { lead: upstreamRequest },
 };
 
+/**
+ * #213: refuse an issue that duplicates one already open for the same follow-up. The refusal names the open issue and
+ * the step that waits on it (often the owner's ai-ready decision): a second issue must not route around that decision.
+ */
+async function duplicateIssueRefusal(ctx: { gh: any; ledger: any }, repo: string, title: string, body?: string): Promise<string | undefined> {
+  const open: OpenIssueLike[] = await ctx.gh.listOpen(repo).then((r: { issues?: unknown[] }) => (r.issues ?? []) as unknown as OpenIssueLike[]).catch(() => []);
+  const dup = findDuplicateOpenIssue({ title, body }, open);
+  if (!dup) return undefined;
+  const x = dup.issue;
+  const step = ctx.ledger.steps().find((s: any) => s.state !== "done" && s.state !== "dropped"
+    && ((s.handle?.repo === repo && s.handle?.issue === x.number) || (s.done_when.type === "issue_closed" && s.done_when.repo === repo && s.done_when.issue === x.number)));
+  const waiting = step ? ` The open step ${step.id} (${step.state}) points at it${step.state === "needs_owner" && step.question ? `: ${step.question}` : ""}.` : "";
+  return `refused: ${repo}#${x.number} is already open for this work ("${x.title}"; ${dup.why}). ${step ? `A second issue would route around the pending decision on ${step.id}` : "A second issue would duplicate it"}: reuse #${x.number} (comment there, or answer the owner's question about it) instead of opening another.${waiting}`;
+}
+
 /** #208: a lead's narrowed `gh` has no `repoFile`; its `reader` does (the superagent's `gh` is the whole client). */
 const repoReadOf = (ctx: any): ((repo: string, path: string, ref: string) => Promise<string>) | undefined => ctx.reader?.repoFile ?? ctx.gh?.repoFile;
 /** #208: dereference the tag before reading its files; a client that cannot (an old fake) keeps the tag name. */
@@ -1462,6 +1486,9 @@ function matrixAndGh(ctx: ToolContext): AgentTool<any>[] {
             // Only the issue-only repositories: the superagent's GitHub stays metadata-only on the project.
             if (!ctx.cfg.project.issueRepos?.includes(a.repo)) throw new Error(`refused: issues may be filed only in ${(ctx.cfg.project.issueRepos ?? []).join(", ") || "no repository"}`);
             if (!a.title) throw new Error("title is required");
+            // #213: the same open-issue duplicate check as the lead's issue_create.
+            const dup2 = await duplicateIssueRefusal(ctx, a.repo, a.title, a.body);
+            if (dup2) throw new Error(dup2);
             const writer = ctx.gh as unknown as { createIssue(repo: string, a: { title: string; body: string; labels?: string[] }): Promise<string> };
             return `created ${await writer.createIssue(a.repo, { title: a.title, body: a.body ?? "", labels: a.labels })}`;
           }
