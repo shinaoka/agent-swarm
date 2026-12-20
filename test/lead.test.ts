@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { LeadDaemon, assertOwnMemory, classify } from "../src/lead.js";
@@ -36,11 +36,12 @@ function snapshot(root: string, rel = ""): Record<string, string> {
   return out;
 }
 
-function boot(f: ReturnType<typeof faux>, o: { memoryDir?: string; superagentMemory?: string[]; gh?: FakeGh; clock?: () => Date; configDir?: string; workers?: { leadWorkers(): Promise<string> } } = {}) {
+function boot(f: ReturnType<typeof faux>, o: { memoryDir?: string; superagentMemory?: string[]; gh?: FakeGh; clock?: () => Date; configDir?: string; workers?: { leadWorkers(): Promise<string> }; projectStateDir?: string; stateDir?: string } = {}) {
   const matrix = new FakeMatrix();
   const memoryDir = o.memoryDir ?? tmp();
   const d = new LeadDaemon({
-    configDir: o.configDir ?? configWithLead(), lead: "demo", memoryDir, stateDir: tmp(), superagentMemory: o.superagentMemory, matrix,
+    configDir: o.configDir ?? configWithLead(), lead: "demo", memoryDir, stateDir: o.stateDir ?? tmp(), superagentMemory: o.superagentMemory, matrix,
+    ...(o.projectStateDir ? { projectStateDir: o.projectStateDir } : {}),
     gh: o.gh ?? new FakeGh(), resolveModel: () => f.reg.getModel(), log: () => {}, clock: o.clock, ...(o.workers ? { workers: o.workers } : {}),
   });
   return { d, matrix, memoryDir };
@@ -700,6 +701,38 @@ describe("one run per lead, and a run reads across its threads (#184)", () => {
     // both messages got their own thread (the program's "could not answer" when the model sends nothing)
     const threads = matrix.sent.filter((m) => /could not answer \$m[AB]1/.test(m.body)).map((m) => m.threadRoot);
     expect(threads.sort()).toEqual(["$mA1", "$mB1"]);
+    f.reg.unregister();
+  });
+});
+
+
+describe("owner messages in #sir reach a lead without a relay (#207 E)", () => {
+  it("wakes for an owner message that names its step, keeps it readable, and confirms with the owner's own event id", async () => {
+    const f = faux();
+    const shared = tmp();
+    const { d } = boot(f, { projectStateDir: shared });
+    d.ledger.createPlan({ title: "publish colmat", steps: [
+      { title: "approve the publish", done_when: { type: "owner_confirms" } },
+      { title: "colmat 0.37.0 is on crates.io", done_when: { type: "package_published", registry: "crates", name: "colmat", version: "0.37.0", repo: "tensor4all/colmat-rs" } },
+    ] }, "lead:demo");
+    let seen = "";
+    router(f, { parent: [(ctx: any) => { seen = JSON.stringify(ctx.messages); return f.say("ok"); }, f.say("ok")] });
+    // the superagent publishes the owner's message after this lead started (no relay into the lead's room)
+    appendFileSync(join(shared, "owner-events.jsonl"), JSON.stringify({ event_id: "$sirOwner", time: new Date(Date.now() + 60_000).toISOString(), thread: "$sirThread", room: "!sir:x", body: "p1.1: colmat 0.37.0 を publish してよい" }) + "\n");
+    await d.stallTick();
+    await d.lanes.idle();
+    expect(seen).toContain("The owner wrote in the swarm room");
+    expect(seen).toContain("$sirOwner");
+    expect(seen).toContain("p1.1");
+    // the lead can read the owner's own line from #sir, and it is the evidence: no relay id is needed
+    const log = (d as any).threadLog;
+    expect(log.find("$sirOwner")?.body).toContain("colmat 0.37.0");
+    expect(log.read("room:!sir:x").some((e: any) => e.eventId === "$sirOwner")).toBe(true);
+    expect(d.ledger.confirmByOwner("p1.1", "$sirOwner").state).toBe("done");
+    // announced once: the same message does not wake again
+    await d.stallTick();
+    await d.lanes.idle();
+    expect(seen.match(/The owner wrote in the swarm room/g) ?? []).toHaveLength(1);
     f.reg.unregister();
   });
 });

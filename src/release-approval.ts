@@ -70,6 +70,9 @@ export function exceptionsOf(said: string): string[] {
   return [...out];
 }
 
+/** Does the approval except this crate (exact or a `-suffix` match)? */
+export const approvalExcepts = (said: string, crate: string): boolean => exceptionsOf(said).some((x) => nameMatches(crate, x));
+
 const nameMatches = (crate: string, token: string): boolean => {
   const c = crate.toLowerCase();
   const t = token.toLowerCase();

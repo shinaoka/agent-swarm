@@ -22,6 +22,7 @@ import { stallCheck } from "./ledger/stall.js";
 import { MatrixPort, Mention } from "./matrix/types.js";
 import { agentKind } from "./matrix/wake.js";
 import { ThreadLog } from "./matrix/threadlog.js";
+import { appendSharedOwnerEvent } from "./owner-events.js";
 import { Memory } from "./memory.js";
 import { InboundItem } from "./run.js";
 import { Job, Scheduler } from "./scheduler.js";
@@ -337,6 +338,9 @@ export class Daemon {
         // instructions in the file, even though `instructions()` keeps the latest).
         if (!this.memory.instructions().some((i) => i.event_id === m.eventId)) {
           this.memory.appendJsonl("instructions.jsonl", { event_id: m.eventId, time: new Date(m.timestampMs).toISOString(), thread: root, body: msg.body, status: "open" });
+          // #207 E: publish the owner's own event so a lead can read it and confirm with it without the relay being the
+          // only record (the owner may write in #sir, where the lead is not present).
+          try { appendSharedOwnerEvent(this.o.projectStateDir ?? this.o.stateDir, { event_id: m.eventId, time: new Date(m.timestampMs).toISOString(), thread: root, room: m.roomId, body: msg.body }); } catch { /* best effort */ }
         }
       }
       this.dispatched.add(m.eventId);

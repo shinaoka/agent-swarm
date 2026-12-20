@@ -21,7 +21,7 @@ import { verifyCarry } from "../carry.js";
 import { aiReadyRefusal, missingAiReady, reviewOnly } from "../ai-ready.js";
 import { RELAY_PREFIX } from "../matrix/relay.js";
 import { cargoPublish, verifyPublished } from "../release.js";
-import { approvalRefusal } from "../release-approval.js";
+import { approvalExcepts, approvalRefusal } from "../release-approval.js";
 import { hasOwnerToken } from "../github.js";
 import { kindFamily } from "../worker-kinds.js";
 
@@ -1732,7 +1732,45 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
       }),
     mk("owner_confirm", "A step that is done when the owner confirms: name the owner's message that confirms it. The program checks the message is the owner's, is in the step's thread, or names the step, or names the crate@version (or repository@version) the step's plan publishes (so the owner need not know this ledger's step id), is newer than the step and has not confirmed an unrelated step; then it writes `done`. One owner message that names several steps may confirm each of them. A step already done may have its recorded confirmation replaced by a **newer** owner message that names the step (the owner's better word, e.g. a complete crate list); completion stays done and crate_publish reads the latest one. The model cannot write `done` itself.",
       Type.Object({ step: Type.String(), event_id: Type.String({ description: "the owner's Matrix event id" }) }),
-      (a) => { const s = ledger.confirmByOwner(a.step, a.event_id); return `${s.id} is done (the owner confirmed in ${a.event_id})`; }),
+      async (a) => {
+        // #207 D: before the approval is written, check that it covers every crate this plan still has to publish at the
+        // version it names. A gap is refused once, listing the uncovered crates, while the owner is still in the
+        // conversation — instead of the first crate_publish failing after the approval was recorded.
+        const st = ledger.step(a.step);
+        if (st && st.state !== "dropped" && st.done_when.type === "owner_confirms") {
+          const ownerId = ledger.resolveOwnerEvent?.(a.event_id) ?? a.event_id;
+          const said = ledger.ownerMessage(ownerId) ?? "";
+          const planSteps = ledger.steps({ plan: st.plan });
+          const pubs = planSteps.filter((x) => x.done_when.type === "package_published" && x.state !== "done" && x.state !== "dropped") as Array<Step & { done_when: Extract<DoneWhen, { type: "package_published" }> }>;
+          const versions = new Set([...said.matchAll(/(?<![0-9.])(\d+\.\d+\.\d+)(?![0-9.])/g)].map((m) => m[1]));
+          const tagOf = /\bv\d+\.\d+\.\d+\b/.exec(said)?.[0];
+          const handleRepos = [...new Set(planSteps.map((x) => x.handle?.repo).filter((x): x is string => typeof x === "string"))];
+          const mentioned = (base: string) => new RegExp(`(^|[^A-Za-z0-9_-])${base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^A-Za-z0-9_-]|$)`).test(said);
+          if (said && versions.size && pubs.some((p) => versions.has(p.done_when.version))) {
+            const uncovered: string[] = [];
+            const seen = new Set<string>();
+            for (const p of pubs) {
+              const d = p.done_when;
+              if (!versions.has(d.version)) continue;
+              if (approvalExcepts(said, d.name)) continue; // excepted from the release: the plan step is not a gap
+              const key = `${d.name}@${d.version}`;
+              if (seen.has(key)) continue;
+              seen.add(key);
+              const n = d.name.toLowerCase();
+              const repo = d.repo
+                ?? handleRepos.find((r) => { const b = r.split("/").pop()!.toLowerCase(); return b === n || n.startsWith(`${b}-`) || b.startsWith(`${n}-`); })
+                ?? (handleRepos.filter((r) => mentioned(r.split("/").pop()!)).length === 1 ? handleRepos.find((r) => mentioned(r.split("/").pop()!)) : undefined);
+              if (!repo) continue; // no repository to read the tag from: crate_publish checks this one
+              const tag = tagOf ?? `v${d.version}`;
+              const refusal = await approvalRefusal({ said, crate: d.name, version: d.version, tag, repo, readFile: (path) => (ctx.gh as any).repoFile?.(repo, path, tag) ?? Promise.resolve(undefined) });
+              if (refusal) uncovered.push(`${d.name} ${d.version}: ${refusal.replace(/^refused: /, "")}`);
+            }
+            if (uncovered.length) throw new Error(`refused: the owner's confirmation does not cover every crate this plan still publishes at the version it names; the step is not confirmed, so nothing is published. Fix the approval (the crate names, count or tag) and confirm once:\n${uncovered.join("\n")}`);
+          }
+        }
+        const s = ledger.confirmByOwner(a.step, a.event_id);
+        return `${s.id} is done (the owner confirmed in ${a.event_id})`;
+      }),
     mk("task_query", "Read the ledger. view: plans | steps | ball | needs_owner | history | instructions | leads. State and ball are derived by the program from the handles; `ball` lists who must act next on every open step. `leads` (superagent) lists the open steps of each lead's ledger, read-only. `graph` is the dependency graph as Mermaid (who waits for whom, and each step's state).",
       Type.Object({ view: Type.String(), plan: opt(Type.String()), state: opt(Type.String()), step: opt(Type.String()), lead: opt(Type.String()) }),
       (a) => {

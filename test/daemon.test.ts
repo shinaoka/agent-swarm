@@ -6,19 +6,31 @@ import { FakeGh, FakeMatrix, faux, makeConfigDir, pr, router, tmp } from "./help
 import { Mention } from "../src/matrix/types.js";
 import { sleep } from "../src/util.js";
 
-function boot(f: ReturnType<typeof faux>, clock?: () => Date) {
+function boot(f: ReturnType<typeof faux>, clock?: () => Date, projectStateDir?: string) {
   const matrix = new FakeMatrix();
   const gh = new FakeGh();
   const memoryDir = tmp();
   const stateDir = tmp();
   const d = new Daemon({
-    configDir: makeConfigDir(), memoryDir, stateDir, matrix, gh, gateRunner: async () => ({ code: 0, out: "" }),
+    configDir: makeConfigDir(), memoryDir, stateDir, ...(projectStateDir ? { projectStateDir } : {}), matrix, gh, gateRunner: async () => ({ code: 0, out: "" }),
     packages: { published: async () => false }, resolveModel: () => f.reg.getModel(), log: () => {}, clock,
   });
   return { d, matrix, gh, memoryDir, stateDir };
 }
 
 describe("an owner message, end to end", () => {
+  it("publishes the owner's own message to the shared project state for the leads (#207 E)", async () => {
+    const f = faux();
+    const shared = tmp();
+    const { d, matrix } = boot(f, undefined, shared);
+    router(f, { parent: [f.say("ok")] });
+    await d.handleMention(matrix.incoming("$ownerOwn", "colmat 0.37.0 を publish してよい"));
+    await d.lanes.idle();
+    const lines = readFileSync(join(shared, "owner-events.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    expect(lines).toEqual([expect.objectContaining({ event_id: "$ownerOwn", body: "colmat 0.37.0 を publish してよい", room: "!owner:x" })]);
+    f.reg.unregister();
+  });
+
   it("a follow-up in #sir sees the conversation: the room's recent messages, including this agent's own, are in the context", async () => {
     const f = faux();
     const { d, matrix } = boot(f);

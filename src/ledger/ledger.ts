@@ -45,6 +45,12 @@ export function namesPlanPublish(body: string, steps: Step[]): boolean {
   return pubs.some((p) => named(p.done_when.name, p.done_when.version) || [...repos].some((r) => named(r, p.done_when.version)));
 }
 
+/** #207 E/B: does the owner's message name this step (its id), or what its plan publishes? */
+export function ownerMessageAboutStep(body: string, step: Step, planSteps: Step[]): boolean {
+  if (new RegExp(`(^|[^\\w.])${step.id.replace(/\./g, "\\.")}($|[^\\w])`).test(body)) return true;
+  return step.done_when.type === "owner_confirms" && namesPlanPublish(body, planSteps);
+}
+
 export function stepKey(s: { handle?: { repo?: string; issue?: number; pr?: number }; done_when?: { type: string; repo?: string; issue?: number; pr?: number }; title?: string }): string | undefined {
   const h = s.handle;
   if (h?.repo) {

@@ -1212,3 +1212,54 @@ describe("crate_publish validates its workdir before cargo (#200)", () => {
     expect(other).not.toMatch(/ENOENT/);
   });
 });
+
+
+describe("owner_confirm checks the whole release before it records the approval (#207 D)", () => {
+  const seven = ["t4a-gemm", "t4a-gemm-common", "t4a-gemm-f16", "t4a-gemm-f32", "t4a-gemm-f64", "t4a-gemm-c32", "t4a-gemm-c64"];
+  const files = (members: string[]) => {
+    const f: Record<string, string> = { "Cargo.toml": `[workspace]\nmembers = [${members.map((m) => `"${m}"`).join(", ")}]\n` };
+    for (const m of members) f[`${m}/Cargo.toml`] = `[package]\nname = "${m}"\nversion = "0.22.0"\n`;
+    return f;
+  };
+  const setup = (said: string, members: string[] = seven) => {
+    const ctx = leadCtx();
+    ctx.ledger.createPlan({ title: "publish t4a-gemm", steps: [
+      { title: "approve the publish", done_when: { type: "owner_confirms" } },
+      ...seven.map((n) => ({ title: `${n} 0.22.0 is on crates.io`, after: ["1"], done_when: { type: "package_published" as const, registry: "crates", name: n, version: "0.22.0", repo: "tensor4all/t4a-gemm" } })),
+    ] }, "lead:demo");
+    const f = files(members);
+    (ctx.gh as any).repoFile = async (_repo: string, path: string, _ref: string) => f[path];
+    ctx.ledger.ownerEvents = () => true;
+    ctx.ledger.ownerEventLookup = () => ({ thread: "$t", time: new Date(Date.now() + 60_000).toISOString(), body: said });
+    return ctx;
+  };
+
+  it("refuses once, listing every uncovered crate, when the count does not match the tag; nothing is recorded", async () => {
+    const ctx = setup("t4a-gemm 0.22.0（7 crate）の publish を承認", seven.filter((n) => n !== "t4a-gemm-c64"));
+    const err = await callTool(ctx, "owner_confirm", { step: "p1.1", event_id: "$yes" }).then(() => "", (e: Error) => e.message);
+    expect(err).toMatch(/does not cover every crate this plan still publishes/);
+    expect(err).toMatch(/says 7 crate\(s\) at 0\.22\.0, but the workspace at v0\.22\.0 has 6 publishable/);
+    expect(err).toContain("t4a-gemm-common 0.22.0");
+    expect(err).toContain("t4a-gemm 0.22.0");
+    expect(ctx.ledger.step("p1.1")!.state).not.toBe("done");
+    expect(ctx.ledger.readySteps()).toEqual([]);
+  });
+
+  it("records the approval once it covers every crate, and the publish steps become ready", async () => {
+    const ctx = setup("t4a-gemm 0.22.0（7 crate）の publish を承認");
+    const out = await callTool(ctx, "owner_confirm", { step: "p1.1", event_id: "$yes" });
+    expect(String(out.content[0].text)).toMatch(/p1\.1 is done/);
+    expect(ctx.ledger.step("p1.1")!.state).toBe("done");
+    expect(ctx.ledger.readySteps().map((s) => s.id)).toContain("p1.2");
+  });
+
+  it("refuses a message that names only one crate of a seven-crate plan, listing the other six", async () => {
+    // naming only t4a-gemm-common (not the repository "t4a-gemm" + version) does not cover the other crates
+    const ctx = setup("t4a-gemm-common 0.22.0 を publish してよい");
+    const err = await callTool(ctx, "owner_confirm", { step: "p1.1", event_id: "$yes" }).then(() => "", (e: Error) => e.message);
+    expect(err).toMatch(/does not cover every crate this plan still publishes/);
+    expect(err).toContain("t4a-gemm-f32 0.22.0: the owner's confirmation");
+    expect(err).not.toContain("t4a-gemm-common 0.22.0:");
+    expect(ctx.ledger.step("p1.1")!.state).not.toBe("done");
+  });
+});

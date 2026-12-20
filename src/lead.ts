@@ -13,12 +13,13 @@ import { World, workerAliveFrom } from "./ledger/checks.js";
 import { stallCheck } from "./ledger/stall.js";
 import { Scheduler } from "./scheduler.js";
 import { loadKinds } from "./ledger/kinds.js";
-import { Ledger } from "./ledger/ledger.js";
+import { Ledger, ownerMessageAboutStep } from "./ledger/ledger.js";
 import { parseUpstreamRequest } from "./ledger/request.js";
 import { Step } from "./ledger/types.js";
 import { MatrixPort, Mention } from "./matrix/types.js";
 import { agentKind } from "./matrix/wake.js";
-import { ThreadLog } from "./matrix/threadlog.js";
+import { ThreadLog, type ThreadEntry } from "./matrix/threadlog.js";
+import { readSharedOwnerEvents, type SharedOwnerEvent } from "./owner-events.js";
 import { Memory } from "./memory.js";
 import { writeCutOffHandoff } from "./handoff.js";
 import { defaultResolveModel } from "./daemon.js";
@@ -256,6 +257,11 @@ export class LeadDaemon {
   private relayedOwner = new Map<string, { relay: string; at: string }>();
   /** #163: the superagent's relay event id → the owner's event id it carries. */
   private relayToOwner = new Map<string, string>();
+  /** #207 E: owner messages the superagent published to the project state (the owner may write in #sir, not this lead's room). */
+  private sharedOwner = new Map<string, SharedOwnerEvent>();
+  private sharedOwnerUnseen = new Set<string>();
+  /** The time up to which shared owner messages have been seen: a message arrives while the lead is down too. */
+  private sharedOwnerCursor: number | undefined;
   /** The minimum interval between this lead's runs (#126): a lead that runs every two minutes pays for its whole context twice. */
   private readonly gate: RunGate;
   /** When this lead was last told that a slot stands idle (#132): at most one of those every fifteen minutes. */
@@ -309,7 +315,10 @@ export class LeadDaemon {
       const i = this.memory.instructions().find((x) => x.event_id === id);
       if (i) return { thread: i.thread, time: i.time, body: i.body };
       const r = this.relayedOwner.get(id);
-      return r ? { time: this.clock().toISOString(), body: r.at } : undefined;
+      if (r) return { time: this.clock().toISOString(), body: r.at };
+      // #207 E: an owner message in #sir (published by the superagent) is usable directly, with its own event id.
+      const e = this.sharedOwner.get(id);
+      return e ? { thread: e.thread, time: e.time, body: e.body } : undefined;
     };
     this.cursors = cursorState(o.stateDir);
     this.gate = new RunGate({
@@ -318,6 +327,11 @@ export class LeadDaemon {
     });
     this.spend = new Spend(spendState(o.stateDir), this.clock, o.projectStateDir ? { dir: o.projectStateDir, agent: `lead-${o.lead}` } : undefined, (m) => this.log(m), `lead-${o.lead}`);
     this.threadLog = new ThreadLog(o.stateDir);
+    try {
+      const at = JSON.parse(readFileSync(join(o.stateDir, "owner-events-seen.json"), "utf8")).at;
+      if (typeof at === "string" && !Number.isNaN(Date.parse(at))) this.sharedOwnerCursor = Date.parse(at);
+    } catch { /* none yet: the first look treats what is already there as history */ }
+    this.refreshOwnerEvents(true);
     this.guard = new SendGuard({ clock: this.clock });
     // The call log of #130: one line per GitHub call, under the project's state dir, named after this lead.
     this.gh = o.gh ?? new GhCli(o.ghTimeoutMs, undefined, { logPath: join(o.projectStateDir ?? o.stateDir, "gh-calls.jsonl"), agent: `lead-${o.lead}`, now: () => this.clock(), github: this.cfg.project.github });
@@ -537,6 +551,8 @@ export class LeadDaemon {
 
   /** The ten-minute check of its own ledger: settles what the world settled, wakes for what is ready or stalled. */
   async stallTick(): Promise<void> {
+    this.refreshOwnerEvents();
+    this.wakeForOwnerEvents();
     const rep = await stallCheck(this.ledger, this.world, this.memory, this.cfg.project.stall, this.clock());
     // One item, one lane: what was settled (a merged PR is reported in #sir), what is ready, and own work with no step.
     const todo = this.ledger.steps().filter((x) => x.state === "todo").length;
@@ -550,6 +566,60 @@ export class LeadDaemon {
     if (text === this.lastStallText) return;
     this.lastStallText = text;
     this.gated("stall", () => this.lanes.dispatch("job:stall", { kind: "stall", text }));
+  }
+
+  /**
+   * #207 E: read the owner messages the superagent published to the shared project state. A message that arrived while this
+   * lead was down is news too; on the very first look the existing ones are history (the cursor starts at the newest).
+   */
+  private refreshOwnerEvents(initial = false): void {
+    const events = readSharedOwnerEvents(this.o.projectStateDir);
+    if (!events.length) return;
+    let changed = false;
+    if (initial && this.sharedOwnerCursor === undefined) {
+      this.sharedOwnerCursor = events.reduce((max, e) => Math.max(max, Date.parse(e.time) || 0), 0);
+      changed = true;
+    }
+    for (const e of events) {
+      if (this.sharedOwner.has(e.event_id)) continue;
+      this.sharedOwner.set(e.event_id, e);
+      this.ownerEventIds.add(e.event_id);
+      changed = true;
+      const t = Date.parse(e.time) || this.clock().getTime();
+      if (this.sharedOwnerCursor === undefined || t > this.sharedOwnerCursor) this.sharedOwnerUnseen.add(e.event_id);
+      // The lead can read it with matrix_read (event=<id> or room "sir"), like any owner line it saw itself.
+      const entry: ThreadEntry = { eventId: e.event_id, senderId: this.cfg.project.matrix.ownerId, timestampMs: t, body: e.body, from: "owner", ...(e.thread ? { thread: e.thread } : {}) };
+      this.threadLog.add(e.thread ?? e.event_id, entry);
+      if (e.room) this.threadLog.add(`room:${e.room}`, entry);
+    }
+    if (this.sharedOwnerCursor === undefined) this.sharedOwnerCursor = this.clock().getTime();
+    if (changed) this.persistOwnerCursor();
+  }
+
+  private persistOwnerCursor(): void {
+    try { writeFileSync(join(this.o.stateDir, "owner-events-seen.json"), JSON.stringify({ at: new Date(this.sharedOwnerCursor ?? this.clock().getTime()).toISOString() }) + "\n"); } catch { /* best effort */ }
+  }
+
+  /** Wake for an owner message in #sir that names an open owner_confirms step: the relay is no longer the only way. */
+  private wakeForOwnerEvents(): void {
+    if (!this.sharedOwnerUnseen.size) return;
+    const open = this.ledger.steps().filter((s) => s.state !== "done" && s.state !== "dropped" && s.done_when.type === "owner_confirms");
+    const lines: string[] = [];
+    let maxT = this.sharedOwnerCursor ?? 0;
+    for (const id of [...this.sharedOwnerUnseen]) {
+      const e = this.sharedOwner.get(id);
+      this.sharedOwnerUnseen.delete(id);
+      if (!e) continue;
+      maxT = Math.max(maxT, Date.parse(e.time) || 0);
+      const hit = open.find((s) => ownerMessageAboutStep(e.body, s, this.ledger.steps({ plan: s.plan })));
+      if (hit) lines.push(`- owner event ${id} (${e.time}): ${e.body.replace(/\s+/g, " ").slice(0, 300)} — names your step ${hit.id} "${hit.title}"`);
+    }
+    this.sharedOwnerCursor = Math.max(this.sharedOwnerCursor ?? 0, maxT);
+    this.persistOwnerCursor();
+    if (!lines.length) return;
+    const text = `The owner wrote in the swarm room (#sir); no relay was needed. Read one with matrix_read event=<id>. For each that is the decision you wait for, call owner_confirm(<step>, <event id>):\n${lines.join("\n")}`;
+    this.log(`owner events: ${lines.length} matching open step(s)`);
+    this.gated("owner", () => this.lanes.dispatch("job:work", { kind: "step_ready", text }));
   }
 
   /** The jobs this lead runs: its own from the configuration (`owner = "lead:<id>"`), the ones it made, and the check of its ledger. */
@@ -599,6 +669,7 @@ export class LeadDaemon {
 
   private async process(m: Mention, entry: Entry): Promise<void> {
     try {
+      this.refreshOwnerEvents();
       const { matrix } = this.cfg.project;
       // A room of two (a DM with the owner, or a room with the superagent): the other member's message wakes it, mention
       // or not; anyone not on the list does not.
