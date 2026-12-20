@@ -88,10 +88,72 @@ function orderTokens(body: string): string[] {
   return [...body.matchAll(/\b([a-z][a-z0-9]*(?:-[a-z0-9]+)*)\b/g)].map((m) => m[1].toLowerCase());
 }
 
-/** A count the message gives ("7 crate", "7 crates", "7個"): the resolved workspace set must have exactly this many. */
-export function crateCountOf(said: string): number | undefined {
-  const m = /(?:^|[^0-9.])(\d+)\s*(?:個|つの?|crates?|packages?)\b/i.exec(said);
-  return m ? Number(m[1]) : undefined;
+export interface CountHit { n: number; context: string; scope?: string; reason?: string; }
+export interface CountInfo { used?: number; conflict?: string; hits: CountHit[]; }
+
+/**
+ * The crate count the message gives for this version (#207, #211). A count inside a clause about **another version**
+ * ("他の 6 crate は 0.22.0 のまま") or saying the crates are not published ("のまま", "stay", "excluded", "not publish",
+ * "出さない") is not this release's count. Several counts: prefer one whose clause names the approved version; if they
+ * still conflict, refuse listing every count found.
+ */
+export function crateCountInfo(said: string, version?: string): CountInfo {
+  const clean = (version ?? "").replace(/^v/, "");
+  const versionsIn = (t: string) => [...t.matchAll(/(?<![0-9.])(\d+\.\d+\.\d+)(?![0-9.])/g)].map((x) => x[1]);
+  const hits: CountHit[] = [];
+  for (const m of said.matchAll(/(?:^|[^0-9.])(\d+)\s*(?:個|つの?|crates?|packages?)\b/gi)) {
+    const idx = (m.index ?? 0) + m[0].indexOf(m[1]);
+    // The clause: inside parentheses, the parentheses and the text just before them; otherwise the text between
+    // delimiters around the count.
+    let depth = 0;
+    let open = -1;
+    for (let i = idx - 1; i >= 0; i--) {
+      const c = said[i];
+      if (c === ")" || c === "）") depth++;
+      else if (c === "(" || c === "（") { if (depth === 0) { open = i; break; } depth--; }
+    }
+    let close = -1;
+    if (open >= 0) {
+      let d = 0;
+      for (let j = open + 1; j < said.length; j++) {
+        const c = said[j];
+        if (c === "(" || c === "（") d++;
+        else if (c === ")" || c === "）") { if (d === 0) { close = j; break; } d--; }
+      }
+    }
+    const delims = "\n。,、;；()（）";
+    let start = 0;
+    const from = open >= 0 ? open : idx;
+    for (let i = from - 1; i >= 0; i--) { if (delims.includes(said[i])) { start = i + 1; break; } }
+    let end = said.length;
+    const after = open >= 0 && close >= 0 ? close + 1 : idx;
+    for (let i = after; i < said.length; i++) { if (delims.includes(said[i])) { end = i; break; } }
+    const core = open >= 0 && close >= 0 ? said.slice(open + 1, close) : "";
+    const scope = open >= 0 ? `${said.slice(start, open)} ${core}` : said.slice(start, end);
+    const context = (open >= 0 ? core : said.slice(start, end)).trim().slice(0, 100);
+    const coreVersions = versionsIn(core);
+    const scopedVersions = versionsIn(scope);
+    let reason: string | undefined;
+    if (clean) {
+      if (coreVersions.length ? coreVersions.some((v) => v !== clean) : scopedVersions.some((v) => v !== clean)) reason = "it names another version";
+      else if (/のまま|まま|stay|stays|unchanged|excluded|not\s+published|not\s+publish|do not publish|出さない|除く|対象外/i.test(scope)) reason = "it says the crates are not published";
+    }
+    hits.push({ n: Number(m[1]), context, scope, ...(reason ? { reason } : {}) });
+  }
+  const candidates = hits.filter((h) => !h.reason);
+  if (!candidates.length) return { hits };
+  const versioned = clean ? candidates.filter((h) => versionsIn(h.scope ?? "").includes(clean)) : [];
+  const pool = versioned.length ? versioned : candidates;
+  const ns = [...new Set(pool.map((h) => h.n))];
+  if (ns.length > 1) {
+    return { hits, conflict: `the owner's confirmation gives several crate counts for ${version ?? "this release"} (${hits.map((h) => `${h.n} crate in "${h.context}"${h.reason ? ` — ignored: ${h.reason}` : ""}`).join("; ")}): say which count applies` };
+  }
+  return { used: ns[0], hits };
+}
+
+/** The crate count that applies to this version, or undefined when none does or several conflict. */
+export function crateCountOf(said: string, version?: string): number | undefined {
+  return crateCountInfo(said, version).used;
 }
 
 interface WorkspaceSet { names: string[]; error?: string; }
@@ -222,7 +284,9 @@ export async function approvalRefusal(a: ApprovalCheck): Promise<string | undefi
   // runs before the explicit-name shortcut: the repository name can itself be a crate name ("t4a-gemm 0.22.0（7 crate）"),
   // and the count must still match the tag.
   const base = a.repo?.split("/").pop();
-  const count = crateCountOf(said);
+  const countInfo = crateCountInfo(said, a.version);
+  if (countInfo.conflict) return `refused: ${countInfo.conflict} (#211)`;
+  const count = countInfo.used;
   if (!range && (count !== undefined || (base ? mentioned(said, base) : false))) {
     const ws = await workspaceSet(a);
     if (ws.error) {

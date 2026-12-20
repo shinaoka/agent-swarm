@@ -735,4 +735,17 @@ describe("owner messages in #sir reach a lead without a relay (#207 E)", () => {
     expect(seen.match(/The owner wrote in the swarm room/g) ?? []).toHaveLength(1);
     f.reg.unregister();
   });
+
+  it("prefers the owner's own text from the shared store over the superagent's relay paraphrase (#211)", () => {
+    const f = faux();
+    const shared = tmp();
+    const mem = tmp();
+    const first = boot(f, { projectStateDir: shared, memoryDir: mem }); // initializes the lead's memory marker
+    void first;
+    writeFileSync(join(mem, "owner-relays.jsonl"), JSON.stringify({ id: "$o1", relay: "$r1", at: "relay paraphrase: he said yes" }) + "\n");
+    writeFileSync(join(shared, "owner-events.jsonl"), JSON.stringify({ event_id: "$o1", time: new Date().toISOString(), room: "!sir:x", body: "owner text: colmat 0.37.0 1 crate" }) + "\n");
+    const { d } = boot(f, { projectStateDir: shared, memoryDir: mem });
+    expect(d.ledger.ownerMessage("$o1")).toBe("owner text: colmat 0.37.0 1 crate");
+    f.reg.unregister();
+  });
 });

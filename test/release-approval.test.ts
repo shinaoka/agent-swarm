@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { approvalItems, approvalRefusal, approvalTextFor, orderFileOf } from "../src/release-approval.js";
+import { approvalItems, approvalRefusal, approvalTextFor, crateCountInfo, orderFileOf } from "../src/release-approval.js";
 
 describe("a release confirmation covers a crate by name, or by the publication order at the tag (#157)", () => {
   const order = "cbrng\ntenferro-core-ops\ntenferro-linalg\n";
@@ -174,5 +174,38 @@ describe("one owner message with several approvals is read item by item (#210)",
     const said = "tenferro-rs 0.15.1 の 14 crate を publish してよい（tenferro-hdf5 / tenferro-mpi は出さない）";
     expect(await approvalRefusal({ said, crate: "tenferro-hdf5", version: "0.15.1", tag: "v0.15.1", repo: "tensor4all/tenferro-rs" }))
       .toMatch(/excepts tenferro-hdf5/);
+  });
+});
+
+
+describe("a count from a clause about another version is not this release's count (#211)", () => {
+  const ws = async (p: string) => {
+    const files: Record<string, string> = { "Cargo.toml": `[workspace]\nmembers = [${["gemm", "gemm-common", "gemm-f16", "gemm-f32", "gemm-f64", "gemm-c32", "gemm-c64"].map((m) => `"${m}"`).join(", ")}]\n` };
+    for (const m of ["gemm", "gemm-common", "gemm-f16", "gemm-f32", "gemm-f64", "gemm-c32", "gemm-c64"]) {
+      files[`${m}/Cargo.toml`] = `[package]\nname = "${m === "gemm" ? "t4a-gemm" : `t4a-${m}`}"\nversion = "${m === "gemm" ? "0.22.1" : "0.22.0"}"\n`;
+    }
+    return files[p];
+  };
+  const said = "p720.2: t4a-gemm 0.22.1（t4a-gemm の 1 crate）の publish を承認。手順: (1) bump PR（gemm/Cargo.toml の t4a-gemm だけ 0.22.0 → 0.22.1、他の 6 crate は 0.22.0 のまま）を merge、(2) tag v0.22.1 をその bump PR の merge commit に打つ（779c3f85 ではない）、(3) その tag からの clean checkout で t4a-gemm 0.22.1 を crate_publish。";
+
+  it("passes the real 0.22.1 approval: 6 crate belongs to 'the others stay at 0.22.0'", async () => {
+    expect(await approvalRefusal({ said, crate: "t4a-gemm", version: "0.22.1", tag: "v0.22.1", repo: "tensor4all/t4a-gemm", readFile: ws })).toBeUndefined();
+  });
+
+  it("still refuses a message that really says 6 crates at 0.22.1", async () => {
+    const bad = "t4a-gemm 0.22.1（6 crate）を publish してよい";
+    const r = await approvalRefusal({ said: bad, crate: "t4a-gemm", version: "0.22.1", tag: "v0.22.1", repo: "tensor4all/t4a-gemm", readFile: ws });
+    expect(r).toMatch(/says 6 crate\(s\) at 0\.22\.1, but the workspace at v0\.22\.1 has 1 publishable/);
+  });
+
+  it("ignores a count whose clause says the crates stay, and refuses conflicting counts of the same version", () => {
+    expect(crateCountInfo("t4a-gemm 0.22.1 を publish（6 crate は stay at 0.22.1）", "0.22.1").used).toBeUndefined();
+    const conflict = crateCountInfo("t4a-gemm 0.22.1 の 2 crate を publish、同じく 0.22.1 の 3 crate", "0.22.1");
+    expect(conflict.used).toBeUndefined();
+    expect(conflict.conflict).toMatch(/several crate counts for 0\.22\.1/);
+    expect(conflict.conflict).toContain("2 crate in");
+    expect(conflict.conflict).toContain("3 crate in");
+    // the version-adjacent count wins over one from another version
+    expect(crateCountInfo("t4a-gemm 0.22.1 の 1 crate（他の 6 crate は 0.22.0 のまま）", "0.22.1").used).toBe(1);
   });
 });

@@ -314,11 +314,13 @@ export class LeadDaemon {
     this.ledger.ownerEventLookup = (id) => {
       const i = this.memory.instructions().find((x) => x.event_id === id);
       if (i) return { thread: i.thread, time: i.time, body: i.body };
+      // #207 E: an owner message in #sir (published by the superagent) is usable directly, with its own event id. Its own
+      // text is preferred over the superagent's relay paraphrase (#211: the paraphrase was checked as the approval).
+      const e = this.sharedOwner.get(id);
+      if (e) return { thread: e.thread, time: e.time, body: e.body };
       const r = this.relayedOwner.get(id);
       if (r) return { time: this.clock().toISOString(), body: r.at };
-      // #207 E: an owner message in #sir (published by the superagent) is usable directly, with its own event id.
-      const e = this.sharedOwner.get(id);
-      return e ? { thread: e.thread, time: e.time, body: e.body } : undefined;
+      return undefined;
     };
     this.cursors = cursorState(o.stateDir);
     this.gate = new RunGate({
