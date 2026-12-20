@@ -61,7 +61,7 @@ export function exceptionsOf(said: string): string[] {
       if (/^[a-z][a-z0-9_-]+$/.test(w) && !["and", "the", "crate", "crates", "except", "excluding"].includes(w)) out.add(w);
     }
   };
-  const jp = /([^\n。]*?)[（(]?\s*(?:は|を|が)?\s*(?:除く|除外)/.exec(said);
+  const jp = /([^\n。]*?)[（(]?\s*(?:は|を|が)?\s*(?:除く|除外|出さない|対象外)/.exec(said);
   if (jp) {
     // Only the clause right before 除く: "（cbrng〜tenferro-linalg、mpi / mpi-capi / hdf5 除く）" excepts mpi, mpi-capi, hdf5,
     // not the range end that shares the parentheses.
@@ -115,6 +115,14 @@ async function workspaceSet(a: ApprovalCheck): Promise<WorkspaceSet> {
   const members = Array.isArray(root?.workspace?.members) ? (root.workspace.members as unknown[]).filter((x): x is string => typeof x === "string") : undefined;
   const names: string[] = [];
   const unpublished = (p: any) => p?.publish === false || (Array.isArray(p?.publish) && p.publish.length === 0);
+  // A member may inherit its version (`version.workspace = true`), which the TOML parser gives as an object (#209: coercing
+  // that object to a string threw "Cannot convert object to primitive value").
+  const inherited = typeof root?.workspace?.package?.version === "string" ? root.workspace.package.version : undefined;
+  const versionOf = (p: any): string | undefined => {
+    if (typeof p?.version === "string") return p.version;
+    if (p?.version && typeof p.version === "object" && (p.version as any).workspace === true) return inherited;
+    return undefined;
+  };
   if (members) {
     for (const m of members) {
       if (m.includes("*")) return { names, error: `the workspace member ${m} is a glob: the crate set cannot be resolved from the tag` };
@@ -125,28 +133,68 @@ async function workspaceSet(a: ApprovalCheck): Promise<WorkspaceSet> {
         pkg = (parseToml(text) as any)?.package;
       } catch { continue; }
       if (!pkg || unpublished(pkg)) continue;
-      if (String(pkg.version ?? "").replace(/^v/, "") === version && typeof pkg.name === "string") names.push(pkg.name);
+      const v = versionOf(pkg);
+      if (typeof v === "string" && v.replace(/^v/, "") === version && typeof pkg.name === "string") names.push(pkg.name);
     }
     return { names };
   }
   // A single-package repository: the root Cargo.toml is the crate (hostbuf 0.1.1).
   const pkg = root?.package;
-  if (pkg && !unpublished(pkg) && String(pkg.version ?? "").replace(/^v/, "") === version && typeof pkg.name === "string") return { names: [pkg.name] };
+  const v = versionOf(pkg);
+  if (pkg && !unpublished(pkg) && typeof v === "string" && v.replace(/^v/, "") === version && typeof pkg.name === "string") return { names: [pkg.name] };
   return { names: [] };
+}
+
+/**
+ * One owner message may hold several approval items ("p775.2: t4a-cuda-kernels 0.7.0 …。p763.9: cpueinsum 0.21.0 …";
+ * or a resume line listing three releases) (#210). Split at newlines, "。", ";" and a "、" outside parentheses: each
+ * item is checked on its own, so the count or tag of one release is never applied to another.
+ */
+export function approvalItems(said: string): string[] {
+  const out: string[] = [];
+  let cur = "";
+  let depth = 0;
+  for (let i = 0; i < said.length; i++) {
+    const ch = said[i];
+    if (ch === "(" || ch === "（" || ch === "[" || ch === "【") depth++;
+    else if ((ch === ")" || ch === "）" || ch === "]" || ch === "】") && depth > 0) depth--;
+    const split = depth === 0 && (ch === "\n" || ch === "。" || ch === ";" || ch === "；" || ch === "、");
+    if (split) { if (cur.trim()) out.push(cur.trim()); cur = ""; } else cur += ch;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+
+/** The item of an owner message that names this crate (or its repository), for a check about this crate (#210). */
+export function approvalTextFor(said: string, crate: string, repo?: string, version?: string): string {
+  const items = approvalItems(said);
+  if (items.length <= 1) return said;
+  const base = repo?.split("/").pop();
+  const named = (item: string) => mentioned(item, crate) || (base ? mentioned(item, base) : false);
+  let hits = items.filter(named);
+  if (hits.length > 1 && version) {
+    const withVersion = hits.filter((x) => x.includes(version));
+    if (withVersion.length) hits = withVersion;
+  }
+  return hits.length >= 1 ? hits.join("\n") : said;
 }
 
 /** A refusal, or undefined when the confirmation covers `crate` at `version`. An empty `said` means the program could not read
  * the owner's words here; it leaves the check to the caller, which already required the step itself. */
 export async function approvalRefusal(a: ApprovalCheck): Promise<string | undefined> {
-  const said = a.said;
-  if (!said) return undefined;
-  if (!said.includes(a.version)) return `refused: the owner's confirmation (${said.slice(0, 200)}) does not name the version ${a.version}: the approval must say which version (#114)`;
-  const excepted = exceptionsOf(said).some((x) => nameMatches(a.crate, x));
-  if (excepted) return `refused: the owner's confirmation (${said.slice(0, 200)}) excepts ${a.crate}: it does not cover this crate (#201)`;
-  const range = rangeOf(said);
-  const file = orderFileOf(said);
+  if (!a.said) return undefined;
+  // #210: one owner message may hold several approval items (one per release/step). The item about this crate carries its
+  // count and tag; the version, range and order-file names are read from the whole message (a range lists no crate).
+  const whole = a.said;
+  const said = approvalTextFor(whole, a.crate, a.repo, a.version);
+  if (!whole.includes(a.version)) return `refused: the owner's confirmation (${whole.slice(0, 200)}) does not name the version ${a.version}: the approval must say which version (#114)`;
+  // The item's exceptions when it has its own; otherwise the whole message's (a range approval puts them in another item).
+  const exc = exceptionsOf(said).length ? exceptionsOf(said) : exceptionsOf(whole);
+  if (exc.some((x) => nameMatches(a.crate, x))) return `refused: the owner's confirmation (${said.slice(0, 200)}) excepts ${a.crate}: it does not cover this crate (#201)`;
+  const range = rangeOf(whole);
+  const file = orderFileOf(whole);
   // A crate named explicitly, outside the range phrase, is covered whatever order file resolution says.
-  const explicitText = range ? said.replace(range.text, " ") : said;
+  const explicitText = range ? whole.replace(range.text, " ") : whole;
   if (range) {
     // Resolve the range against the order file: the crates between the two endpoints in that file's order (#201).
     if (!file || !a.readFile) {
@@ -180,7 +228,7 @@ export async function approvalRefusal(a: ApprovalCheck): Promise<string | undefi
     if (ws.error) {
       return `refused: the owner's confirmation names the release at ${a.tag} but the crate set could not be resolved there (${ws.error}): name the crates, or use a tag whose Cargo.toml lists them (#207)`;
     }
-    const names = ws.names.filter((n) => !exceptionsOf(said).some((x) => nameMatches(n, x)));
+    const names = ws.names.filter((n) => !exc.some((x) => nameMatches(n, x)));
     // A message that lists the crates by name (two or more of the resolved names appear) is an explicit-list approval:
     // its count may be "the remaining 16" rather than the workspace total, so do not apply the set rule to it. A message
     // that names at most its workspace crate ("t4a-gemm 0.22.0") or only a count is resolved as a set.

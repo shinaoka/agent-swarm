@@ -1300,3 +1300,65 @@ describe("crate_publish reads the tag through the lead's reader (#208)", () => {
     expect(new Set(refs)).toEqual(new Set(["6ce0eafc300746cdc75ce7e5da167605715491fd"]));
   });
 });
+
+
+describe("a multi-release owner message and a later approval of another release (#210)", () => {
+  const resume = "owner より: agent-swarm #208 は修正・配備済みです（e831646、13:07 再起動）。待機をやめて publish を再開してください: tenferro-rs 0.15.1 の 14 crate（p766.14、tag v0.15.1 = 4a9a7fdca8）、t4a-gemm 0.22.0 の 7 crate、t4a-cuda-kernels 0.7.0。承認・tag はそのまま。";
+  const morning = "p775.2: t4a-cuda-kernels 0.7.0（t4a-cuda-kernels の 1 crate、tag v0.7.0 = 5a2f97a3）の publish を承認。\np764.10: t4a-gemm 0.22.0（7 crate、公開済み、tag v0.22.0 = 6ce0eafc）の publish を承認。";
+  const later = "p766.14: tenferro-rs 0.15.1 の 14 crate（tenferro-tensor-core, tenferro-cpu）を publish してよい（tag v0.15.1 = 4a9a7fdca8）";
+  const cudaFile = async (p: string) => (p === "Cargo.toml" ? "[package]\nname = \"t4a-cuda-kernels\"\nversion = \"0.7.0\"\n" : undefined);
+  const cudaPlan = (ctx: any) => ctx.ledger.createPlan({ title: "publish cuda", steps: [
+    { title: "approve the publish", done_when: { type: "owner_confirms" } },
+    { title: "t4a-cuda-kernels 0.7.0 is on crates.io", after: ["1"], done_when: { type: "package_published", registry: "crates", name: "t4a-cuda-kernels", version: "0.7.0", repo: "tensor4all/t4a-cuda-kernels" } },
+  ] }, "lead:demo");
+  const narrow = (ctx: any) => {
+    const fullGh = ctx.gh;
+    (ctx as any).reader = fullGh;
+    (ctx as any).gh = { tagCommit: async () => "5a2f97a3964f29cabcdadcd7c32bfeb7c77396d9" };
+    (fullGh as any).repoFile = (_repo: string, path: string, _ref: string) => cudaFile(path);
+    return fullGh;
+  };
+
+  it("checks the cuda item of the resume message (no 14, no v0.15.1) and confirms the cuda publish", async () => {
+    const ctx = leadCtx();
+    narrow(ctx);
+    cudaPlan(ctx);
+    ctx.ledger.ownerEvents = () => true;
+    ctx.ledger.ownerEventLookup = () => ({ thread: "$sir", time: new Date(Date.now() + 60_000).toISOString(), body: resume });
+    const out = await callTool(ctx, "owner_confirm", { step: "p1.1", event_id: "$resume" });
+    expect(String(out.content[0].text)).toMatch(/p1\.1 is done/);
+    expect(ctx.ledger.step("p1.1")!.state).toBe("done");
+  });
+
+  it("crate_publish under the step's own morning confirmation passes, and no refusal mentions the later release", async () => {
+    const ctx = leadCtx();
+    narrow(ctx);
+    cudaPlan(ctx);
+    ctx.ledger.setState("p1.1", "done", { actor: "program", evidence: "owner confirmed in $morning" });
+    const bodies: Record<string, string> = { $morning: morning, $later: later };
+    ctx.ledger.ownerEvents = (id: string) => id in bodies;
+    ctx.ledger.ownerEventLookup = (id: string) => ({ thread: "$sir", time: new Date(Date.now() + 60_000).toISOString(), body: bodies[id] });
+    const args = { repo: "tensor4all/t4a-cuda-kernels", crate: "t4a-cuda-kernels", version: "0.7.0", commit: "5a2f97a3964f29cabcdadcd7c32bfeb7c77396d9", tag: "v0.7.0", step: "p1.1", workdir: "/tmp/does-not-exist-xyz" };
+    const err = await callTool(ctx, "crate_publish", args).then(() => "", (e: Error) => e.message);
+    expect(err).toMatch(/workdir .*does not exist on this machine/); // the approval check passed
+    expect(err).not.toMatch(/v0\.15\.1|14 crate|tenferro-/);
+    // a crate the morning approval does not cover is refused on its own item, still without the later release
+    const other = await callTool(ctx, "crate_publish", { ...args, crate: "t4a-cuda-kernels-extra" }).then(() => "", (e: Error) => e.message);
+    expect(other).toMatch(/publishes these crate\(s\) at 0\.7\.0: .*t4a-cuda-kernels-extra is not one of them/);
+    expect(other).not.toMatch(/v0\.15\.1|14 crate|tenferro-/);
+  });
+
+  it("checks the tag through tagCommit (an annotated tag is dereferenced) and refuses a tag at another commit (#209)", async () => {
+    const ctx = leadCtx();
+    narrow(ctx);
+    (ctx as any).gh = { tagCommit: async () => "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef" };
+    cudaPlan(ctx);
+    ctx.ledger.setState("p1.1", "done", { actor: "program", evidence: "owner confirmed in $morning" });
+    const bodies: Record<string, string> = { $morning: morning };
+    ctx.ledger.ownerEvents = (id: string) => id in bodies;
+    ctx.ledger.ownerEventLookup = (id: string) => ({ thread: "$sir", time: new Date(Date.now() + 60_000).toISOString(), body: bodies[id] });
+    const err = await callTool(ctx, "crate_publish", { repo: "tensor4all/t4a-cuda-kernels", crate: "t4a-cuda-kernels", version: "0.7.0", commit: "5a2f97a3964f29cabcdadcd7c32bfeb7c77396d9", tag: "v0.7.0", step: "p1.1", workdir: "/tmp/does-not-exist-xyz" })
+      .then(() => "", (e: Error) => e.message);
+    expect(err).toMatch(/tag v0\.7\.0 points at deadbeef, not the approved 5a2f97a3/);
+  });
+});

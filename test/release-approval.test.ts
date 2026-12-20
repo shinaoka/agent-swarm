@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { approvalRefusal, orderFileOf } from "../src/release-approval.js";
+import { approvalItems, approvalRefusal, approvalTextFor, orderFileOf } from "../src/release-approval.js";
 
 describe("a release confirmation covers a crate by name, or by the publication order at the tag (#157)", () => {
   const order = "cbrng\ntenferro-core-ops\ntenferro-linalg\n";
@@ -120,5 +120,59 @@ describe("a failed read names the ref it read (#208)", () => {
     const throws = async (_p: string) => { throw new Error("gh: HTTP 404"); };
     const b = await approvalRefusal({ said, crate: "t4a-gemm-common", version: "0.22.0", tag: "v0.22.0", repo: "tensor4all/t4a-gemm", ref: "5a2f97a3", readFile: throws });
     expect(b).toMatch(/Cargo\.toml could not be read or parsed at 5a2f97a3 \(tag v0\.22\.0\): gh: HTTP 404/);
+  });
+});
+
+
+describe("one owner message with several approvals is read item by item (#210)", () => {
+  const ws = (version: string, members: Array<[string, string]>) => {
+    const files: Record<string, string> = { "Cargo.toml": `[workspace]\nmembers = [${members.map(([p]) => `"${p}"`).join(", ")}]\n` };
+    for (const [path, name] of members) files[`${path}/Cargo.toml`] = `[package]\nname = "${name}"\nversion = "${version}"\n`;
+    return async (p: string) => files[p];
+  };
+
+  it("splits lines and top-level items, keeping a parenthetical list in its item", () => {
+    const morning = "p775.2: t4a-cuda-kernels 0.7.0（t4a-cuda-kernels の 1 crate、tag v0.7.0 = 5a2f97a3）の publish を承認。\np764.10: t4a-gemm 0.22.0（7 crate、公開済み、tag v0.22.0 = 6ce0eafc）の publish を承認。";
+    const items = approvalItems(morning);
+    expect(items).toHaveLength(2);
+    expect(approvalTextFor(morning, "t4a-gemm", "tensor4all/t4a-gemm")).toContain("7 crate");
+    expect(approvalTextFor(morning, "t4a-cuda-kernels", "tensor4all/t4a-cuda-kernels")).toContain("1 crate");
+  });
+
+  it("checks the t4a-gemm line of a three-release approval against the gemm workspace, not the first line's count/tag", async () => {
+    const morning = "p775.2: t4a-cuda-kernels 0.7.0（t4a-cuda-kernels の 1 crate、tag v0.7.0 = 5a2f97a3）の publish を承認。\np763.9: cpueinsum 0.21.0（cpueinsum と cpueinsum-blas の 2 crate）の publish を承認。\np764.10: t4a-gemm 0.22.0（7 crate、公開済み、tag v0.22.0 = 6ce0eafc）の publish を承認。";
+    const gemmWs = ws("0.22.0", ["gemm", "gemm-common", "gemm-f16", "gemm-f32", "gemm-f64", "gemm-c32", "gemm-c64"].map((m) => [m, m === "gemm" ? "t4a-gemm" : `t4a-${m}`]));
+    expect(await approvalRefusal({ said: morning, crate: "t4a-gemm-common", version: "0.22.0", tag: "v0.22.0", repo: "tensor4all/t4a-gemm", readFile: gemmWs })).toBeUndefined();
+    const cudaWs = async (p: string) => (p === "Cargo.toml" ? "[package]\nname = \"t4a-cuda-kernels\"\nversion = \"0.7.0\"\n" : undefined);
+    expect(await approvalRefusal({ said: morning, crate: "t4a-cuda-kernels", version: "0.7.0", tag: "v0.7.0", repo: "tensor4all/t4a-cuda-kernels", readFile: cudaWs })).toBeUndefined();
+  });
+
+  it("reads the resume line '…、t4a-cuda-kernels 0.7.0' on its own: no v0.15.1 tag and no 14-crate count leak", async () => {
+    const resume = "owner より: agent-swarm #208 は修正・配備済みです（e831646、13:07 再起動）。待機をやめて publish を再開してください: tenferro-rs 0.15.1 の 14 crate（p766.14、tag v0.15.1 = 4a9a7fdca8）、t4a-gemm 0.22.0 の 7 crate、t4a-cuda-kernels 0.7.0。承認・tag はそのまま。";
+    const cudaWs = async (p: string) => (p === "Cargo.toml" ? "[package]\nname = \"t4a-cuda-kernels\"\nversion = \"0.7.0\"\n" : undefined);
+    const r = await approvalRefusal({ said: resume, crate: "t4a-cuda-kernels", version: "0.7.0", tag: "v0.7.0", repo: "tensor4all/t4a-cuda-kernels", readFile: cudaWs });
+    expect(r).toBeUndefined();
+    expect(approvalTextFor(resume, "t4a-cuda-kernels", "tensor4all/t4a-cuda-kernels")).toBe("t4a-cuda-kernels 0.7.0");
+  });
+
+  it("does not coerce an inherited member version (version.workspace = true) to a string", async () => {
+    const files: Record<string, string> = {
+      "Cargo.toml": "[workspace]\nmembers = [\"crates/a\", \"crates/b\", \"crates/c\"]\n[workspace.package]\nversion = \"0.15.1\"\n",
+      "crates/a/Cargo.toml": "[package]\nname = \"crate-a\"\nversion.workspace = true\n",
+      "crates/b/Cargo.toml": "[package]\nname = \"crate-b\"\nversion = \"0.15.1\"\n",
+      "crates/c/Cargo.toml": "[package]\nname = \"crate-c\"\nversion = \"0.15.1\"\npublish = false\n",
+    };
+    const said = "tenferro-rs 0.15.1 の 2 crate を publish してよい";
+    const readFile = async (p: string) => files[p];
+    expect(await approvalRefusal({ said, crate: "crate-a", version: "0.15.1", tag: "v0.15.1", repo: "tensor4all/tenferro-rs", readFile })).toBeUndefined();
+    expect(await approvalRefusal({ said, crate: "crate-b", version: "0.15.1", tag: "v0.15.1", repo: "tensor4all/tenferro-rs", readFile })).toBeUndefined();
+    expect(await approvalRefusal({ said, crate: "crate-c", version: "0.15.1", tag: "v0.15.1", repo: "tensor4all/tenferro-rs", readFile }))
+      .toMatch(/publishes these crate\(s\) at 0\.15\.1: crate-a, crate-b; crate-c is not one of them/);
+  });
+
+  it("treats 出さない as an exception too", async () => {
+    const said = "tenferro-rs 0.15.1 の 14 crate を publish してよい（tenferro-hdf5 / tenferro-mpi は出さない）";
+    expect(await approvalRefusal({ said, crate: "tenferro-hdf5", version: "0.15.1", tag: "v0.15.1", repo: "tensor4all/tenferro-rs" }))
+      .toMatch(/excepts tenferro-hdf5/);
   });
 });

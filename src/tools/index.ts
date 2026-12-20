@@ -21,7 +21,7 @@ import { verifyCarry } from "../carry.js";
 import { aiReadyRefusal, missingAiReady, reviewOnly } from "../ai-ready.js";
 import { RELAY_PREFIX } from "../matrix/relay.js";
 import { cargoPublish, verifyPublished } from "../release.js";
-import { approvalExcepts, approvalRefusal } from "../release-approval.js";
+import { approvalExcepts, approvalRefusal, approvalTextFor } from "../release-approval.js";
 import { hasOwnerToken } from "../github.js";
 import { kindFamily } from "../worker-kinds.js";
 
@@ -1673,7 +1673,10 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
         const tag = a.tag ?? `v${a.version}`;
         if (!/^[\w.-]+\/[\w.-]+$/.test(a.repo)) throw new Error(`not a repository: ${a.repo}`);
         const r = a.repo;
-        const at = await (ctx.gh as any).tagAt?.(r, tag).catch(() => undefined);
+        // #209: the tag's commit (an annotated tag is dereferenced), not `tagAt(repo, sha)` — the lead's gh has tagCommit
+        // but no tagAt, and tagAt answers a tag for a commit, not the other way round.
+        let at: string | undefined;
+        try { at = await ((ctx.gh as any).tagCommit?.(r, tag) ?? Promise.resolve(undefined)); } catch { at = undefined; }
         if (at && !String(at).toLowerCase().startsWith(a.commit.toLowerCase().slice(0, 40)) && !a.commit.toLowerCase().startsWith(String(at).toLowerCase().slice(0, 40))) {
           throw new Error(`refused: tag ${tag} points at ${String(at).slice(0, 8)}, not the approved ${a.commit.slice(0, 8)}: publish the commit the owner read`);
         }
@@ -1748,7 +1751,6 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
           const planSteps = ledger.steps({ plan: st.plan });
           const pubs = planSteps.filter((x) => x.done_when.type === "package_published" && x.state !== "done" && x.state !== "dropped") as Array<Step & { done_when: Extract<DoneWhen, { type: "package_published" }> }>;
           const versions = new Set([...said.matchAll(/(?<![0-9.])(\d+\.\d+\.\d+)(?![0-9.])/g)].map((m) => m[1]));
-          const tagOf = /\bv\d+\.\d+\.\d+\b/.exec(said)?.[0];
           const handleRepos = [...new Set(planSteps.map((x) => x.handle?.repo).filter((x): x is string => typeof x === "string"))];
           const mentioned = (base: string) => new RegExp(`(^|[^A-Za-z0-9_-])${base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^A-Za-z0-9_-]|$)`).test(said);
           if (said && versions.size && pubs.some((p) => versions.has(p.done_when.version))) {
@@ -1766,7 +1768,8 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
                 ?? handleRepos.find((r) => { const b = r.split("/").pop()!.toLowerCase(); return b === n || n.startsWith(`${b}-`) || b.startsWith(`${n}-`); })
                 ?? (handleRepos.filter((r) => mentioned(r.split("/").pop()!)).length === 1 ? handleRepos.find((r) => mentioned(r.split("/").pop()!)) : undefined);
               if (!repo) continue; // no repository to read the tag from: crate_publish checks this one
-              const tag = tagOf ?? `v${d.version}`;
+              // #210: the tag of **this release's item**, not the first tag in a multi-release message.
+              const tag = /\bv\d+\.\d+\.\d+\b/.exec(approvalTextFor(said, d.name, repo, d.version))?.[0] ?? `v${d.version}`;
               const ref = await tagRefOf(ctx, repo, tag);
               const refusal = await approvalRefusal({ said, crate: d.name, version: d.version, tag, repo, ref, readFile: (path) => repoReadOf(ctx)?.(repo, path, ref) ?? Promise.resolve(undefined) });
               if (refusal) uncovered.push(`${d.name} ${d.version}: ${refusal.replace(/^refused: /, "")}`);

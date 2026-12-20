@@ -1000,3 +1000,24 @@ describe("owner_confirm binds by what the plan publishes (#207)", () => {
     expect(l.confirmByOwner("p1.2", "$both").state).toBe("done");
   });
 });
+
+
+describe("a release binds only the owner confirmation that gates its publish (#210)", () => {
+  it("does not bind another owner decision in the plan, and a later approval of another release does not replace the done one", () => {
+    const l = new Ledger(tmp(), () => T0, { scope: "lead:demo" });
+    l.createPlan({ title: "publish colmat", steps: [
+      { title: "approve the publish", done_when: { type: "owner_confirms" } },
+      { title: "colmat 0.37.0 is on crates.io", after: ["1"], done_when: { type: "package_published", registry: "crates", name: "colmat", version: "0.37.0" } },
+      { title: "a later owner decision", after: ["2"], kind: "job", handle: { repo: "tensor4all/colmat-rs" }, done_when: { type: "owner_confirms" } },
+    ] }, "lead:demo");
+    l.ownerEvents = () => true;
+    l.ownerEventLookup = () => ({ thread: "$other", time: new Date(T0.getTime() + 1000).toISOString(), body: "colmat 0.37.0 を publish してよい" });
+    expect(l.confirmByOwner("p1.1", "$yes").state).toBe("done");
+    // the release does not bind p1.3 (another owner decision in the same plan): "not about p1.3", not an ambiguity
+    expect(() => l.confirmByOwner("p1.3", "$yes")).toThrow(/is not about p1\.3/);
+    // a newer message naming another release does not replace the recorded confirmation, even when it names the step
+    l.ownerEventLookup = () => ({ thread: "$other", time: new Date(T0.getTime() + 2000).toISOString(), body: "p1.1: tenferro-rs 0.15.1 の 14 crate を publish してよい" });
+    expect(() => l.confirmByOwner("p1.1", "$otherRelease")).toThrow(/is about another release/);
+    expect(l.doneEvidence("p1.1")).toContain("$yes");
+  });
+});

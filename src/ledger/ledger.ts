@@ -33,16 +33,38 @@ export function conditionMissing(d: DoneWhen, s?: { handle?: Handle }): string |
  * the owner having to know a step id that is local to one ledger.
  */
 export function namesPlanPublish(body: string, steps: Step[]): boolean {
+  return (steps.filter((x) => x.done_when.type === "package_published") as Array<Step & { done_when: Extract<DoneWhen, { type: "package_published" }> }>).some((p) => namesPublished(body, p, steps));
+}
+
+/** #210: does the message name this one publishable crate (or its repository with that version)? */
+function namesPublished(body: string, pub: Step & { done_when: Extract<DoneWhen, { type: "package_published" }> }, steps: Step[]): boolean {
   const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const named = (token: string, version: string) => new RegExp(`(^|[^A-Za-z0-9_-])${esc(token)}\\s*(?:@|v|:|：)?\\s*v?${esc(version.replace(/^v/, ""))}(?![0-9.])`, "i").test(body);
-  const pubs = steps.filter((x) => x.done_when.type === "package_published") as Array<Step & { done_when: Extract<DoneWhen, { type: "package_published" }> }>;
-  if (!pubs.length) return false;
   const repos = new Set<string>();
   for (const x of steps) {
     if (x.handle?.repo) repos.add(String(x.handle.repo).split("/").pop()!);
     if (x.done_when.type === "package_published" && x.done_when.repo) repos.add(x.done_when.repo.split("/").pop()!);
   }
-  return pubs.some((p) => named(p.done_when.name, p.done_when.version) || [...repos].some((r) => named(r, p.done_when.version)));
+  return named(pub.done_when.name, pub.done_when.version) || [...repos].some((r) => named(r, pub.done_when.version));
+}
+
+/** Does a `package_published` step depend on this owner confirmation (the approval that gates the publish)? */
+function gatesAPublish(step: Step, planSteps: Step[]): boolean {
+  return planSteps.some((x) => x.done_when.type === "package_published" && x.after.includes(step.id));
+}
+
+/**
+ * #207/#210: the owner_confirms steps a message binds to **by what they gate**: the approval a `package_published` step
+ * depends on, for a crate@version the message names. Another owner decision in the same plan is not bound by the release.
+ */
+export function publishApprovalSteps(body: string, planSteps: Step[]): string[] {
+  const pubs = planSteps.filter((x) => x.done_when.type === "package_published") as Array<Step & { done_when: Extract<DoneWhen, { type: "package_published" }> }>;
+  const out: string[] = [];
+  for (const s of planSteps) {
+    if (s.done_when.type !== "owner_confirms") continue;
+    if (pubs.some((p) => p.after.includes(s.id) && namesPublished(body, p, planSteps))) out.push(s.id);
+  }
+  return out;
 }
 
 /** #207 E/B: does the owner's message name this step (its id), or what its plan publishes? */
@@ -576,10 +598,17 @@ export class Ledger extends LedgerView {
     // this ledger's step id. Only an open step binds this way; a done step's confirmation replacement still names the step
     // (#202). More than one open step about that release is refused, listing the ids.
     let bound = false;
-    if (!namesById && s.state !== "done" && namesPlanPublish(body, this.steps({ plan: s.plan }))) {
-      const open = this.steps().filter((x) => x.state !== "done" && x.state !== "dropped" && x.done_when.type === "owner_confirms" && namesPlanPublish(body, this.steps({ plan: x.plan })));
-      if (open.length > 1) throw new LedgerError(`${eventId} could confirm more than one open step (${open.map((x) => x.id).join(", ")}): name the step you mean`);
-      bound = true;
+    if (!namesById && s.state !== "done") {
+      const planSteps = this.steps({ plan: s.plan });
+      // #210: bind by the publish a step **gates** (the approval a package_published step depends on), not by any owner
+      // decision in the same plan. A legacy plan whose publish steps name no approval falls back to the plan's publishes.
+      const legacy = !planSteps.some((x) => x.done_when.type === "package_published" && x.after.some((a) => this.step(a)?.done_when.type === "owner_confirms"));
+      const binds = (steps: Step[], id: string) => legacy ? namesPlanPublish(body, steps) : publishApprovalSteps(body, steps).includes(id);
+      if (binds(planSteps, stepId)) {
+        const open = this.steps().filter((x) => x.state !== "done" && x.state !== "dropped" && x.done_when.type === "owner_confirms" && binds(this.steps({ plan: x.plan }), x.id));
+        if (open.length > 1) throw new LedgerError(`${eventId} could confirm more than one open step (${open.map((x) => x.id).join(", ")}): name the step you mean`);
+        bound = true;
+      }
     }
     const names = namesById || bound;
     if (!(thread !== undefined && ev.thread === thread) && !names) {
@@ -598,6 +627,11 @@ export class Ledger extends LedgerView {
       // asking the owner again. crate_publish reads the latest confirmation (doneEvidence is the last done event).
       if (spent) return s; // this exact message is already the confirmation: nothing to change
       if (!namesById) throw new LedgerError(`${stepId} is done: its confirmation can only be replaced by an owner message that names the step (a message that merely sits in the plan's thread, or only names the release, does not replace it)`);
+      // #210: a later approval of another release must not replace the confirmation of the publish this step gates.
+      const donePlan = this.steps({ plan: s.plan });
+      if (gatesAPublish(s, donePlan) && !namesPlanPublish(body, donePlan)) {
+        throw new LedgerError(`${eventId} is about another release, not the one ${stepId} gates: a done step's confirmation is only replaced by a newer owner message that names the step and its release`);
+      }
       const current = /owner confirmed in (\S+)/.exec(String(this.doneEvidence(stepId) ?? ""))?.[1];
       const cur = current ? this.ownerEventInfo(current) : undefined;
       if (cur && Date.parse(ev.time) <= Date.parse(cur.time)) {
