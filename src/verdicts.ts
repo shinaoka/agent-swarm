@@ -39,8 +39,63 @@ export function verdictAuthors(github: { bot?: string; verdictAuthors?: string[]
 
 const VERDICT_LINE = /^[ \t>*_#-]*Verdict[ \t]*:[ \t]*(APPROVE|REJECT|CHANGES[ _]REQUESTED)\b/im;
 const HEAD_LINE = /^[ \t>*_#-]*(?:Head(?:[ \t]+reviewed)?|Reviewed[ \t]+head)[ \t]*:[ \t]*`?([0-9a-f]{7,40})`?/im;
-/** The head written on the verdict's own line: `Verdict: APPROVE 905c32f7…`, which is what the reviewers post in practice. */
-const VERDICT_WITH_HEAD = /^[ \t>*_#-]*Verdict[ \t]*:[ \t]*(APPROVE|REJECT|CHANGES[ _]REQUESTED)\b[^\n]*?\b([0-9a-f]{7,40})\b/im;
+/**
+ * The head written on the verdict's own line: `Verdict: APPROVE 905c32f7…`. The repository's xreview-labels gate reads the
+ * head from this line in one form (#212: `Verdict: APPROVE <40-hex>` or `Verdict: APPROVE at <40-hex>`); `at head <sha>`,
+ * a short sha or a head only on a separate `Head reviewed:` line is not read there. The same form is required here so the
+ * program and the repository's gate cannot disagree.
+ */
+const VERDICT_WITH_HEAD = /^[ \t>*_#-]*Verdict[ \t]*:[ \t>*_]*(APPROVE|REJECT|CHANGES[ _]REQUESTED)\b[ \t>*_]*(?:at[ \t]+)?`?([0-9a-f]{40})`?/im;
+
+/** The gate's verdict line: up to three spaces, optional bold, `VERDICT:`, optional bold, the kind, then the tail. */
+const GATE_VERDICT_LINE = /^ {0,3}(?:\*\*|__)?Verdict(?:\*\*|__)?[ \t]*:[ \t]*(?:\*\*|__)?(APPROVE|REJECT|CHANGES[ _]REQUESTED)(?:(?:\*\*|__)(?!\w)|\b)([^\n]*)$/i;
+
+/**
+ * The head on the Verdict line exactly as the repository's xreview-labels workflow binds it (#212): the tail must begin
+ * with whitespace and optional `at`, then the 40-hex head, and the line must carry exactly that one 40-hex token.
+ */
+export function verdictGateHead(body: string): string | undefined {
+  let found: string | undefined;
+  for (const line of String(body ?? "").split(/\r?\n/)) {
+    const m = GATE_VERDICT_LINE.exec(line);
+    if (!m) continue;
+    const tail = m[2] ?? "";
+    const bound = /^[ \t]+(?:at[ \t]+)?([0-9a-f]{40})\b/i.exec(tail);
+    const hexes = tail.match(/\b[0-9a-f]{40}\b/gi) ?? [];
+    found = bound && hexes.length === 1 ? bound[1].toLowerCase() : undefined;
+  }
+  return found;
+}
+
+/** The word the Verdict line carries for a parsed kind. */
+export const verdictKindWord = (k: VerdictKind): "APPROVE" | "REJECT" | "CHANGES_REQUESTED" =>
+  k === "approve" ? "APPROVE" : k === "reject" ? "REJECT" : "CHANGES_REQUESTED";
+
+/**
+ * Put the head on the Verdict line in the gate's form (#212) for a non-provisional verdict body: `Verdict: <KIND> <head>`,
+ * adding a `Head reviewed:` line when there is none. A provisional verdict is left as written (it never counts); two
+ * Verdict lines or a verdict naming another head are refused.
+ */
+export function gateVerdictBody(body: string, head: string): { ok: true; body: string } | { ok: false; why: string } {
+  const kind = verdictKind(body);
+  if (!kind || verdictProvisional(body)) return { ok: true, body };
+  const lines = String(body).split("\n");
+  const at = lines.map((l, i) => (/^[ \t>*_#-]*Verdict[ \t]*:/i.test(l) ? i : -1)).filter((i) => i >= 0);
+  if (at.length > 1) return { ok: false, why: "the body has more than one Verdict line: post one verdict per review" };
+  const named = verdictHead(body);
+  if (named && !sameHead(named, head)) return { ok: false, why: `the Verdict names ${named}, not the current head ${head}: review the current head` };
+  const gate = verdictGateHead(body);
+  if (gate && sameHead(gate, head)) return { ok: true, body };
+  if (!at.length) return { ok: true, body };
+  lines[at[0]] = `Verdict: ${verdictKindWord(kind)} ${head}`;
+  let out = lines.join("\n");
+  if (!/^[ \t>*_#-]*Head(?:[ \t]+reviewed)?[ \t]*:/im.test(out)) {
+    const next = out.split("\n");
+    next.splice(at[0] + 1, 0, `Head reviewed: ${head}`);
+    out = next.join("\n");
+  }
+  return { ok: true, body: out };
+}
 
 export const verdictKind = (body: string): VerdictKind | undefined => {
   const m = VERDICT_LINE.exec(body ?? "");

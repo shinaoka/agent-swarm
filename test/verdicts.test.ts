@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { verdictAtHead, verdictAuthors, verdictCheck, verdictHead, verdictKind } from "../src/verdicts.js";
+import { gateVerdictBody, verdictAtHead, verdictAuthors, verdictCheck, verdictGateHead, verdictHead, verdictKind } from "../src/verdicts.js";
 
 const HEAD = "49ab34afea12bcdef0123456789abcdef01234567";
 
@@ -97,5 +97,40 @@ describe("a provisional verdict is never the head's verdict (#198)", () => {
     expect(verdictAtHead(HEAD, { comments: [{ author: "a", body: provisional }] })).toBeUndefined();
     expect(verdictAtHead(HEAD, { reviews: [{ author: "a", commit: HEAD, state: "CHANGES_REQUESTED", body: provisional }] })).toBeUndefined();
     expect(verdictAtHead(HEAD, { comments: [{ author: "a", body: provisional }, { author: "a", body: full }] })).toMatchObject({ kind: "changes_requested" });
+  });
+});
+
+
+describe("the Verdict line is written in the repository gate's form (#212)", () => {
+  const HEAD = "eebe5ae3b791e09ba936a83499da370e91fabd2c";
+  it("does not read a head written as 'at head <sha>', and exposes the gate-format head", () => {
+    expect(verdictHead(`Verdict: APPROVE at head ${HEAD}`)).toBeUndefined();
+    expect(verdictHead(`Verdict: APPROVE at ${HEAD}`)).toBe(HEAD);
+    expect(verdictHead(`Verdict: APPROVE ${HEAD}`)).toBe(HEAD);
+    expect(verdictGateHead(`Verdict: APPROVE at ${HEAD}`)).toBe(HEAD);
+    expect(verdictGateHead(`Verdict: APPROVE ${HEAD}`)).toBe(HEAD);
+    expect(verdictGateHead(`Verdict: APPROVE at head ${HEAD}`)).toBeUndefined();
+    expect(verdictGateHead(`Verdict: APPROVE ${HEAD.slice(0, 12)}`)).toBeUndefined();
+    expect(verdictGateHead(`**Verdict: APPROVE** at ${HEAD}`)).toBe(HEAD);
+    expect(verdictGateHead(`Verdict: APPROVE ${HEAD} and ${HEAD}`)).toBeUndefined();
+  });
+  it("normalizes a review body to 'Verdict: KIND <head>', keeps a provisional verdict, and refuses conflicts", () => {
+    const body = `Verdict: APPROVE at head ${HEAD}\nHead reviewed: ${HEAD}\n\nnotes`;
+    const g = gateVerdictBody(body, HEAD);
+    expect(g.ok).toBe(true);
+    if (g.ok) {
+      expect(g.body).toContain(`Verdict: APPROVE ${HEAD}`);
+      expect(g.body).not.toContain("at head");
+      expect(g.body).toContain("notes");
+      expect(g.body).toContain(`Head reviewed: ${HEAD}`);
+    }
+    const noHead = gateVerdictBody("Verdict: APPROVE\nBlocking: 0", HEAD);
+    expect(noHead.ok && noHead.body).toContain(`Verdict: APPROVE ${HEAD}`);
+    expect(noHead.ok && noHead.body).toContain(`Head reviewed: ${HEAD}`);
+    const prov = `**Verdict: CHANGES_REQUESTED (provisional — review truncated)**\nHead reviewed: ${HEAD}`;
+    const gp = gateVerdictBody(prov, HEAD);
+    expect(gp.ok && gp.body).toBe(prov);
+    expect(gateVerdictBody(`Verdict: APPROVE\nHead reviewed: ${"f".repeat(40)}`, HEAD).ok).toBe(false);
+    expect(gateVerdictBody(`Verdict: APPROVE ${HEAD}\nVerdict: CHANGES_REQUESTED ${HEAD}`, HEAD).ok).toBe(false);
   });
 });

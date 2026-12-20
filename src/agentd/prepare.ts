@@ -68,13 +68,13 @@ if [ -n "$said" ]; then
 fi
 tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
-{ printf 'Verdict: %s\nHead reviewed: %s\n\n' "$verdict" "$head"; cat "$body"; } > "$tmp"
+{ printf 'Verdict: %s %s\nHead reviewed: %s\n\n' "$verdict" "$head" "$head"; cat "$body"; } > "$tmp"
 if [ "\${DRY:-0}" = 1 ]; then echo "would post $verdict at $short on $repo#$pr"; exit 0; fi
 gh pr comment "$pr" -R "$repo" --body-file "$tmp" >/dev/null
 event=comment
 [ "$verdict" = APPROVE ] && event=approve
 [ "$verdict" = REJECT ] && event=request-changes
-gh pr review "$pr" -R "$repo" --"$event" --body "Verdict: $verdict at $short (see the comment above)" >/dev/null 2>&1 || true
+gh pr review "$pr" -R "$repo" --"$event" --body "Verdict: $verdict at $head (see the comment above)" >/dev/null 2>&1 || true
 echo "posted $verdict at $short on $repo#$pr"
 `;
 

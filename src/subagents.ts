@@ -3,7 +3,7 @@ import { Model, Type } from "@mariozechner/pi-ai";
 import { LoadedConfig, SubagentRole } from "./config.js";
 import { GithubApi, GithubReader } from "./github.js";
 import { Ledger } from "./ledger/ledger.js";
-import { trustedVerdictAuthors, verdictAtHead, verdictProvisional } from "./verdicts.js";
+import { gateVerdictBody, trustedVerdictAuthors, verdictAtHead, verdictKind, verdictKindWord, verdictProvisional } from "./verdicts.js";
 import { hasOwnerToken } from "./github.js";
 import { Memory } from "./memory.js";
 import { Spend } from "./spend.js";
@@ -148,6 +148,14 @@ export class SubagentRunner implements SubagentStarter {
           // #198: a verdict marked provisional (a truncated review) is posted but never counts: it sets no label, is not
           // recorded, and a full verdict at the same head is accepted after it (verdictAtHead skips provisional verdicts).
           const provisional = verdictProvisional(p.body);
+          // #212: the repository's xreview-labels gate reads the head from the Verdict line in one exact form
+          // (`Verdict: APPROVE <40-hex>` or `Verdict: APPROVE at <40-hex>`; `at head <sha>` does not match). Emit that
+          // form, and require the Verdict line and the review event to say the same thing.
+          const bodyKind = verdictKind(p.body);
+          if (bodyKind && !provisional) {
+            const want = bodyKind === "approve" ? "approve" : "request_changes";
+            if (p.event !== want) throw new Error(`refused: the body's Verdict line says ${verdictKindWord(bodyKind)} but the review event is "${p.event}": post it with event ${want} (or change the Verdict line)`);
+          }
           // One verdict per head. Four APPROVE comments landed on tensor4all-rs#1641 at the same head on 2026-12-05
           // (a lead's request, a worker's copy, a patrol run): the second one is now refused, and the label is kept by
           // the program instead of by whoever remembers.
@@ -166,7 +174,14 @@ export class SubagentRunner implements SubagentStarter {
             if (at && at.source !== "comment") throw new Error(`refused: ${a.repo}#${a.pr} already has a verdict at this head (${head.slice(0, 8)}): ${at.by} (${at.source}, ${at.kind}). Posting a second one confuses the merge gate and the author; if the head moved, review the new one.`);
             if (at) this.d.log?.(`review_post: a comment verdict by ${at.by} at ${head.slice(0, 8)} is superseded by this review (a comment moves no label, so the merge gate could not otherwise open)`);
           }
-          const body = `${p.body}\n\n— AI-generated review (subagent ${id})`;
+          // #212: normalize a non-provisional verdict to the gate's form at the PR's current head (the review is about it).
+          let verdictBody = p.body;
+          if (head) {
+            const g = gateVerdictBody(p.body, head);
+            if (!g.ok) throw new Error(`refused: ${g.why}`);
+            verdictBody = g.body;
+          }
+          const body = `${verdictBody}\n\n— AI-generated review (subagent ${id})`;
           try {
             await reader.postReview(a.repo, a.pr, body, p.event);
             onReviewPosted?.(provisional);

@@ -326,3 +326,25 @@ describe("the deployment's own GitHub App is never an outside contributor (#171)
     expect(await gh.isOutsideContributor("org/repo", "someone")).toBe(false);
   });
 });
+
+
+describe("protection read failures (#212)", () => {
+  const mk = (protection: string | Error) => new GhCli(1000, async (a) => {
+    if (a.includes("--jq")) return "main";
+    if (a.some((x) => x.endsWith("/protection"))) { if (protection instanceof Error) throw protection; return protection; }
+    if (a.some((x) => x.includes("/rules/branches/"))) return "[]";
+    if (a.includes("repos/org/repo")) return JSON.stringify({ default_branch: "main" });
+    return "{}";
+  });
+  it("reports a 403 as an unreadable protection, not as an unprotected branch", async () => {
+    const p = await mk(new Error("gh: Resource not accessible by integration (HTTP 403)")).protection("org/repo");
+    expect(p.protected).toBe(false);
+    expect(p.requiredChecks).toEqual([]);
+    expect(p.error).toMatch(/protection read failed: .*403/);
+  });
+  it("treats a 404 as a branch without protection", async () => {
+    const p = await mk(new Error("gh: Branch not protected (HTTP 404)")).protection("org/repo");
+    expect(p.protected).toBe(false);
+    expect(p.error).toBeUndefined();
+  });
+});

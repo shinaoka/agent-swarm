@@ -468,6 +468,8 @@ const leadGh = (ctx: LeadContext) =>
           // A required context with no run on the head is neither pending nor red, and reads as green: name it (#67).
           const prot = await (ctx.gh as any).protection?.(repo).catch(() => undefined);
           const absent = ((prot?.requiredChecks ?? []) as string[]).filter((c) => !runs.some((r) => r.name === c));
+          // #212: a protection read that failed (the App gets 403 without administration:read) is not "no requirements".
+          if (prot?.error) return [`repo: ${repo}`, `ref: ${ref.slice(0, 8)}`, `checks: ${runs.filter((r) => r.bucket === "pass").length} success, ${runs.filter((r) => r.bucket === "fail").length} failing, ${runs.filter((r) => r.bucket === "pending").length} pending, ${runs.length} total`, `protection: ${prot.error} — the required contexts could not be read, so the absent list is not available; read the branch protection with the owner's token`, ...runs.filter((r) => r.bucket !== "pass").map((r) => `${r.name} ${r.bucket} ${r.link ?? ""}`.trim())].join("\n");
           // Only what is not green, with a count per bucket: 2261 calls returned 8.5M characters of check runs, almost all of
           // them passing (#125).
           const by = (b: string) => runs.filter((r) => r.bucket === b).length;
@@ -959,7 +961,7 @@ const reviewCarry = (ctx: LeadContext) =>
       }
       if (!rule) throw new Error(`refused: the change from ${a.from.slice(0, 8)} to ${pr.headSha.slice(0, 8)} cannot be carried: ${tries.join("; ")}. Ask for a review at the new head.`);
       const body = [
-        "Verdict: APPROVE",
+        `Verdict: APPROVE ${pr.headSha}`,
         `Head reviewed: ${pr.headSha}`,
         `Carried from: ${a.from}`,
         `Carry rule: ${rule}`,

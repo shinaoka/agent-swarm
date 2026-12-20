@@ -36,10 +36,13 @@ export class OwnRepoMerger implements MergePort {
   /** Every required context of the base branch, with its state at this head, and the review side of the policy (#68). */
   private async explainBlock(repo: string, pr: number): Promise<string> {
     const gh = this.d.gh as any;
-    const p = await gh.protection?.(repo);
-    if (!p) return "";
+    let p: any;
+    try { p = await gh.protection?.(repo); } catch (e) { const x = e as any; return `- the branch protection could not be read: ${[String(x?.message ?? e), x?.stderr ? String(x.stderr) : ""].filter(Boolean).join(" ").replace(/\s+/g, " ").slice(0, 300)}`; }
+    if (!p) return "- the branch protection could not be read (this program has no protection reader): the required contexts are unknown";
     const head = await gh.pr?.(repo, pr).then((x: any) => x.headSha).catch(() => undefined);
-    const runs: Array<{ name: string; bucket: string }> = head ? (await gh.prChecks?.(repo, head).catch(() => [])) ?? [] : [];
+    const checks: Array<{ name: string; bucket: string }> = head ? (await gh.prChecks?.(repo, head).catch(() => [])) ?? [] : [];
+    const statuses: Array<{ name: string; bucket: string }> = head ? (await gh.commitStatuses?.(repo, head).catch(() => [])) ?? [] : [];
+    const runs = [...checks, ...statuses];
     const state = (name: string) => {
       const r = runs.find((x) => x.name === name);
       if (!r) return "absent (no run on this head)";
@@ -48,11 +51,25 @@ export class OwnRepoMerger implements MergePort {
       if (r.bucket === "pending") return "pending";
       return r.bucket || "unknown";
     };
-    const lines = p.requiredChecks.map((c: string) => `- ${c}: ${state(c)}`);
+    const lines: string[] = [];
+    const required: string[] = p.requiredChecks ?? [];
+    if (p.error) lines.push(`- the branch protection could not be read completely (${p.error}): the list of required contexts below may be incomplete`);
+    for (const c of required) lines.push(`- ${c}: ${state(c)}`);
     if (p.requiredApprovals > 0) lines.push(`- an approving review: required (${p.requiredApprovals})`);
     if (p.conversationResolution) lines.push("- every review conversation resolved: required");
-    const unmet = p.requiredChecks.filter((c: string) => state(c) !== "success");
-    if (!unmet.length) lines.push("- every required context is green and no review requirement is unmet: the cause of GitHub's refusal is not among them, and it is not identified here");
+    const unmet = required.filter((c: string) => state(c) !== "success");
+    // Contexts that are not green at this head even when the protection read did not list them as required (#212: the
+    // blocking context was a commit status the App could not read from the protection endpoint; naming only the required
+    // list left the refusal unexplained).
+    const notGreen = runs.filter((r) => r.bucket !== "pass" && !required.includes(r.name));
+    if (notGreen.length) lines.push(`- contexts not green at this head (not listed as required by the protection read): ${notGreen.map((r) => `${r.name}: ${r.bucket === "fail" ? "FAILURE" : r.bucket === "pending" ? "pending" : r.bucket || "unknown"}`).join(", ")}`);
+    if (!required.length) {
+      lines.push("- the branch protection read returned no required contexts: the requirement that blocks may be a repository rule or policy this read does not show; check the contexts not green at this head above, or read the branch protection as the owner");
+    } else if (!unmet.length && !notGreen.length) {
+      lines.push(p.error
+        ? "- the required contexts listed are green, but the protection read was incomplete: the blocking requirement may be one this read did not return"
+        : "- every required context is green and no review requirement is unmet: the cause of GitHub's refusal is not among them, and it is not identified here");
+    }
     return lines.join("\n");
   }
 }

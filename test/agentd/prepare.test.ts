@@ -486,6 +486,14 @@ describe("the slot's review-post command (#103)", () => {
     expect(out.status).toBe(1);
     expect(out.stderr).toContain("verdict must be");
   });
+
+  it("puts the full head on the Verdict line, the form the repository's xreview gate reads (#212)", () => {
+    prep();
+    const script = readFileSync(join(root, "s1", ".agent", "bin", "review-post"), "utf8");
+    // the TS template turns the \n into real newlines inside the single-quoted printf format (valid sh)
+    expect(script).toContain(`printf 'Verdict: %s %s\nHead reviewed: %s\n\n' "$verdict" "$head" "$head"`);
+    expect(script).toContain("--body \"Verdict: $verdict at $head (see the comment above)\"");
+  });
 });
 
 describe("the standing text of a slot (#135)", () => {

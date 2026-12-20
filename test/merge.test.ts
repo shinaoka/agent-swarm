@@ -111,3 +111,38 @@ describe("a refusal that names nothing (#83)", () => {
     await expect(m.merge({ repo: "org/repo", pr: 9 })).rejects.toThrow(/every required context is green/);
   });
 });
+
+
+describe("a required status the protection read did not list (#212)", () => {
+  it("names the failing context and says the protection could not be read, instead of 'no requirements'", async () => {
+    const gh = {
+      defaultMergeMethod: async () => "squash" as const,
+      mergePr: async () => { throw new Error("X Pull request is not mergeable: the base branch policy prohibits the merge."); },
+      protection: async () => ({ protected: false, requiredChecks: [], requiredApprovals: 0, conversationResolution: false, error: "protection read failed: gh: Resource not accessible by integration (HTTP 403)" }),
+      pr: async () => ({ headSha: "abcdef1234" }),
+      prChecks: async () => [],
+      commitStatuses: async () => [{ name: "verdict at head", bucket: "fail" }],
+    };
+    const m = new OwnRepoMerger({ repos: ["org/repo"], gh: gh as any });
+    const err = await m.merge({ repo: "org/repo", pr: 9 }).then(() => "", (e: Error) => e.message);
+    expect(err).toMatch(/branch protection could not be read completely \(protection read failed: .*403\)/);
+    expect(err).toMatch(/contexts not green at this head .*verdict at head: FAILURE/);
+    expect(err).toMatch(/returned no required contexts/);
+    expect(err).not.toMatch(/every required context is green/);
+  });
+
+  it("does not conclude every requirement is met when the protection returned no required contexts", async () => {
+    const gh = {
+      defaultMergeMethod: async () => "squash" as const,
+      mergePr: async () => { throw new Error("X Pull request is not mergeable: the base branch policy prohibits the merge."); },
+      protection: async () => ({ protected: true, requiredChecks: [], requiredApprovals: 0, conversationResolution: false }),
+      pr: async () => ({ headSha: "abcdef1234" }),
+      prChecks: async () => [],
+      commitStatuses: async () => [],
+    };
+    const m = new OwnRepoMerger({ repos: ["org/repo"], gh: gh as any });
+    const err = await m.merge({ repo: "org/repo", pr: 9 }).then(() => "", (e: Error) => e.message);
+    expect(err).toMatch(/returned no required contexts/);
+    expect(err).not.toMatch(/every required context is green/);
+  });
+});

@@ -94,7 +94,7 @@ export interface GithubApi {
   /** Mark a draft PR ready (see `GhCli.markReady`). */
   markReady?(repo: string, n: number): Promise<void>;
   /** Branch protection and the effective rules of a branch, read-only (see `GhCli.protection`). */
-  protection?(repo: string): Promise<{ branch: string; protected: boolean; requiredChecks: string[]; requiredApprovals: number; conversationResolution: boolean; enforceAdmins: boolean; linearHistory: boolean; rules: Array<{ type: string; source: string; required?: string[] }> }>;
+  protection?(repo: string): Promise<{ branch: string; protected: boolean; requiredChecks: string[]; requiredApprovals: number; conversationResolution: boolean; enforceAdmins: boolean; linearHistory: boolean; rules: Array<{ type: string; source: string; required?: string[] }>; /** Set when the protection or rules read failed (#212: a 403 is not "no requirements"). */ error?: string }>;
   /** Re-run the failed checks of a PR's head (see `GhCli.rerunFailed`). */
   rerunFailed?(repo: string, n: number): Promise<{ head: string; failed: string[]; rerun: string[] }>;
   /** A release as it stands, read-only (see `GhCli.releaseGet`). */
@@ -764,9 +764,21 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
   async protection(repo: string) {
     const r = checkRepo(repo);
     const branch = (await this.ghJson(["api", `repos/${r}`, "--jq", ".default_branch"]).catch(() => "main")) as string;
-    const get = async (path: string) => { try { return await this.ghJson(["api", `repos/${r}/${path}`]); } catch { return undefined; } };
-    const p = await get(`branches/${branch}/protection`);
-    const rules = await get(`rules/branches/${branch}`);
+    const first = (e: unknown) => {
+      const x = e as any;
+      return [String(x?.message ?? e), x?.stderr ? String(x.stderr) : ""].filter(Boolean).join(" ").replace(/\s+/g, " ").slice(0, 300);
+    };
+    let p: any;
+    let perr: string | undefined;
+    try { p = await this.ghJson(["api", `repos/${r}/branches/${branch}/protection`]); } catch (e) { perr = first(e); }
+    let rules: any;
+    let rerr: string | undefined;
+    try { rules = await this.ghJson(["api", `repos/${r}/rules/branches/${branch}`]); } catch (e) { rerr = first(e); }
+    // A 404 on the protection endpoint means the branch is not protected. Any other failure — the App gets 403
+    // "Resource not accessible by integration" without administration:read — means this program could NOT read the
+    // protection, which is not the same as "no requirements" (#212: a merge diagnosis then said protected=false, 0 checks).
+    const notProtected = perr !== undefined && /404|branch not protected|not found/i.test(perr);
+    const errors = [perr && !notProtected ? `protection read failed: ${perr}` : "", rerr ? `rules read failed: ${rerr}` : ""].filter(Boolean);
     const checks = p?.required_status_checks?.contexts ?? [];
     return {
       branch,
@@ -777,6 +789,7 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
       enforceAdmins: p?.enforce_admins?.enabled ?? false,
       linearHistory: p?.required_linear_history?.enabled ?? false,
       rules: Array.isArray(rules) ? rules.map((x: any) => ({ type: x.type, source: `${x.ruleset_source_type ?? ""}:${x.ruleset_source ?? ""}`, ...(x.parameters?.required_status_checks ? { required: x.parameters.required_status_checks.map((c: any) => c.context) } : {}) })) : [],
+      ...(errors.length ? { error: errors.join("; ") } : {}),
     };
   }
 
