@@ -943,3 +943,60 @@ describe("declaring a PR step early is not a stall (#206)", () => {
     expect(alone.stalled.some((s) => s.kind === "condition_incomplete" && s.id === "p1.2")).toBe(true);
   });
 });
+
+
+describe("owner_confirm binds by what the plan publishes (#207)", () => {
+  const owner = (body: string, at = 1000) => ({ thread: "$other", time: new Date(T0.getTime() + at).toISOString(), body });
+
+  it("confirms a step from a message naming the crate and version, and one naming the repository and version", () => {
+    const l = new Ledger(tmp(), () => T0, { scope: "lead:demo" });
+    l.createPlan({ title: "publish colmat", steps: [
+      { title: "approve the publish", done_when: { type: "owner_confirms" } },
+      { title: "colmat 0.37.0 is on crates.io", done_when: { type: "package_published", registry: "crates", name: "colmat", version: "0.37.0" } },
+    ] }, "lead:demo");
+    l.ownerEvents = () => true;
+    l.ownerEventLookup = () => owner("colmat 0.37.0 を publish してよい");
+    expect(l.confirmByOwner("p1.1", "$colmatYes").state).toBe("done");
+    // the repository basename + version binds a workspace plan whose crates are named differently
+    const w = new Ledger(tmp(), () => T0, { scope: "lead:demo" });
+    w.createPlan({ title: "publish t4a-gemm", steps: [
+      { title: "approve the publish", kind: "job", handle: { repo: "tensor4all/t4a-gemm" }, done_when: { type: "owner_confirms" } },
+      { title: "t4a-gemm-common 0.22.0 is on crates.io", done_when: { type: "package_published", registry: "crates", name: "t4a-gemm-common", version: "0.22.0" } },
+    ] }, "lead:demo");
+    w.ownerEvents = () => true;
+    w.ownerEventLookup = () => owner("t4a-gemm 0.22.0（7 crate）の publish を承認");
+    expect(w.confirmByOwner("p1.1", "$t4aYes").state).toBe("done");
+    // another release does not bind
+    const m = new Ledger(tmp(), () => T0, { scope: "lead:demo" });
+    m.createPlan({ title: "publish colmat", steps: [
+      { title: "approve", done_when: { type: "owner_confirms" } },
+      { title: "colmat", done_when: { type: "package_published", registry: "crates", name: "colmat", version: "0.37.0" } },
+    ] }, "lead:demo");
+    m.ownerEvents = () => true;
+    m.ownerEventLookup = () => owner("threadteam 0.7.4 を publish してよい");
+    expect(() => m.confirmByOwner("p1.1", "$no")).toThrow(/nor the crate@version the plan publishes/);
+  });
+
+  it("refuses a release that more than one open step is about, listing the ids", () => {
+    const l = new Ledger(tmp(), () => T0, { scope: "lead:demo" });
+    for (const n of ["a", "b"]) l.createPlan({ title: n, steps: [
+      { title: "approve", done_when: { type: "owner_confirms" } },
+      { title: "colmat", done_when: { type: "package_published", registry: "crates", name: "colmat", version: "0.37.0" } },
+    ] }, "lead:demo");
+    l.ownerEvents = () => true;
+    l.ownerEventLookup = () => owner("colmat 0.37.0 を publish してよい");
+    expect(() => l.confirmByOwner("p1.1", "$yes")).toThrow(/could confirm more than one open step \(p1\.1, p2\.1\)/);
+  });
+
+  it("lets one owner message confirm two steps it names", () => {
+    const l = new Ledger(tmp(), () => T0, { scope: "lead:demo" });
+    l.createPlan({ title: "publish", steps: [
+      { title: "approve a", done_when: { type: "owner_confirms" } },
+      { title: "approve b", done_when: { type: "owner_confirms" } },
+    ] }, "lead:demo");
+    l.ownerEvents = () => true;
+    l.ownerEventLookup = () => owner("p1.1 と p1.2、publish してよい");
+    expect(l.confirmByOwner("p1.1", "$both").state).toBe("done");
+    expect(l.confirmByOwner("p1.2", "$both").state).toBe("done");
+  });
+});

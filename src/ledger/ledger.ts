@@ -27,6 +27,24 @@ export function conditionMissing(d: DoneWhen, s?: { handle?: Handle }): string |
   }
 }
 
+/**
+ * #207 B: does the owner's message name what this plan publishes? A message that names `crate version` (or `crate@version`)
+ * of a `package_published` step, or the repository basename with that version, binds the plan's owner_confirms step without
+ * the owner having to know a step id that is local to one ledger.
+ */
+export function namesPlanPublish(body: string, steps: Step[]): boolean {
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const named = (token: string, version: string) => new RegExp(`(^|[^A-Za-z0-9_-])${esc(token)}\\s*(?:@|v|:|：)?\\s*v?${esc(version.replace(/^v/, ""))}(?![0-9.])`, "i").test(body);
+  const pubs = steps.filter((x) => x.done_when.type === "package_published") as Array<Step & { done_when: Extract<DoneWhen, { type: "package_published" }> }>;
+  if (!pubs.length) return false;
+  const repos = new Set<string>();
+  for (const x of steps) {
+    if (x.handle?.repo) repos.add(String(x.handle.repo).split("/").pop()!);
+    if (x.done_when.type === "package_published" && x.done_when.repo) repos.add(x.done_when.repo.split("/").pop()!);
+  }
+  return pubs.some((p) => named(p.done_when.name, p.done_when.version) || [...repos].some((r) => named(r, p.done_when.version)));
+}
+
 export function stepKey(s: { handle?: { repo?: string; issue?: number; pr?: number }; done_when?: { type: string; repo?: string; issue?: number; pr?: number }; title?: string }): string | undefined {
   const h = s.handle;
   if (h?.repo) {
@@ -546,9 +564,20 @@ export class Ledger extends LedgerView {
     const ev = this.ownerEventInfo(eventId);
     if (!ev) throw new LedgerError(`${eventId} is not a message of the owner that this program has recorded: the owner must post in the room of this step's plan (the lead's work room), or the superagent must relay the owner's message here — the relay carries its "relayed-from" line and records the owner's event id, so owner_confirm works with the owner's id or with the relay's id. A message the owner wrote in #sir reaches a lead only through that relay (#163).`);
     const thread = this.plan(s.plan)?.thread;
-    const names = new RegExp(`(^|[^\\w.])${stepId.replace(/\./g, "\\.")}($|[^\\w])`).test(ev.body ?? "");
+    const body = ev.body ?? "";
+    const namesById = new RegExp(`(^|[^\\w.])${stepId.replace(/\./g, "\\.")}($|[^\\w])`).test(body);
+    // #207 B: the owner's message may name what the plan publishes (crate@version, or the repository + version) instead of
+    // this ledger's step id. Only an open step binds this way; a done step's confirmation replacement still names the step
+    // (#202). More than one open step about that release is refused, listing the ids.
+    let bound = false;
+    if (!namesById && s.state !== "done" && namesPlanPublish(body, this.steps({ plan: s.plan }))) {
+      const open = this.steps().filter((x) => x.state !== "done" && x.state !== "dropped" && x.done_when.type === "owner_confirms" && namesPlanPublish(body, this.steps({ plan: x.plan })));
+      if (open.length > 1) throw new LedgerError(`${eventId} could confirm more than one open step (${open.map((x) => x.id).join(", ")}): name the step you mean`);
+      bound = true;
+    }
+    const names = namesById || bound;
     if (!(thread !== undefined && ev.thread === thread) && !names) {
-      throw new LedgerError(`${eventId} is not about ${stepId}: it is neither in the thread of its plan nor does it name the step`);
+      throw new LedgerError(`${eventId} is not about ${stepId}: it is neither in the thread of its plan nor does it name the step, nor the crate@version the plan publishes (name the step, or the crate and version, in the message)`);
     }
     if (s.created && Date.parse(ev.time) <= Date.parse(s.created)) throw new LedgerError(`${eventId} is older than ${stepId}: the owner has to confirm after the step exists`);
     const relay = this.relayOf(eventId);
@@ -562,7 +591,7 @@ export class Ledger extends LedgerView {
       // owner message that **names** the step — the owner's newer approval (a complete crate list) must be usable without
       // asking the owner again. crate_publish reads the latest confirmation (doneEvidence is the last done event).
       if (spent) return s; // this exact message is already the confirmation: nothing to change
-      if (!names) throw new LedgerError(`${stepId} is done: its confirmation can only be replaced by an owner message that names the step (a message that merely sits in the plan's thread confirms one step only)`);
+      if (!namesById) throw new LedgerError(`${stepId} is done: its confirmation can only be replaced by an owner message that names the step (a message that merely sits in the plan's thread, or only names the release, does not replace it)`);
       const current = /owner confirmed in (\S+)/.exec(String(this.doneEvidence(stepId) ?? ""))?.[1];
       const cur = current ? this.ownerEventInfo(current) : undefined;
       if (cur && Date.parse(ev.time) <= Date.parse(cur.time)) {

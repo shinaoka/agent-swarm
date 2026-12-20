@@ -51,9 +51,61 @@ describe("a range with exceptions, and an order file that lists the crates (#201
   it("accepts the owner's complete crate list even without reading the order file", async () => {
     const said = "p620.32: tenferro-rs v0.15.0 の残り 16 crate（tenferro-core-ops, tenferro-internal-extension-macros, tenferro-tensor-core, tenferro-tensor, tenferro-cpu-basic, tenferro-internal-cpu-kernels, tenferro-cpu-fused, tenferro-internal-ops, tenferro-runtime, tenferro-cpu, tenferro-gpu, tenferro-xla, tenferro-ad, tenferro-einsum, tenferro-fft, tenferro-linalg）を ai/contribution-workflows/release-publish.md Phase 3 の順に publish してよい";
     expect(orderFileOf(said)).toBe("ai/contribution-workflows/release-publish.md");
+    const named = ["tenferro-core-ops", "tenferro-internal-extension-macros", "tenferro-tensor-core", "tenferro-tensor", "tenferro-cpu-basic", "tenferro-internal-cpu-kernels", "tenferro-cpu-fused", "tenferro-internal-ops", "tenferro-runtime", "tenferro-cpu", "tenferro-gpu", "tenferro-xla", "tenferro-ad", "tenferro-einsum", "tenferro-fft", "tenferro-linalg"];
+    // 17 workspace crates at 0.15.0 (the 16 named + the excepted tenferro-mpi): the message lists the 16 by name, so it is
+    // an explicit-list approval (its "残り 16" is not the workspace total).
+    const files: Record<string, string> = { "Cargo.toml": `[workspace]\nmembers = [${[...named, "tenferro-mpi"].map((n) => `"${n}"`).join(", ")}]\n` };
+    for (const n of [...named, "tenferro-mpi"]) files[`${n}/Cargo.toml`] = `[package]\nname = "${n}"\nversion = "0.15.0"\n`;
+    const readFile = async (path: string) => files[path];
     for (const crate of ["tenferro-core-ops", "tenferro-runtime", "tenferro-linalg"]) {
-      expect(await approvalRefusal({ said, crate, version: "v0.15.0", tag: "v0.15.0" })).toBeUndefined();
+      expect(await approvalRefusal({ said, crate, version: "v0.15.0", tag: "v0.15.0", repo: "tensor4all/tenferro-rs", readFile })).toBeUndefined();
     }
-    expect(await approvalRefusal({ said, crate: "tenferro-mpi", version: "v0.15.0", tag: "v0.15.0" })).toMatch(/does not name tenferro-mpi/);
+    expect(await approvalRefusal({ said, crate: "tenferro-mpi", version: "v0.15.0", tag: "v0.15.0", repo: "tensor4all/tenferro-rs", readFile })).toMatch(/does not name tenferro-mpi/);
+  });
+});
+
+
+describe("a release approved by its name and a count resolves the crate set from the tag (#207)", () => {
+  const ws = (version: string, members: Array<[string, string, string?]>) => {
+    const files: Record<string, string> = { "Cargo.toml": `[workspace]\nmembers = [${members.map(([p]) => `"${p}"`).join(", ")}]\n` };
+    for (const [path, name, extra] of members) files[`${path}/Cargo.toml`] = `[package]\nname = "${name}"\nversion = "${version}"\n${extra ?? ""}`;
+    return async (p: string) => files[p];
+  };
+  const seven = ["gemm", "gemm-common", "gemm-f16", "gemm-f32", "gemm-f64", "gemm-c32", "gemm-c64"];
+  const t4a = (omit: string[] = []) => ws("0.22.0", seven.map((m) => [m, m === "gemm" ? "t4a-gemm" : `t4a-${m}`, omit.includes(m) ? "publish = false\n" : ""] as [string, string, string?]));
+
+  it("passes every crate at the tag for 't4a-gemm 0.22.0（7 crate）の publish を承認'", async () => {
+    const said = "t4a-gemm 0.22.0（7 crate）の publish を承認";
+    const readFile = t4a();
+    for (const crate of ["t4a-gemm", "t4a-gemm-common", "t4a-gemm-f16", "t4a-gemm-c32", "t4a-gemm-c64"]) {
+      expect(await approvalRefusal({ said, crate, version: "0.22.0", tag: "v0.22.0", repo: "tensor4all/t4a-gemm", readFile })).toBeUndefined();
+    }
+  });
+
+  it("refuses the whole release when the tag has a different number of publishable crates, listing the names", async () => {
+    const said = "t4a-gemm 0.22.0（7 crate）の publish を承認";
+    // gemm-c64 says publish = false: six publishable crates, not seven
+    const readFile = t4a(["gemm-c64"]);
+    const r = await approvalRefusal({ said, crate: "t4a-gemm", version: "0.22.0", tag: "v0.22.0", repo: "tensor4all/t4a-gemm", readFile });
+    expect(r).toMatch(/says 7 crate\(s\) at 0\.22\.0, but the workspace at v0\.22\.0 has 6 publishable crate\(s\)/);
+    expect(r).toContain("t4a-gemm-common");
+    expect(r).not.toContain("t4a-gemm-c64");
+  });
+
+  it("accepts the repository name and the version without a count, and a single-package repository", async () => {
+    const readFile = t4a();
+    expect(await approvalRefusal({ said: "t4a-gemm 0.22.0 を publish してよい", crate: "t4a-gemm-f32", version: "0.22.0", tag: "v0.22.0", repo: "tensor4all/t4a-gemm", readFile })).toBeUndefined();
+    expect(await approvalRefusal({ said: "t4a-gemm 0.22.0 を publish してよい", crate: "t4a-gemm-extra", version: "0.22.0", tag: "v0.22.0", repo: "tensor4all/t4a-gemm", readFile }))
+      .toMatch(/publishes these crate\(s\) at 0\.22\.0: .*t4a-gemm-c64; t4a-gemm-extra is not one of them/);
+    const hostbuf = async (p: string) => (p === "Cargo.toml" ? "[package]\nname = \"hostbuf\"\nversion = \"0.1.1\"\n" : undefined);
+    expect(await approvalRefusal({ said: "hostbuf-rs 0.1.1 を publish してよい", crate: "hostbuf", version: "0.1.1", tag: "v0.1.1", repo: "tensor4all/hostbuf-rs", readFile: hostbuf })).toBeUndefined();
+  });
+
+  it("reports a workspace it cannot resolve instead of guessing", async () => {
+    const r = await approvalRefusal({ said: "t4a-gemm 0.22.0 を publish してよい", crate: "t4a-gemm-f32", version: "0.22.0", tag: "v0.22.0", repo: "tensor4all/t4a-gemm" });
+    expect(r).toMatch(/crate set could not be resolved there/);
+    const glob = async (p: string) => (p === "Cargo.toml" ? "[workspace]\nmembers = [\"crates/*\"]\n" : undefined);
+    expect(await approvalRefusal({ said: "t4a-gemm 0.22.0 を publish してよい", crate: "t4a-gemm-f32", version: "0.22.0", tag: "v0.22.0", repo: "tensor4all/t4a-gemm", readFile: glob }))
+      .toMatch(/is a glob: the crate set cannot be resolved/);
   });
 });

@@ -1661,7 +1661,7 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
         const evId = /owner confirmed in (\S+)/.exec(String(ledger.doneEvidence(a.step) ?? ""))?.[1];
         const said = evId ? String(ledger.ownerMessage(evId) ?? "") : "";
         const refusal = await approvalRefusal({
-          said, crate: a.crate, version: a.version, tag: a.tag ?? `v${a.version}`,
+          said, crate: a.crate, version: a.version, tag: a.tag ?? `v${a.version}`, repo: a.repo,
           readFile: (path) => (ctx.gh as any).repoFile?.(a.repo, path, a.commit) ?? Promise.resolve(undefined),
         });
         if (refusal) throw new Error(refusal);
@@ -1730,7 +1730,7 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
         if (!out.length) throw new LedgerError("nothing to do: give step+to, or plan+clear_flag");
         return out.join("; ");
       }),
-    mk("owner_confirm", "A step that is done when the owner confirms: name the owner's message that confirms it. The program checks the message is the owner's, is in the step's thread (or names the step), is newer than the step and has not confirmed another step; then it writes `done`. A step already done may have its recorded confirmation replaced by a **newer** owner message that names the step (the owner's better word, e.g. a complete crate list); completion stays done and crate_publish reads the latest one. The model cannot write `done` itself.",
+    mk("owner_confirm", "A step that is done when the owner confirms: name the owner's message that confirms it. The program checks the message is the owner's, is in the step's thread, or names the step, or names the crate@version (or repository@version) the step's plan publishes (so the owner need not know this ledger's step id), is newer than the step and has not confirmed an unrelated step; then it writes `done`. One owner message that names several steps may confirm each of them. A step already done may have its recorded confirmation replaced by a **newer** owner message that names the step (the owner's better word, e.g. a complete crate list); completion stays done and crate_publish reads the latest one. The model cannot write `done` itself.",
       Type.Object({ step: Type.String(), event_id: Type.String({ description: "the owner's Matrix event id" }) }),
       (a) => { const s = ledger.confirmByOwner(a.step, a.event_id); return `${s.id} is done (the owner confirmed in ${a.event_id})`; }),
     mk("task_query", "Read the ledger. view: plans | steps | ball | needs_owner | history | instructions | leads. State and ball are derived by the program from the handles; `ball` lists who must act next on every open step. `leads` (superagent) lists the open steps of each lead's ledger, read-only. `graph` is the dependency graph as Mermaid (who waits for whom, and each step's state).",

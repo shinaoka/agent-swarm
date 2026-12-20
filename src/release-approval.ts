@@ -1,3 +1,5 @@
+import { parse as parseToml } from "smol-toml";
+
 /**
  * What a release confirmation has to say (#114, #157, #201). The owner names the version, and either covers the crate by
  * name, names a publication-order file at the tag, or names a **range** ("cbrng to tenferro-linalg") with an optional
@@ -11,6 +13,8 @@ export interface ApprovalCheck {
   version: string;
   /** The tag the release is published at (v<version> by default). */
   tag: string;
+  /** The repository the crate is published from (owner/name), when the caller knows it (#207). */
+  repo?: string;
   /** Read a file at the tag, for a confirmation that names a publication-order file. */
   readFile?: (path: string) => Promise<string | undefined>;
 }
@@ -79,6 +83,53 @@ function orderTokens(body: string): string[] {
   return [...body.matchAll(/\b([a-z][a-z0-9]*(?:-[a-z0-9]+)*)\b/g)].map((m) => m[1].toLowerCase());
 }
 
+/** A count the message gives ("7 crate", "7 crates", "7個"): the resolved workspace set must have exactly this many. */
+export function crateCountOf(said: string): number | undefined {
+  const m = /(?:^|[^0-9.])(\d+)\s*(?:個|つの?|crates?|packages?)\b/i.exec(said);
+  return m ? Number(m[1]) : undefined;
+}
+
+interface WorkspaceSet { names: string[]; error?: string; }
+
+/**
+ * Every publishable workspace member at `a.tag` whose version is the approved `a.version` (#207): the owner may approve a
+ * release by its and a count ("t4a-gemm 0.22.0（7 crate）") instead of listing every crate. A member that says
+ * `publish = false` (or an empty publish list) is left out; a member whose version differs is another release.
+ */
+async function workspaceSet(a: ApprovalCheck): Promise<WorkspaceSet> {
+  const version = a.version.replace(/^v/, "");
+  if (!a.readFile) return { names: [], error: "no file reader" };
+  let root: any;
+  try {
+    const text = await a.readFile("Cargo.toml");
+    if (typeof text !== "string") return { names: [], error: "the tag has no Cargo.toml" };
+    root = parseToml(text);
+  } catch (e) {
+    return { names: [], error: `Cargo.toml could not be read or parsed at ${a.tag}: ${(e as Error).message}` };
+  }
+  const members = Array.isArray(root?.workspace?.members) ? (root.workspace.members as unknown[]).filter((x): x is string => typeof x === "string") : undefined;
+  const names: string[] = [];
+  const unpublished = (p: any) => p?.publish === false || (Array.isArray(p?.publish) && p.publish.length === 0);
+  if (members) {
+    for (const m of members) {
+      if (m.includes("*")) return { names, error: `the workspace member ${m} is a glob: the crate set cannot be resolved from the tag` };
+      let pkg: any;
+      try {
+        const text = await a.readFile(`${m.replace(/\/+$/, "")}/Cargo.toml`);
+        if (typeof text !== "string") continue;
+        pkg = (parseToml(text) as any)?.package;
+      } catch { continue; }
+      if (!pkg || unpublished(pkg)) continue;
+      if (String(pkg.version ?? "").replace(/^v/, "") === version && typeof pkg.name === "string") names.push(pkg.name);
+    }
+    return { names };
+  }
+  // A single-package repository: the root Cargo.toml is the crate (hostbuf 0.1.1).
+  const pkg = root?.package;
+  if (pkg && !unpublished(pkg) && String(pkg.version ?? "").replace(/^v/, "") === version && typeof pkg.name === "string") return { names: [pkg.name] };
+  return { names: [] };
+}
+
 /** A refusal, or undefined when the confirmation covers `crate` at `version`. An empty `said` means the program could not read
  * the owner's words here; it leaves the check to the caller, which already required the step itself. */
 export async function approvalRefusal(a: ApprovalCheck): Promise<string | undefined> {
@@ -91,7 +142,6 @@ export async function approvalRefusal(a: ApprovalCheck): Promise<string | undefi
   const file = orderFileOf(said);
   // A crate named explicitly, outside the range phrase, is covered whatever order file resolution says.
   const explicitText = range ? said.replace(range.text, " ") : said;
-  if (mentioned(explicitText, a.crate)) return undefined;
   if (range) {
     // Resolve the range against the order file: the crates between the two endpoints in that file's order (#201).
     if (!file || !a.readFile) {
@@ -113,6 +163,32 @@ export async function approvalRefusal(a: ApprovalCheck): Promise<string | undefi
     if (inside) return undefined;
     return `refused: the owner's confirmation covers ${range.from} .. ${range.to} (order file ${file} at ${a.tag}), and ${a.crate} is outside that range: the approval must name this crate (#201)`;
   }
+  // #207 A: the owner named the release (the repository / workspace name) and/or a count ("7 crate") instead of every
+  // crate: resolve the publishable workspace members at the tag whose version is the approved one, apply the exceptions,
+  // and require the count to match. On a mismatch the refusal lists the resolved names, so one reply settles it. This
+  // runs before the explicit-name shortcut: the repository name can itself be a crate name ("t4a-gemm 0.22.0（7 crate）"),
+  // and the count must still match the tag.
+  const base = a.repo?.split("/").pop();
+  const count = crateCountOf(said);
+  if (!range && (count !== undefined || (base ? mentioned(said, base) : false))) {
+    const ws = await workspaceSet(a);
+    if (ws.error) {
+      return `refused: the owner's confirmation names the release at ${a.tag} but the crate set could not be resolved there (${ws.error}): name the crates, or use a tag whose Cargo.toml lists them (#207)`;
+    }
+    const names = ws.names.filter((n) => !exceptionsOf(said).some((x) => nameMatches(n, x)));
+    // A message that lists the crates by name (two or more of the resolved names appear) is an explicit-list approval:
+    // its count may be "the remaining 16" rather than the workspace total, so do not apply the set rule to it. A message
+    // that names at most its workspace crate ("t4a-gemm 0.22.0") or only a count is resolved as a set.
+    const listed = names.filter((n) => mentioned(said, n)).length;
+    if (listed < 2) {
+      if (count !== undefined && names.length !== count) {
+        return `refused: the owner's confirmation says ${count} crate(s) at ${a.version}, but the workspace at ${a.tag} has ${names.length} publishable crate(s) at that version (${names.join(", ") || "none"}): name the crates you mean, or correct the count (#207)`;
+      }
+      if (names.some((n) => nameMatches(n, a.crate))) return undefined;
+      return `refused: the workspace at ${a.tag} publishes these crate(s) at ${a.version}: ${names.join(", ") || "(none)"}; ${a.crate} is not one of them (#207)`;
+    }
+  }
+  if (mentioned(explicitText, a.crate)) return undefined;
   const fileBody = file && a.readFile ? await a.readFile(file).catch(() => undefined) : undefined;
   if (fileBody !== undefined) {
     if (typeof fileBody === "string" && orderTokens(fileBody).some((t) => nameMatches(t, a.crate))) return undefined;
