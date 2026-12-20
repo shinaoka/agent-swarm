@@ -109,3 +109,16 @@ describe("a release approved by its name and a count resolves the crate set from
       .toMatch(/is a glob: the crate set cannot be resolved/);
   });
 });
+
+
+describe("a failed read names the ref it read (#208)", () => {
+  const said = "t4a-gemm 0.22.0 を publish してよい";
+  it("says which ref (and tag) the reader returned nothing for, or threw at", async () => {
+    const none = async (_p: string) => undefined;
+    const a = await approvalRefusal({ said, crate: "t4a-gemm-common", version: "0.22.0", tag: "v0.22.0", repo: "tensor4all/t4a-gemm", ref: "5a2f97a3", readFile: none });
+    expect(a).toMatch(/no Cargo\.toml was read at 5a2f97a3 \(tag v0\.22\.0\)/);
+    const throws = async (_p: string) => { throw new Error("gh: HTTP 404"); };
+    const b = await approvalRefusal({ said, crate: "t4a-gemm-common", version: "0.22.0", tag: "v0.22.0", repo: "tensor4all/t4a-gemm", ref: "5a2f97a3", readFile: throws });
+    expect(b).toMatch(/Cargo\.toml could not be read or parsed at 5a2f97a3 \(tag v0\.22\.0\): gh: HTTP 404/);
+  });
+});

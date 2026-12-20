@@ -15,6 +15,8 @@ export interface ApprovalCheck {
   tag: string;
   /** The repository the crate is published from (owner/name), when the caller knows it (#207). */
   repo?: string;
+  /** The ref (a commit sha, or the tag when it could not be dereferenced) the reader reads: named in a failed read (#208). */
+  ref?: string;
   /** Read a file at the tag, for a confirmation that names a publication-order file. */
   readFile?: (path: string) => Promise<string | undefined>;
 }
@@ -105,10 +107,10 @@ async function workspaceSet(a: ApprovalCheck): Promise<WorkspaceSet> {
   let root: any;
   try {
     const text = await a.readFile("Cargo.toml");
-    if (typeof text !== "string") return { names: [], error: "the tag has no Cargo.toml" };
+    if (typeof text !== "string") return { names: [], error: `no Cargo.toml was read at ${a.ref ?? a.tag} (tag ${a.tag}); the reader returned nothing` };
     root = parseToml(text);
   } catch (e) {
-    return { names: [], error: `Cargo.toml could not be read or parsed at ${a.tag}: ${(e as Error).message}` };
+    return { names: [], error: `Cargo.toml could not be read or parsed at ${a.ref ?? a.tag} (tag ${a.tag}): ${(e as Error).message}` };
   }
   const members = Array.isArray(root?.workspace?.members) ? (root.workspace.members as unknown[]).filter((x): x is string => typeof x === "string") : undefined;
   const names: string[] = [];

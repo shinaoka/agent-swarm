@@ -1080,6 +1080,11 @@ export const TOOL_TABLE: Record<string, ToolEntry> = {
   upstream_request: { lead: upstreamRequest },
 };
 
+/** #208: a lead's narrowed `gh` has no `repoFile`; its `reader` does (the superagent's `gh` is the whole client). */
+const repoReadOf = (ctx: any): ((repo: string, path: string, ref: string) => Promise<string>) | undefined => ctx.reader?.repoFile ?? ctx.gh?.repoFile;
+/** #208: dereference the tag before reading its files; a client that cannot (an old fake) keeps the tag name. */
+const tagRefOf = async (ctx: any, repo: string, tag: string): Promise<string> => (await (ctx.gh?.tagCommit?.(repo, tag) ?? Promise.resolve(undefined))) || tag;
+
 /** The tool names of a role, in table order. */
 export function toolNames(role: Role): string[] {
   return Object.entries(TOOL_TABLE).filter(([, e]) => e[role]).map(([n]) => n);
@@ -1661,8 +1666,8 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
         const evId = /owner confirmed in (\S+)/.exec(String(ledger.doneEvidence(a.step) ?? ""))?.[1];
         const said = evId ? String(ledger.ownerMessage(evId) ?? "") : "";
         const refusal = await approvalRefusal({
-          said, crate: a.crate, version: a.version, tag: a.tag ?? `v${a.version}`, repo: a.repo,
-          readFile: (path) => (ctx.gh as any).repoFile?.(a.repo, path, a.commit) ?? Promise.resolve(undefined),
+          said, crate: a.crate, version: a.version, tag: a.tag ?? `v${a.version}`, repo: a.repo, ref: a.commit,
+          readFile: (path) => repoReadOf(ctx)?.(a.repo, path, a.commit) ?? Promise.resolve(undefined),
         });
         if (refusal) throw new Error(refusal);
         const tag = a.tag ?? `v${a.version}`;
@@ -1762,7 +1767,8 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
                 ?? (handleRepos.filter((r) => mentioned(r.split("/").pop()!)).length === 1 ? handleRepos.find((r) => mentioned(r.split("/").pop()!)) : undefined);
               if (!repo) continue; // no repository to read the tag from: crate_publish checks this one
               const tag = tagOf ?? `v${d.version}`;
-              const refusal = await approvalRefusal({ said, crate: d.name, version: d.version, tag, repo, readFile: (path) => (ctx.gh as any).repoFile?.(repo, path, tag) ?? Promise.resolve(undefined) });
+              const ref = await tagRefOf(ctx, repo, tag);
+              const refusal = await approvalRefusal({ said, crate: d.name, version: d.version, tag, repo, ref, readFile: (path) => repoReadOf(ctx)?.(repo, path, ref) ?? Promise.resolve(undefined) });
               if (refusal) uncovered.push(`${d.name} ${d.version}: ${refusal.replace(/^refused: /, "")}`);
             }
             if (uncovered.length) throw new Error(`refused: the owner's confirmation does not cover every crate this plan still publishes at the version it names; the step is not confirmed, so nothing is published. Fix the approval (the crate names, count or tag) and confirm once:\n${uncovered.join("\n")}`);

@@ -1228,7 +1228,13 @@ describe("owner_confirm checks the whole release before it records the approval 
       ...seven.map((n) => ({ title: `${n} 0.22.0 is on crates.io`, after: ["1"], done_when: { type: "package_published" as const, registry: "crates", name: n, version: "0.22.0", repo: "tensor4all/t4a-gemm" } })),
     ] }, "lead:demo");
     const f = files(members);
-    (ctx.gh as any).repoFile = async (_repo: string, path: string, _ref: string) => f[path];
+    // #208: a lead's narrow gh has no repoFile; the read goes through its reader (this is what failed in the field).
+    const fullGh = ctx.gh;
+    (ctx as any).reader = fullGh;
+    (ctx as any).gh = { tagCommit: (r: string, t: string) => (fullGh as any).tagCommit(r, t) };
+    (ctx as any).fullGh = fullGh;
+    expect((ctx.gh as any).repoFile).toBeUndefined();
+    (fullGh as any).repoFile = async (_repo: string, path: string, _ref: string) => f[path];
     ctx.ledger.ownerEvents = () => true;
     ctx.ledger.ownerEventLookup = () => ({ thread: "$t", time: new Date(Date.now() + 60_000).toISOString(), body: said });
     return ctx;
@@ -1245,12 +1251,19 @@ describe("owner_confirm checks the whole release before it records the approval 
     expect(ctx.ledger.readySteps()).toEqual([]);
   });
 
-  it("records the approval once it covers every crate, and the publish steps become ready", async () => {
+  it("records the approval once it covers every crate, reading the tag at its commit (an annotated tag is dereferenced)", async () => {
     const ctx = setup("t4a-gemm 0.22.0（7 crate）の publish を承認");
+    // the tag is annotated: the read must go through the commit it points at, not the tag name
+    const refs: string[] = [];
+    (ctx as any).fullGh.tagCommits.set("v0.22.0", "6ce0eafc300746cdc75ce7e5da167605715491fd");
+    const read = (ctx.reader as any).repoFile;
+    (ctx.reader as any).repoFile = (repo: string, path: string, ref: string) => { refs.push(ref); return read(repo, path, ref); };
     const out = await callTool(ctx, "owner_confirm", { step: "p1.1", event_id: "$yes" });
     expect(String(out.content[0].text)).toMatch(/p1\.1 is done/);
     expect(ctx.ledger.step("p1.1")!.state).toBe("done");
     expect(ctx.ledger.readySteps().map((s) => s.id)).toContain("p1.2");
+    expect(refs.length).toBeGreaterThan(0);
+    expect(new Set(refs)).toEqual(new Set(["6ce0eafc300746cdc75ce7e5da167605715491fd"]));
   });
 
   it("refuses a message that names only one crate of a seven-crate plan, listing the other six", async () => {
@@ -1261,5 +1274,29 @@ describe("owner_confirm checks the whole release before it records the approval 
     expect(err).toContain("t4a-gemm-f32 0.22.0: the owner's confirmation");
     expect(err).not.toContain("t4a-gemm-common 0.22.0:");
     expect(ctx.ledger.step("p1.1")!.state).not.toBe("done");
+  });
+});
+
+
+describe("crate_publish reads the tag through the lead's reader (#208)", () => {
+  it("resolves the crate set with a narrow gh (no repoFile) and refuses a crate the tag does not publish", async () => {
+    const ctx = leadCtx();
+    const fullGh = ctx.gh;
+    (ctx as any).reader = fullGh;
+    (ctx as any).gh = { tagCommit: async () => "6ce0eafc300746cdc75ce7e5da167605715491fd" };
+    const seven = ["t4a-gemm", "t4a-gemm-common", "t4a-gemm-f16", "t4a-gemm-f32", "t4a-gemm-f64", "t4a-gemm-c32", "t4a-gemm-c64"];
+    const f: Record<string, string> = { "Cargo.toml": `[workspace]\nmembers = [${seven.map((m) => `"${m}"`).join(", ")}]\n` };
+    for (const m of seven) f[`${m}/Cargo.toml`] = `[package]\nname = "${m}"\nversion = "0.22.0"\n`;
+    const refs: string[] = [];
+    (fullGh as any).repoFile = async (_repo: string, path: string, ref: string) => { refs.push(ref); return f[path]; };
+    ctx.ledger.createPlan({ title: "publish t4a-gemm", steps: [{ title: "approve", done_when: { type: "owner_confirms" } }] }, "lead:demo");
+    ctx.ledger.setState("p1.1", "done", { actor: "program", evidence: "owner confirmed in $yes" });
+    ctx.ledger.ownerEvents = () => true;
+    ctx.ledger.ownerEventLookup = () => ({ thread: "$t", time: new Date().toISOString(), body: "t4a-gemm 0.22.0 を publish してよい" });
+    const err = await callTool(ctx, "crate_publish", { repo: "tensor4all/t4a-gemm", crate: "t4a-gemm-extra", version: "0.22.0", commit: "6ce0eafc300746cdc75ce7e5da167605715491fd", step: "p1.1", workdir: "/tmp" })
+      .then(() => "", (e: Error) => e.message);
+    expect(err).toMatch(/publishes these crate\(s\) at 0\.22\.0: .*t4a-gemm-extra is not one of them/);
+    expect(err).not.toMatch(/no Cargo\.toml was read|no file reader/);
+    expect(new Set(refs)).toEqual(new Set(["6ce0eafc300746cdc75ce7e5da167605715491fd"]));
   });
 });
