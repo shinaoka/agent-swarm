@@ -25,6 +25,8 @@ export interface PrMeta {
   closes?: string[];
   /** The base branch the PR targets: "base is #2329" was a wrong claim about a PR based on main (#89). */
   base?: string;
+  /** The head branch: a worker told to continue a step's PR is told which branch (#222). */
+  headRef?: string;
   /** GitHub's mergeability: MERGEABLE | CONFLICTING | UNKNOWN (a conflicting PR cannot be merged, #159). */
   mergeable?: string;
 }
@@ -224,7 +226,7 @@ function rollup(items: any[] | undefined): PrMeta["checks"] {
   return pending ? "pending" : "success";
 }
 
-const PR_FIELDS = "number,title,url,state,isDraft,headRefOid,mergeCommit,author,labels,reviewDecision,statusCheckRollup,comments,updatedAt,closingIssuesReferences,mergedBy,mergedAt,reviews,body,baseRefName,mergeable";
+const PR_FIELDS = "number,title,url,state,isDraft,headRefOid,headRefName,mergeCommit,author,labels,reviewDecision,statusCheckRollup,comments,updatedAt,closingIssuesReferences,mergedBy,mergedAt,reviews,body,baseRefName,mergeable";
 const ISSUE_FIELDS = "number,title,url,state,stateReason,author,labels,comments,updatedAt,body,assignees";
 
 export const toPr = (repo: string, j: any): PrMeta => ({
@@ -240,6 +242,7 @@ export const toPr = (repo: string, j: any): PrMeta => ({
   // as a comment (#44).
   ...(typeof j.body === "string" ? { body: j.body } : {}),
   ...(typeof j.baseRefName === "string" ? { base: j.baseRefName } : {}),
+  ...(typeof j.headRefName === "string" ? { headRef: j.headRefName } : {}),
   ...(typeof j.mergeable === "string" ? { mergeable: j.mergeable } : {}),
   ...(Array.isArray(j.reviews) && j.reviews.length ? { reviews: j.reviews.map((r: any) => ({ author: r?.author?.login ?? "", state: String(r?.state ?? ""), commit: r?.commit?.oid ?? "", at: String(r?.submittedAt ?? ""), body: String(r?.body ?? "") })) } : {}),
   closes: Array.isArray(j.closingIssuesReferences) ? j.closingIssuesReferences.map((c: any) => `${c.repository?.nameWithOwner ?? repo}#${c.number}`) : undefined,

@@ -54,8 +54,11 @@ export interface DispatcherDeps {
   onEnded?: (w: WorkerRecord) => void;
   /** The owner's message with that id, when this process can read the lead's threads: what the confirmation actually said. */
   ownerMessage?: (lead: string, eventId: string) => string | undefined;
-  /** The open PRs of a repository, for the one-open-PR-per-issue rule (#165). Absent: the check cannot run. */
-  gh?: { listOpen(repo: string): Promise<{ prs: Array<{ number: number; title: string; closes?: string[] }> }> };
+  /** The open PRs of a repository, for the one-open-PR-per-issue rule (#165); `pr` reads the step's own PR (#222). Absent: the check cannot run. */
+  gh?: {
+    listOpen(repo: string): Promise<{ prs: Array<{ number: number; title: string; closes?: string[]; headRef?: string; headSha?: string }> }>;
+    pr?(repo: string, n: number): Promise<{ number: number; title: string; state?: string; headRef?: string; headSha?: string }>;
+  };
 }
 
 /**
@@ -261,25 +264,51 @@ export class Dispatcher {
         // #165: one open PR per issue. A worker for a step whose issue already has an open PR would open a second one
         // (4 of 24 PRs in tenferro-rs on 2026-12-14 were duplicates of an open swarm PR). The open PR is named; a second
         // worker only with a reason in the brief (a rebase of a member's PR, a reopen).
+        // #222: the step's own PR (its handle, or the PR its condition waits on) and a branch the brief names count too:
+        // one worker ran a step twice and opened two PRs for one fix (tenferro-benchmark #680/#681).
         const repo0 = (typeof st?.handle?.repo === "string" ? st.handle.repo : undefined) ?? repos[0];
         const targets = [...new Set([
           ...(st?.handle && typeof st.handle.issue === "number" ? [st.handle.issue] : []),
           ...issueRefs(brief).filter((r) => !r.repo || r.repo === repo0).map((r) => r.n),
         ])];
-        if (repo0 && targets.length && this.d.gh) {
+        if (repo0 && this.d.gh) {
           const opened = await this.d.gh.listOpen(repo0).catch(() => undefined);
-          const existing = opened?.prs.find((p) => targets.some((n) => p.closes?.includes(`${repo0}#${n}`)));
-          // #168: a step that continues the existing PR must be able to run. The brief is the only text the dispatcher gets
-          // (a lead's request has no reason field), so it counts as the reason when it names the open PR, says "no new PR",
-          // or writes reason:/why:. The guard's own words named a reason but no spellings were accepted.
-          const reasonGiven = existing && (
-            new RegExp(`#${existing.number}\\b`).test(brief)
-            || /\b(no new pr|no second pr|no new branch|continue (on|the|with) (the )?(existing|same)|same (branch|pr)|push (only )?to (that|the same|the existing) (branch|pr))\b/i.test(brief)
-            || /\b(reason|why)\s*:/i.test(brief)
-            || /\b(rebase|re-?open|reopen|replace|supersede|duplicate)\b/i.test(brief)
-          );
-          if (existing && !reasonGiven) {
-            return asVerdict(refuse("open_pr_exists", `${repo0}#${targets.join(", #")} (${lead} ${step}) already has an open PR #${existing.number} (${existing.title}): a second PR would duplicate the review and the CI. Push to that PR's branch or continue there; start a second worker only when the brief says why — name PR #${existing.number}, say "no new PR", write a reason:/why: line, or name the reason (rebase of a member's PR).`));
+          const prs = opened?.prs ?? [];
+          let existing = targets.length ? prs.find((p) => targets.some((n) => p.closes?.includes(`${repo0}#${n}`))) : undefined;
+          const ownPrNumber = typeof st?.handle?.pr === "number" ? st.handle.pr
+            : (st?.done_when && (st.done_when.type === "pr_merged" || st.done_when.type === "review_passed") && typeof st.done_when.pr === "number" ? st.done_when.pr : undefined);
+          if (!existing && ownPrNumber !== undefined && this.d.gh.pr) {
+            const own = await this.d.gh.pr(repo0, ownPrNumber).catch(() => undefined);
+            if (own?.state === "open") existing = own;
+          }
+          if (!existing) {
+            const esc = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            existing = prs.find((p) => {
+              if (!p.headRef) return false;
+              const tail = p.headRef.includes("/") ? p.headRef.slice(p.headRef.lastIndexOf("/") + 1) : p.headRef;
+              return new RegExp(`(^|[^A-Za-z0-9_./-])${esc(p.headRef)}($|[^A-Za-z0-9_./-])`).test(brief)
+                || (tail.length >= 6 && new RegExp(`\\bbranch\\s+${esc(tail)}\\b`, "i").test(brief));
+            });
+          }
+          if (existing) {
+            const branch = existing.headRef ?? "";
+            const where = targets.length ? `${repo0}#${targets.join(", #")} (${lead} ${step})` : `step ${step} (${lead})`;
+            // #168: a step that continues the existing PR must be able to run. The brief is the only text the dispatcher gets
+            // (a lead's request has no reason field), so it counts as the reason when it names the open PR, says "no new PR",
+            // or writes reason:/why:. The guard's own words named a reason but no spellings were accepted. #222: the PR's
+            // branch counts as naming it too.
+            const reasonGiven = (
+              new RegExp(`#${existing.number}\\b`).test(brief)
+              || (branch !== "" && brief.includes(branch))
+              || /\b(no new pr|no second pr|no new branch|continue (on|the|with) (the )?(existing|same)|same (branch|pr)|push (only )?to (that|the same|the existing) (branch|pr))\b/i.test(brief)
+              || /\b(reason|why)\s*:/i.test(brief)
+              || /\b(rebase|re-?open|reopen|replace|supersede|duplicate)\b/i.test(brief)
+            );
+            if (!reasonGiven) {
+              return asVerdict(refuse("open_pr_exists", `${where} already has an open PR #${existing.number} (${existing.title}${branch ? `, branch ${branch}` : ""}, head ${String(existing.headSha ?? "").slice(0, 8)}): push to that branch and do not open a second PR. Start a second worker only when the brief says why — name PR #${existing.number} or its branch, say "no new PR", write a reason:/why: line, or name the reason (rebase of a member's PR).`));
+            }
+            // #222: the worker that continues this work is told which PR it continues.
+            if (step) brief = `${brief}${brief ? "\n\n" : ""}Step ${step} already has PR #${existing.number} open${branch ? ` on branch ${branch}` : ""} (head ${String(existing.headSha ?? "").slice(0, 8)}): push to that branch and do not open a second PR; report the new head.`;
           }
         }
         if (publishes && st && st.done_when.type === "package_published") {

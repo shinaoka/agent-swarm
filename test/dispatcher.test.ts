@@ -578,3 +578,41 @@ describe("one open PR per issue (#165)", () => {
     expect(ok2).toMatchObject({ outcome: "granted" });
   });
 });
+
+
+describe("a step's own open PR and a branch the brief names (#222)", () => {
+  const setup = (memName: string, step: any, gh: any, runner?: any) => {
+    const mem = join(stateDir, memName);
+    mkdirSync(join(mem, "tasks"), { recursive: true });
+    const l = new Ledger(mem, () => new Date("2026-12-22T03:00:00Z"), { scope: "lead:a" });
+    l.createPlan({ title: "work", steps: [step] }, "lead:a");
+    return new Dispatcher({ cfg: parseDispatch(`${BASE}\n[lead.lead-a]\nrepos = ["org/repo-a"]\nroom = "!w:x"\nuser = "@lead-a:x"\nmemory = "${mem}"\n`, { home: HOME }), owner, agentd, book: new WorkerBook(stateDir), approvals, home: HOME, gh, ...(runner ? { runner } : {}) });
+  };
+
+  it("refuses a new worker for a step whose PR handle is open, naming the PR and its branch; a brief that continues it passes", async () => {
+    const gh = {
+      listOpen: async () => ({ prs: [] }),
+      pr: async (_r: string, n: number) => (n === 680 ? { number: 680, title: "Align hosted CUDA lock", state: "open", headSha: "4a7f26250000", headRef: "fix/pinned-lock", closes: [] } : undefined),
+    };
+    const d3 = setup("mem-lead-222a", { title: "fix the lock", kind: "issue", handle: { repo: "org/repo-a", issue: 8, pr: 680 }, done_when: { type: "issue_closed", repo: "org/repo-a", issue: 8 } }, gh);
+    const no = await d3.handle("superagent", "worker_spawn", { kind: "claude", slot: "w1", lead: "lead-a", step: "p1.1", repos: ["org/repo-a"], brief: "implement the fix" });
+    expect(no).toMatchObject({ outcome: "refused", reason: "open_pr_exists" });
+    expect((no as any).message).toMatch(/already has an open PR #680/);
+    expect((no as any).message).toContain("fix/pinned-lock");
+    const ok = await d3.handle("superagent", "worker_spawn", { kind: "claude", slot: "w2", lead: "lead-a", step: "p1.1", repos: ["org/repo-a"], brief: "push to the branch of #680; no new PR" });
+    expect(ok).toMatchObject({ outcome: "granted" });
+  });
+
+  it("tells the worker which PR it continues in its job brief, and reads an open PR by the branch the brief names", async () => {
+    owner.token = "syt_slot";
+    const opened: string[] = [];
+    const runner = { homeserverUrl: "http://hs.test", superagent: "@superagent:x", wake: { max: 5, windowSeconds: 600 }, openJob: async (_room: string, body: string, _m: string[]) => { opened.push(body); return "$root"; }, noteInThread: async () => {} };
+    const gh = { listOpen: async () => ({ prs: [{ number: 690, title: "Use the pinned lock", headRef: "fix/cpufreq", headSha: "adab4e000000", closes: [] }] }) };
+    const d4 = setup("mem-lead-222b", { title: "fix the lock", kind: "issue", handle: { repo: "org/repo-a", issue: 10 }, done_when: { type: "issue_closed", repo: "org/repo-a", issue: 10 } }, gh, runner);
+    const ok = await d4.handle("superagent", "worker_spawn", { kind: "claude", slot: "w1", lead: "lead-a", step: "p1.1", repos: ["org/repo-a"], brief: "continue branch fix/cpufreq; no new PR" });
+    expect(ok).toMatchObject({ outcome: "granted" });
+    expect(opened.length).toBe(1);
+    expect(opened[0]).toMatch(/Step p1\.1 already has PR #690 open on branch fix\/cpufreq/);
+    expect(opened[0]).toMatch(/push to that branch and do not open a second PR/);
+  });
+});
