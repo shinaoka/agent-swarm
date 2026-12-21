@@ -959,6 +959,14 @@ describe("a carried verdict (#172)", () => {
     await expect(callTool(none.ctx, "pr_merge", { repo: "org/repo-a", number: 5 })).rejects.toThrow(/no APPROVE verdict exists at the carried-from head/);
   });
 
+  it("says what it lacks and what to do instead when the compare readers are absent (#215)", async () => {
+    const { ctx, gh } = setup([f("README.md", 2, 0)]);
+    gh.comments.set(5, [{ author: "reviewer", at: "2026-12-16T00:00:00Z", body: `Verdict: APPROVE\nHead reviewed: ${OLD}` }]);
+    (gh as any).compare = undefined;
+    (gh as any).commitParents = undefined;
+    await expect(callTool(ctx, "review_carry", { repo: "org/repo-a", number: 5, from: OLD })).rejects.toThrow(/cannot read the commits and changed files from GitHub[\s\S]*full review at the new head/);
+  });
+
   it("review_carry posts the verdict comment with the markers and refuses an unverifiable change", async () => {
     const { ctx, gh } = setup([f("README.md", 2, 0)]);
     gh.comments.set(5, [{ author: "reviewer", at: "2026-12-16T00:00:00Z", body: `Verdict: APPROVE\nHead reviewed: ${OLD}` }]);
@@ -1388,5 +1396,53 @@ describe("a near-duplicate of an open issue is refused (#213)", () => {
     // a genuinely different issue is still created
     await callTool(ctx, "gh", { action: "issue_create", repo, title: "Fix the macOS build of the profiler", body: "unrelated" });
     expect(ctx.posted.some((x) => x.startsWith("create-issue"))).toBe(true);
+  });
+});
+
+
+describe("gh assign only claims the lead's own ai-ready issue (#214)", () => {
+  const repo = "org/repo-a";
+  it("refuses an issue another human is assigned to, naming them, and makes no assign call", async () => {
+    const ctx = leadCtx();
+    (ctx.gh as any).issues.set(1857, issue({ repo, number: 1857, title: "bug", assignees: ["lingrui96"], labels: [] }));
+    const err = await callTool(ctx, "gh", { action: "assign", repo, number: 1857, assignee: "shinaoka" }).then(() => "", (e: Error) => e.message);
+    expect(err).toMatch(/refused: org\/repo-a#1857 is already assigned to lingrui96/);
+    expect(ctx.posted.some((x) => x.startsWith("assign"))).toBe(false);
+  });
+
+  it("refuses an unassigned issue without ai-ready, and assigns the same issue with ai-ready", async () => {
+    const ctx = leadCtx();
+    (ctx.gh as any).issues.set(1, issue({ repo, number: 1, title: "bug", assignees: [], labels: [] }));
+    const err = await callTool(ctx, "gh", { action: "assign", repo, number: 1, assignee: "shinaoka" }).then(() => "", (e: Error) => e.message);
+    expect(err).toMatch(/#1 is not ai-ready/);
+    expect(ctx.posted.some((x) => x.startsWith("assign"))).toBe(false);
+    (ctx.gh as any).issues.get(1).labels = ["ai-ready"];
+    await callTool(ctx, "gh", { action: "assign", repo, number: 1, assignee: "shinaoka" });
+    expect(ctx.posted.some((x) => x.startsWith("assign"))).toBe(true);
+  });
+
+  it("an issue already assigned to the owner is a no-op success", async () => {
+    const ctx = leadCtx();
+    (ctx.gh as any).issues.set(2, issue({ repo, number: 2, title: "bug", assignees: ["shinaoka"], labels: [] }));
+    const out = await callTool(ctx, "gh", { action: "assign", repo, number: 2, assignee: "shinaoka" });
+    expect(String((out as any).content?.[0]?.text ?? out)).toMatch(/already assigned to shinaoka/);
+    expect(ctx.posted.some((x) => x.startsWith("assign"))).toBe(false);
+  });
+});
+
+describe("a replacing owner instruction withdraws the superseded steps (#216)", () => {
+  it("refuses worker_request for a step from a superseded instruction and closing the replacement while its steps are open", async () => {
+    const ctx = leadCtx();
+    const A = "$ownerA";
+    const B = "$ownerB";
+    ctx.memory.appendJsonl("instructions.jsonl", { event_id: A, time: new Date(Date.now() - 60_000).toISOString(), thread: "$tA", body: "measure #2531 on the Mac", status: "planned" });
+    ctx.memory.appendJsonl("instructions.jsonl", { event_id: B, time: new Date().toISOString(), thread: "$tA", body: "直前の #2531 の指示を置き換えます: 計測はしないでください", status: "open", supersedes: A });
+    ctx.memory.appendJsonl("instructions.jsonl", { event_id: A, superseded_by: B, status: "closed", note: `superseded by ${B}`, time: new Date().toISOString() });
+    ctx.ledger.createPlan({ title: "measure #2531", instruction: A, steps: [{ title: "run the harness", done_when: { type: "pr_merged", repo: "org/repo-a", pr: 1 } }] }, "lead:demo");
+    await expect(callTool(ctx, "worker_request", { kind: "pi-mac", repo: "org/repo-a", step: "p1.1", brief: "b" })).rejects.toThrow(/superseded by \$ownerB/);
+    await expect(callTool(ctx, "instruction_close", { instruction: B, reason: "carried by an existing step" })).rejects.toThrow(/supersedes \$ownerA, whose open step\(s\) p1\.1/);
+    ctx.ledger.setState("p1.1", "dropped", { actor: "lead:demo", reason: "owner replaced the instruction" });
+    const out = await callTool(ctx, "instruction_close", { instruction: B, reason: "carried by an existing step" });
+    expect(String((out as any).content?.[0]?.text ?? out)).toMatch(/closed \$ownerB/);
   });
 });

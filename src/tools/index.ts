@@ -23,6 +23,7 @@ import { RELAY_PREFIX } from "../matrix/relay.js";
 import { cargoPublish, verifyPublished } from "../release.js";
 import { approvalExcepts, approvalRefusal, approvalTextFor } from "../release-approval.js";
 import { findDuplicateOpenIssue, type OpenIssueLike } from "../issue-duplicate.js";
+import { instructionOfStep } from "../instruction-supersede.js";
 import { hasOwnerToken } from "../github.js";
 import { kindFamily } from "../worker-kinds.js";
 
@@ -445,6 +446,7 @@ const leadGh = (ctx: LeadContext) =>
       head: opt(Type.String({ description: "pr_create: the branch" })), base: opt(Type.String({ description: "pr_create: the target branch" })), draft: opt(Type.Boolean()), confirm: opt(Type.Boolean({ description: "release_create: true when you mean to publish" })), ref: opt(Type.String({ description: "with action checks: a branch or commit, when the question is about a head rather than a PR" })),
       reason: opt(Type.String({ description: "close of an issue: completed | not planned" })), tag: opt(Type.String()), sha: opt(Type.String()), prerelease: opt(Type.Boolean()),
       assignee: opt(Type.String({ description: "assign: the login to assign the issue to" })),
+      why: opt(Type.String({ description: "assign: the owner's reason, when the issue is not ai-ready yet but the owner said to take it" })),
       force: opt(Type.Boolean({ description: "close of a tracking issue: close it although the issues it names are still open (say why in body)" })),
       full: opt(Type.Boolean({ description: "issue: the whole body (default: the header line and the body clipped to 2000 characters)" })),
     }),
@@ -506,11 +508,25 @@ const leadGh = (ctx: LeadContext) =>
           return `marked ready: ${r}#${a.number}`;
         }
         case "assign": {
-          // A claim before the work starts. An issue assigned to someone else is theirs: claim your own, never steal one.
+          // A claim before the work starts. An issue assigned to someone else is theirs: claim your own, never steal one
+          // (#214: the code said so but never read the issue). A claim also starts work, so it needs the owner's ready
+          // label — the owner decides what the swarm takes.
           const r = leadRepo(ctx, a.repo, "write", true);
           const login = req(a.assignee, "assignee");
           if (!ctx.gh.assign) throw new NotAvailableYet("gh assign", "this program cannot assign issues");
-          await ctx.gh.assign(r, need(), login);
+          const n = need();
+          const iss = await ctx.gh.issue(r, n).catch(() => undefined);
+          if (!iss) throw new Error(`refused: could not read ${r}#${n} to check its assignees and labels: nothing is assigned`);
+          const ghc = (ctx.cfg.project.github ?? {}) as { owner?: string; bot?: string };
+          const ours = new Set<string>([ghc.owner ?? "", ghc.bot ?? "", ghc.bot ? `${ghc.bot}[bot]` : ""].filter(Boolean).map((x) => x.toLowerCase()));
+          const assignees = ((iss.assignees ?? []) as string[]).map((x) => String(x));
+          const foreign = assignees.filter((x) => !ours.has(x.toLowerCase()));
+          if (foreign.length) throw new Error(`refused: ${r}#${n} is already assigned to ${foreign.join(", ")}: an issue assigned to someone else is theirs; do not add yourself. Report it, or ask the owner.`);
+          if (assignees.some((x) => x.toLowerCase() === login.toLowerCase())) return `already assigned to ${login}`;
+          if (!iss.labels.some((l) => String(l).toLowerCase() === "ai-ready") && !a.why) {
+            throw new Error(`refused: ${r}#${n} is not ai-ready: a claim starts work, and the swarm starts work only on an issue the owner marked ai-ready. Ask the owner for the label instead of claiming it first, or pass "why" when the owner has said to take it.`);
+          }
+          await ctx.gh.assign(r, n, login);
           return `assigned ${login}`;
         }
         case "issue_create": {
@@ -673,6 +689,13 @@ const workerRequest = (ctx: LeadContext) =>
       leadRepo(ctx, a.repo, "write");
       const stepKeys = a.steps?.length ? a.steps : a.step ? [a.step] : [];
       for (const k of stepKeys) if (!ctx.ledger.step(k)) throw new LedgerError(`no such step: ${k}`);
+      // #216: work from an owner instruction that a later owner message replaced is not started.
+      for (const k of stepKeys) {
+        const st = ctx.ledger.step(k)!;
+        const instr = instructionOfStep(ctx.ledger, st);
+        const rec = instr ? (ctx.memory.instructions().find((i) => i.event_id === instr) as { superseded_by?: string } | undefined) : undefined;
+        if (rec?.superseded_by) throw new Error(`refused: step ${k} was planned from owner instruction ${instr}, which was superseded by ${rec.superseded_by}: do not start work from the superseded instruction; follow ${rec.superseded_by} instead`);
+      }
       const stepKey = stepKeys.length ? stepKeys.join("+") : undefined;
       // An issue assigned to someone else is theirs: never implement it. Measured 2026-12-05 (tensor4all-rs #1632/#1634,
       // tenferro-rs #2875, strided-rs #553): all four were assigned to a human and the swarm closed them anyway.
@@ -1667,10 +1690,17 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
     mk("instruction_close", "Close an owner instruction explicitly with a reason when its work is finished, superseded or no longer wanted. The next runs stop listing it as open.",
       Type.Object({ instruction: Type.String({ description: "the event id of the owner's instruction" }), reason: Type.String({ description: "why it is closed (already done, superseded, no longer wanted)" }) }),
       async (a) => {
-        const known = memory.instructions().find((i) => i.event_id === a.instruction);
+        const known = memory.instructions().find((i) => i.event_id === a.instruction) as (typeof memory.instructions extends () => Array<infer T> ? T : never) & { supersedes?: string };
         if (!known) throw new LedgerError(`no such instruction: ${a.instruction}`);
         const reason = String(a.reason ?? "").trim();
         if (!reason) throw new LedgerError("say why the instruction is closed");
+        // #216: a replacing instruction cannot be closed as "carried by an existing step" while the steps planned from the
+        // instruction it supersedes are still open (the owner asked for those to stop).
+        if (known.supersedes) {
+          const keptByNew = (id: string) => new RegExp(`(^|[^\\w.])${id.replace(/\./g, "\\.")}($|[^\\w])`).test(String(known.body ?? ""));
+          const open = ledger.steps().filter((s) => s.state !== "done" && s.state !== "dropped" && instructionOfStep(ledger, s) === known.supersedes && !keptByNew(s.id));
+          if (open.length) throw new LedgerError(`refused: ${a.instruction} supersedes ${known.supersedes}, whose open step(s) ${open.map((s) => s.id).join(", ")} still exist: withdraw them (drop, or move to needs_owner) before closing ${a.instruction} as carried by another step`);
+        }
         setInstruction(a.instruction, "closed", { note: reason.slice(0, 500) });
         return `closed ${a.instruction}: ${reason.slice(0, 200)}`;
       }),

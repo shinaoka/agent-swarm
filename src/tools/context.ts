@@ -1,5 +1,5 @@
 import { LoadedConfig } from "../config.js";
-import { GithubApi, GithubReader, GithubWriter, PackageRegistry } from "../github.js";
+import { GithubApi, GithubMerger, GithubReader, GithubWriter, PackageRegistry } from "../github.js";
 import { Ledger } from "../ledger/ledger.js";
 import { MatrixPort } from "../matrix/types.js";
 import { ThreadLog } from "../matrix/threadlog.js";
@@ -75,7 +75,49 @@ export interface SharedContext {
 }
 
 /** What a lead may read and write on GitHub: metadata, comments and labels, issues and PRs, tags and releases. No review, no merge, no diff here. */
-export type LeadGithub = Pick<GithubApi, "contributorClass" | "pr" | "issue" | "listOpen" | "comment" | "addLabel" | "assign" | "isOutsideContributor" | "approveRun" | "prEvents" | "commitDate" | "prChecks" | "issueComments" | "releaseGet" | "releasesList" | "protection" | "rerunFailed" | "commitStatuses"> & GithubWriter;
+export type LeadGithub = Pick<GithubApi, "contributorClass" | "pr" | "issue" | "listOpen" | "comment" | "addLabel" | "assign" | "isOutsideContributor" | "approveRun" | "prEvents" | "commitDate" | "prChecks" | "issueComments" | "releaseGet" | "releasesList" | "protection" | "rerunFailed" | "commitStatuses" | "compare" | "commitParents" | "tagCommit"> & GithubWriter;
+/**
+ * The narrowed GitHub client a lead's tools get: reads, comments, labels, issues, PRs, tags and releases; no review, no
+ * merge. It is built here rather than inline in the lead so its surface can be tested: two tool bugs (#208 repoFile,
+ * #215 compare/commitParents) were readers missing from an inline literal that no test saw.
+ */
+export function leadGithub(gh: GithubApi & GithubReader & GithubWriter & GithubMerger): LeadGithub {
+  return {
+    pr: (r, n) => gh.pr(r, n),
+    issue: (r, n) => gh.issue(r, n),
+    listOpen: (r) => gh.listOpen(r),
+    comment: (r, n, b) => gh.comment(r, n, b),
+    addLabel: (r, n, l) => gh.addLabel(r, n, l),
+    removeLabel: (r, n, l) => gh.removeLabel(r, n, l),
+    createIssue: (r, a) => gh.createIssue(r, a),
+    createPr: (r, a) => gh.createPr(r, a),
+    markReady: (r, n) => gh.markReady(r, n),
+    protection: (r) => (gh.protection ? gh.protection(r) : Promise.reject(new Error("this program cannot read branch protection"))),
+    rerunFailed: (r, n) => (gh.rerunFailed ? gh.rerunFailed(r, n) : Promise.reject(new Error("this program cannot re-run checks"))),
+    assign: (r, n, l) => (gh.assign ? gh.assign(r, n, l) : Promise.reject(new Error("this program cannot assign issues"))),
+    edit: (r, k, n, a) => gh.edit(r, k, n, a),
+    close: (r, k, n, a) => gh.close(r, k, n, a),
+    reopen: (r, k, n) => gh.reopen(r, k, n),
+    createTag: (r, t, s) => gh.createTag(r, t, s),
+    createRelease: (r, t, a) => gh.createRelease(r, t, a),
+    tagCommit: (r, t) => ((gh as any).tagCommit ? (gh as any).tagCommit(r, t) : Promise.resolve(undefined)),
+    compare: (r, base, head) => (gh.compare ? gh.compare(r, base, head) : Promise.reject(new Error("this program cannot read commits and diffs from GitHub"))),
+    commitParents: (r, ref) => (gh.commitParents ? gh.commitParents(r, ref) : Promise.reject(new Error("this program cannot read commits and diffs from GitHub"))),
+    isOutsideContributor: (r, l) => gh.isOutsideContributor?.(r, l) ?? Promise.resolve(false),
+    contributorClass: (r, l) => gh.contributorClass?.(r, l) ?? Promise.resolve({ class: "unreadable" as const, login: l, repo: r, evidence: "this program cannot read memberships" }),
+    approveRun: (r, id) => gh.approveRun?.(r, id) ?? Promise.reject(new Error("this program cannot approve runs")),
+    prEvents: (r, n) => gh.prEvents?.(r, n) ?? Promise.resolve([]),
+    commitDate: (r, sha) => gh.commitDate?.(r, sha) ?? Promise.resolve(""),
+    prChecks: (r, ref) => gh.prChecks?.(r, ref) ?? Promise.resolve([]),
+    // A required context can be a **commit status** rather than a check run (tensor4all-rs' `verdict at head` is one).
+    // Without this the lead's merge gate read the head as "absent" while GitHub showed successes (#111, #120).
+    commitStatuses: (r, ref) => gh.commitStatuses?.(r, ref) ?? Promise.resolve([]),
+    issueComments: (r, n) => gh.issueComments?.(r, n) ?? Promise.resolve([]),
+    releaseGet: (r, t) => gh.releaseGet?.(r, t) ?? Promise.resolve(undefined),
+    releasesList: (r, n) => gh.releasesList?.(r, n) ?? Promise.resolve([]),
+  } as LeadGithub;
+}
+
 /** The subagents' readers, as a lead gets them. No `postReview`: a lead has no way to record a verdict. */
 export type LeadReader = Pick<GithubReader, "prDiff" | "prDiscussion" | "ciLogs" | "repoFile">;
 

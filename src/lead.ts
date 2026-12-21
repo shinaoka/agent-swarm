@@ -20,6 +20,7 @@ import { MatrixPort, Mention } from "./matrix/types.js";
 import { agentKind } from "./matrix/wake.js";
 import { ThreadLog, type ThreadEntry } from "./matrix/threadlog.js";
 import { readSharedOwnerEvents, type SharedOwnerEvent } from "./owner-events.js";
+import { applySupersedingInstruction } from "./instruction-supersede.js";
 import { Memory } from "./memory.js";
 import { writeCutOffHandoff } from "./handoff.js";
 import { defaultResolveModel } from "./daemon.js";
@@ -33,7 +34,7 @@ import { buildContext, memoryText } from "./session.js";
 import { Spend } from "./spend.js";
 import { cursorState, jobState, spendState } from "./state.js";
 import { SubagentRunner } from "./subagents.js";
-import { LeadContext, MergePort } from "./tools/context.js";
+import { LeadContext, MergePort, leadGithub } from "./tools/context.js";
 import { buildLeadTools } from "./tools/index.js";
 import { SendGuard, isAcknowledgement } from "./chatter.js";
 import { parseAnswer, withoutMentionPrefix } from "./worker-requests.js";
@@ -714,6 +715,12 @@ export class LeadDaemon {
       if (fromOwner && !this.ownerEventIds.has(m.eventId)) {
         this.ownerEventIds.add(m.eventId);
         this.memory.appendJsonl("instructions.jsonl", { event_id: m.eventId, time: new Date(m.timestampMs).toISOString(), thread: root, room: m.roomId, body: msg.body, status: "open" });
+        // #216: an owner message that replaces an earlier instruction records the link and withdraws the open steps
+        // planned from the replaced one.
+        try {
+          const sup = applySupersedingInstruction({ memory: this.memory, ledger: this.ledger, actor: `lead:${this.lead.id}`, instruction: { event_id: m.eventId, time: new Date(m.timestampMs).toISOString(), thread: root, body: msg.body ?? "" } });
+          if (sup.superseded) this.log(`instruction ${m.eventId} supersedes ${sup.superseded}: dropped ${sup.dropped.join(", ") || "no step"}`);
+        } catch (e) { this.log(`supersede check: ${(e as Error).message}`); }
       }
       // The superagent's hand-off of work is not the owner's instruction and is not refused as one: the program records it as a
       // delegation, which task_plan accepts as `instruction` and the steps carry as `delegated_by` (the superagent).
@@ -961,31 +968,8 @@ export class LeadDaemon {
         ...(this.o.workers.kill ? { kill: (a: { name: string }) => this.o.workers!.kill!(a) } : {}),
       },
       // Narrowed on purpose: reads, comments, labels, issues, PRs, tags and releases; not the whole client (no review, no merge).
-      gh: {
-        pr: (r, n) => this.gh.pr(r, n), issue: (r, n) => this.gh.issue(r, n), listOpen: (r) => this.gh.listOpen(r), comment: (r, n, b) => this.gh.comment(r, n, b),
-        addLabel: (r, n, l) => this.gh.addLabel(r, n, l), removeLabel: (r, n, l) => this.gh.removeLabel(r, n, l), createIssue: (r, a) => this.gh.createIssue(r, a), createPr: (r, a) => this.gh.createPr(r, a),
-        markReady: (r: string, n: number) => this.gh.markReady(r, n),
-        protection: (r: string) => this.gh.protection ? this.gh.protection(r) : Promise.reject(new Error("this program cannot read branch protection")),
-        rerunFailed: (r: string, n: number) => this.gh.rerunFailed ? this.gh.rerunFailed(r, n) : Promise.reject(new Error("this program cannot re-run checks")),
-        assign: (r: string, n: number, l: string) => this.gh.assign ? this.gh.assign(r, n, l) : Promise.reject(new Error("this program cannot assign issues")),
-        edit: (r, k, n, a) => this.gh.edit(r, k, n, a), close: (r, k, n, a) => this.gh.close(r, k, n, a), createTag: (r, t, s) => this.gh.createTag(r, t, s), createRelease: (r, t, a) => this.gh.createRelease(r, t, a),
-        // The undo of a close, and nothing else: the tool checks that this lead made the close (#82).
-        reopen: (r, k, n) => this.gh.reopen(r, k, n),
-        // Read-only, and about the author rather than the PR: the merge gate asks whether the author is an insider.
-        isOutsideContributor: (r, l) => this.gh.isOutsideContributor?.(r, l) ?? Promise.resolve(false),
-        // The class itself, so a merge can refuse when the membership could not be read (#138).
-        contributorClass: (r, l) => this.gh.contributorClass?.(r, l) ?? Promise.resolve({ class: "unreadable" as const, login: l, repo: r, evidence: "this program cannot read memberships" }),
-        approveRun: (r, id) => this.gh.approveRun?.(r, id) ?? Promise.reject(new Error("this program cannot approve runs")),
-        prEvents: (r, n) => this.gh.prEvents?.(r, n) ?? Promise.resolve([]),
-        commitDate: (r, sha) => this.gh.commitDate?.(r, sha) ?? Promise.resolve(""),
-        prChecks: (r, ref) => this.gh.prChecks?.(r, ref) ?? Promise.resolve([]),
-        // A required context can be a **commit status** rather than a check run (tensor4all-rs' `verdict at head` is one).
-        // Without this the lead's merge gate read the head as "absent" while GitHub showed successes (#111, #120).
-        commitStatuses: (r, ref) => this.gh.commitStatuses?.(r, ref) ?? Promise.resolve([]),
-        issueComments: (r, n) => this.gh.issueComments?.(r, n) ?? Promise.resolve([]),
-        releaseGet: (r: string, t: string) => this.gh.releaseGet?.(r, t) ?? Promise.resolve(undefined),
-        releasesList: (r: string, n?: number) => this.gh.releasesList?.(r, n) ?? Promise.resolve([]),
-      },
+      // Built by leadGithub() so its surface is testable (#208, #215).
+      gh: leadGithub(this.gh),
       reader: { prDiff: (r, n) => this.gh.prDiff(r, n), prDiscussion: (r, n) => this.gh.prDiscussion(r, n), ciLogs: (r, n) => this.gh.ciLogs(r, n), repoFile: (r, p, ref) => this.gh.repoFile(r, p, ref) },
       repos: this.lead.repos, upstream: this.lead.upstream,
       subagents: this.subagents, scratchDir, superagentId: this.superagentId, merges: this.o.merges ?? new OwnRepoMerger({ repos: this.lead.repos, gh: this.gh, onMerged: (m) => this.ledger.recordMerge(m, `lead:${this.lead.id}`) }),

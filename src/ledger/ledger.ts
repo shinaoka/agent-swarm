@@ -493,7 +493,8 @@ export class Ledger extends LedgerView {
   }
 
   addStep(planId: string, s: StepInput, actor: Actor): Step {
-    if (!this.plan(planId)) throw new LedgerError(`no such plan: ${planId}`);
+    const plan = this.plan(planId);
+    if (!plan) throw new LedgerError(`no such plan: ${planId}`);
     const { done_when } = this.prepare(s);
     this.checkParent(s.parent);
     this.checkOneStepPerKey(s);
@@ -503,7 +504,8 @@ export class Ledger extends LedgerView {
       return k;
     });
     this.assertAcyclic(new Map([[id, after]]));
-    this.emit({ ...this.newStep({ ...s, owner: s.owner ?? s.owner_of_step ?? "superagent" }, id, planId, after, done_when), actor } as NewEvent);
+    // A step added to an existing plan carries the plan's instruction (#216: it is work planned from that instruction).
+    this.emit({ ...this.newStep({ ...s, owner: s.owner ?? s.owner_of_step ?? "superagent" }, id, planId, after, done_when, plan.instruction), actor } as NewEvent);
     return this.step(id)!;
   }
 

@@ -45,7 +45,7 @@ export async function verifyCarry(o: {
   const { carry, newHead } = o;
   const fail = (why: string): CarryResult => ({ ok: false, rule: carry.rule, why });
   if (!o.oldApprove) return fail(`no APPROVE verdict exists at the carried-from head ${carry.from.slice(0, 8)}: nothing to carry`);
-  if (!o.gh.compare || !o.gh.commitParents) return fail("this program cannot read the commits and diffs from GitHub");
+  if (!o.gh.compare || !o.gh.commitParents) return fail("this program cannot read the commits and changed files from GitHub (the compare and commit-parent readers are not available to this caller): ask for a full review at the new head, or merge only after a verdict at it — a lead cannot post a verdict itself");
   try {
     const old = await o.gh.commitParents(o.repo, carry.from);
     if (!old.sha) return fail(`the carried-from head ${carry.from} could not be read`);

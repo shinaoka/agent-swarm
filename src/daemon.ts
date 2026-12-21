@@ -23,6 +23,7 @@ import { MatrixPort, Mention } from "./matrix/types.js";
 import { agentKind } from "./matrix/wake.js";
 import { ThreadLog } from "./matrix/threadlog.js";
 import { appendSharedOwnerEvent } from "./owner-events.js";
+import { applySupersedingInstruction } from "./instruction-supersede.js";
 import { Memory } from "./memory.js";
 import { InboundItem } from "./run.js";
 import { Job, Scheduler } from "./scheduler.js";
@@ -341,6 +342,11 @@ export class Daemon {
           // #207 E: publish the owner's own event so a lead can read it and confirm with it without the relay being the
           // only record (the owner may write in #sir, where the lead is not present).
           try { appendSharedOwnerEvent(this.o.projectStateDir ?? this.o.stateDir, { event_id: m.eventId, time: new Date(m.timestampMs).toISOString(), thread: root, room: m.roomId, body: msg.body }); } catch { /* best effort */ }
+          // #216: a replacing instruction records the link and withdraws the open steps planned from the replaced one.
+          try {
+            const sup = applySupersedingInstruction({ memory: this.memory, ledger: this.ledger, actor: "superagent", instruction: { event_id: m.eventId, time: new Date(m.timestampMs).toISOString(), thread: root, body: msg.body ?? "" } });
+            if (sup.superseded) this.log(`instruction ${m.eventId} supersedes ${sup.superseded}: dropped ${sup.dropped.join(", ") || "no step"}`);
+          } catch (e) { this.log(`supersede check: ${(e as Error).message}`); }
         }
       }
       this.dispatched.add(m.eventId);

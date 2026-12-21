@@ -158,7 +158,7 @@ export class Memory {
   }
 
   /** `asked` is the time of the owner's original message (the first record), when it differs from `time` (#187). */
-  instructions(): Array<{ event_id: string; time: string; asked?: string; thread?: string; room?: string; body: string; status: string; note?: string }> {
+  instructions(): Array<{ event_id: string; time: string; asked?: string; thread?: string; room?: string; body: string; status: string; note?: string; /** #216: the instruction this one replaces / that replaced it. */ supersedes?: string; superseded_by?: string }> {
     const latest = new Map<string, any>();
     const first = new Map<string, string>();
     for (const r of readJsonl(this.path("instructions.jsonl"))) {

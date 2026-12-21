@@ -749,3 +749,19 @@ describe("owner messages in #sir reach a lead without a relay (#207 E)", () => {
     f.reg.unregister();
   });
 });
+
+
+describe("a replacing owner instruction withdraws the steps it replaces (#216)", () => {
+  it("drops a step planned from the replaced instruction when the owner sends the replacement", async () => {
+    const f = faux();
+    const { d, matrix } = boot(f);
+    d.memory.appendJsonl("instructions.jsonl", { event_id: "$a216", time: new Date(Date.now() - 60_000).toISOString(), thread: "$t216", body: "shinaoka/koushi-matrix#2531 を Mac worker で計測してください", status: "planned" });
+    d.ledger.createPlan({ title: "measure #2531", instruction: "$a216", steps: [{ title: "run the harness", done_when: { type: "tag_exists", repo: "org/repo", tag: "v1" } }] }, "lead:demo");
+    router(f, { parent: [f.say("ok")] });
+    await d.handleMention(matrix.incoming("$b216", "直前の #2531 の指示を置き換えます: 計測はしないでください", { thread: "$t216", ts: Date.now() + 1000 }));
+    await d.lanes.idle();
+    expect(d.ledger.step("p1.1")!.state).toBe("dropped");
+    expect(d.ledger.step("p1.1")!.dropped?.reason).toMatch(/superseded by owner instruction \$b216/);
+    f.reg.unregister();
+  });
+});
