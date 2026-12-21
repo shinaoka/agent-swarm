@@ -74,6 +74,17 @@ export interface ProjectConfig {
   repositories: string[];
   /** Repositories outside the project's where an agent may open/read issues only (the framework's own repository, say). */
   issueRepos?: string[];
+  /**
+   * Worker kinds an implementation step may go to, most preferred first (owner, 2026-12-22: implementation goes to sonnet
+   * and agy). Absent: no preference is enforced and any kind may carry an implementation.
+   */
+  implementationKinds?: string[];
+  /**
+   * Worker kinds that must not carry an implementation (the DeepSeek kinds while the owner's 2026-12-22 instruction
+   * stands): a request for one on a step that is not a review is refused, naming `implementationKinds`. Reviews and bulk
+   * reading are not implementation and are not refused.
+   */
+  notForImplementation?: string[];
   /** `provider/model-id`, as known to pi's model registry. */
   model: string;
   custom?: CustomModel;
@@ -383,6 +394,8 @@ export function parseProject(text: string): ProjectConfig {
     timezone: checkTimezone(t.timezone ?? "UTC"),
     repositories: t.repositories ?? [],
     ...(Array.isArray(t.issue_repos) && t.issue_repos.length ? { issueRepos: t.issue_repos.map((r: unknown) => { if (typeof r !== "string" || !/^[\w.-]+\/[\w.-]+$/.test(r)) throw new Error(`config: issue_repos entries must be owner/name, not ${JSON.stringify(r)}`); return r; }) } : {}),
+    ...(Array.isArray(t.implementation_kinds) && t.implementation_kinds.length ? { implementationKinds: t.implementation_kinds.map((x: unknown) => { if (typeof x !== "string" || !x.trim()) throw new Error(`config: implementation_kinds entries must be kind names, not ${JSON.stringify(x)}`); return x.trim(); }) } : {}),
+    ...(Array.isArray(t.not_for_implementation) && t.not_for_implementation.length ? { notForImplementation: t.not_for_implementation.map((x: unknown) => { if (typeof x !== "string" || !x.trim()) throw new Error(`config: not_for_implementation entries must be kind names, not ${JSON.stringify(x)}`); return x.trim(); }) } : {}),
     model: req(t.models?.superagent ?? t.model ?? (custom && `${custom.provider}/${custom.model}`), "models.superagent"),
     ...(custom ? { custom } : {}),
     ...(alternates.length ? { alternates } : {}),

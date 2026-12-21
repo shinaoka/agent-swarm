@@ -701,6 +701,19 @@ const workerRequest = (ctx: LeadContext) =>
       leadRepo(ctx, a.repo, "write");
       const stepKeys = a.steps?.length ? a.steps : a.step ? [a.step] : [];
       for (const k of stepKeys) if (!ctx.ledger.step(k)) throw new LedgerError(`no such step: ${k}`);
+      // Owner 2026-12-22 (for a while): implementation goes to sonnet or agy, not to DeepSeek. A request that is not a
+      // review may not name a kind the configuration keeps off implementation; `why` is the owner's override.
+      {
+        const banned = ctx.cfg.project.notForImplementation ?? [];
+        const preferred = ctx.cfg.project.implementationKinds ?? [];
+        if (banned.length && !a.why && banned.some((b) => b.toLowerCase() === String(a.kind).toLowerCase())) {
+          const st = stepKeys.length ? ctx.ledger.step(stepKeys[0]) : undefined;
+          const review = reviewOnly(`${a.brief}\n${a.details ?? ""}`, { ...(st?.kind ? { kind: st.kind } : {}), ...(st ? { doneWhen: st.done_when.type } : {}), brief: a.brief });
+          if (!review) {
+            throw new Error(`refused: ${a.kind} does not carry implementation (owner, 2026-12-22: implementation goes to sonnet or agy for a while). Use ${preferred.slice(0, 3).join(", ") || "a sonnet or agy kind"}; if both are busy, wait or report the wait. Reviews and bulk reading may use ${a.kind}. Pass "why" only when the owner has said otherwise.`);
+          }
+        }
+      }
       // #217: a request's step key is one resolvable step. `p142.6+p142.5` was accepted, posted, and then rejected by the
       // ledger's own recordWorkerRequest ("no such step: p142.6+p142.5"): the lead re-filed for p142.6 and two requests
       // stood for one job. Ask for one step and name the others in the brief (one worker serves the step its report
@@ -1218,7 +1231,7 @@ export const dispatchWakeTool = (ctx: Pick<ToolContext, "wakeDispatch" | "dispat
 
 export function buildTools(ctx: ToolContext): AgentTool<any>[] {
   let tools = Object.values(TOOL_TABLE).flatMap((e) => (e.superagent ? [e.superagent(ctx)] : []));
-  if (ctx.workers) tools.push(workerReportTool(ctx), ...workerTools({ ...ctx.workers, ledger: ctx.ledger }, dirname(dirname(ctx.memory.path("reports"))), ctx.gh, (repo) => trustedVerdictAuthors(ctx.cfg.project.github, hasOwnerToken(repo.split("/")[0]))));
+  if (ctx.workers) tools.push(workerReportTool(ctx), ...workerTools({ ...ctx.workers, ledger: ctx.ledger }, dirname(dirname(ctx.memory.path("reports"))), ctx.gh, (repo) => trustedVerdictAuthors(ctx.cfg.project.github, hasOwnerToken(repo.split("/")[0])), { ...(ctx.cfg.project.notForImplementation ? { notForImplementation: ctx.cfg.project.notForImplementation } : {}), ...(ctx.cfg.project.implementationKinds ? { implementationKinds: ctx.cfg.project.implementationKinds } : {}) }));
   tools.push(dispatchWakeTool(ctx), contributorTool(ctx));
   if (ctx.requests) tools.push(...dispatchTools(ctx, ctx.requests));
   // Starting a worker and answering a request belong to the dispatch lane: in a run woken by the owner (or a report)
@@ -2065,11 +2078,21 @@ function scratchAndConfig(ctx: Pick<ToolContext, "cfg" | "scratchDir">): AgentTo
 }
 
 /** The `worker_*` tools: each is a request to the dispatcher, which checks it against the rules of its caller and answers a refusal with its reason. */
-export function workerTools(w: WorkerPort & { ledger?: { workerRequests(): Array<{ id: string; details?: string }> } }, memoryBase?: string, gh?: GithubApi, trustedForRepo?: (repo: string) => string[] | undefined): AgentTool<any>[] {
+export function workerTools(w: WorkerPort & { ledger?: { workerRequests(): Array<{ id: string; details?: string }> } }, memoryBase?: string, gh?: GithubApi, trustedForRepo?: (repo: string) => string[] | undefined, policy?: { notForImplementation?: string[]; implementationKinds?: string[] }): AgentTool<any>[] {
   return [
     mk("worker_spawn", "Start a worker for a kind; the dispatcher chooses the slot (the first free one of that kind, in dispatch.toml order) and the answer names it. Name `slot` only when the choice is not free: an owner approval token issued for that slot, or a worker that must resume in its old directory. It refuses, with the reason, a slot that is busy, unknown or on a machine that does not match the kind, a repository that is not the lead's (its upstream is for reading only), and a kind with no free slot. A kind that needs the owner's yes takes the token the owner gave you as `approval`.",
       Type.Object({ kind: Type.String(), slot: opt(Type.String({ description: "leave it out: the dispatcher takes the first free slot of the kind and says which. Name it only for an approval token issued for that slot, or a worker that must resume in its old directory" })), lead: opt(Type.String({ description: "for a lead's request: the lead's name as dispatch.toml has it (tensor4all-core; lead-tensor4all-core is accepted too); the worker is invited to its work room" })), repos: opt(Type.Array(Type.String(), { description: "owner/name of each repository to clone: the lead's own, or its upstream (read only)" })), approval: opt(Type.String({ description: "the owner's approval token, for a kind that needs it" })), step: opt(Type.String({ description: "the lead's step this worker serves, from the request" })), brief_file: opt(Type.String({ description: "the `details:` path printed in the request message: the program reads that file and the worker gets all of it, so the long text never passes through you" })), request: opt(Type.String({ description: "the request's event id, when it is in your own ledger (a lead's request is not: use brief_file)" })), pr: opt(Type.Integer({ description: "a review spawn: the PR number, so the program can refuse it when the head already has a verdict" })), brief: opt(Type.String({ description: "the request's brief, verbatim (omit it when you name a details file: the program reads it)" })) }),
       async (a) => {
+        // Owner 2026-12-22 (for a while): implementation goes to sonnet or agy, not to DeepSeek. A spawn that is not a
+        // review may not name a kind the configuration keeps off implementation; the owner's approval token overrides.
+        {
+          const banned = policy?.notForImplementation ?? [];
+          const preferred = policy?.implementationKinds ?? [];
+          const briefText = a.brief ?? (a.brief_file ? (readBriefFile(a.brief_file) ?? "") : "");
+          if (banned.length && !a.approval && banned.some((b) => b.toLowerCase() === String(a.kind).toLowerCase()) && !reviewOnly(briefText, { brief: briefText })) {
+            throw new Error(`refused: ${a.kind} does not carry implementation (owner, 2026-12-22: implementation goes to sonnet or agy for a while). Use ${preferred.slice(0, 3).join(", ") || "a sonnet or agy kind"}; reviews and bulk reading may use ${a.kind}. An owner approval token is the override.`);
+          }
+        }
         // A review of a head that already has a verdict is a duplicate worker (two or three were started per head on
         // 2026-12-06, #58): the program asks the same question `pr_merge` and `review_post` ask before it spends a turn.
         if (a.pr !== undefined && a.repos?.[0] && gh) {

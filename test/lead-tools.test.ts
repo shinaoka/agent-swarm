@@ -396,6 +396,20 @@ describe("the brief travels as a file the spawn reads", () => {
     await expect(spawn.execute("id", { kind: "claude", slot: "mac-w1", lead: "demo", brief_file: "/nope/missing.md" })).rejects.toThrow(/could not be read/);
     expect(spawned).toHaveLength(1);
   });
+
+  it("worker_spawn refuses a DeepSeek kind for an implementation, allows a review, and takes an owner approval as the override", async () => {
+    const spawned: any[] = [];
+    const w = { spawn: async (a: any) => { spawned.push(a); return "granted"; }, list: async () => "", tail: async () => "", send: async () => "", kill: async () => "" } as any;
+    const policy = { notForImplementation: ["pi-evo"], implementationKinds: ["claude-sonnet-evo", "agy-evo"] };
+    const tools = workerTools(w, undefined, undefined, undefined, policy);
+    const spawn = tools.find((t) => t.name === "worker_spawn")!;
+    await expect(spawn.execute("id", { kind: "pi-evo", slot: "evo-w4", brief: "Implement the parser fix and open a PR." })).rejects.toThrow(/pi-evo does not carry implementation[\s\S]*claude-sonnet-evo, agy-evo/);
+    expect(spawned).toHaveLength(0);
+    await spawn.execute("id", { kind: "pi-evo", slot: "evo-w4", brief: "Independent review of PR #12 at head abc1234; post the verdict in the job thread and nothing to GitHub." });
+    expect(spawned).toHaveLength(1);
+    await spawn.execute("id", { kind: "pi-evo", slot: "evo-w4", brief: "Implement the fix.", approval: "tok-1" });
+    expect(spawned).toHaveLength(2);
+  });
 });
 
 describe("the steps view is a list, not a dump", () => {
@@ -1498,5 +1512,40 @@ describe("a thread id that is itself a reply resolves to its thread root (#219)"
     await callTool(ctx, "matrix_send", { body: "hi", mentions: ["@w:x"], needs: "action", thread: "$reply1" });
     const sent = (ctx.matrix as any).sent.at(-1);
     expect(sent.threadRoot).toBe("$jobroot");
+  });
+});
+
+
+describe("implementation goes to sonnet or agy, not to DeepSeek (#owner 2026-12-22)", () => {
+  const policy = {
+    implementationKinds: ["claude-sonnet-evo", "agy-evo"],
+    notForImplementation: ["pi-evo", "pi-deepseek-evo"],
+  };
+  const ctxWith = () => {
+    const ctx = leadCtx();
+    (ctx.cfg.project as any).implementationKinds = policy.implementationKinds;
+    (ctx.cfg.project as any).notForImplementation = policy.notForImplementation;
+    ctx.ledger.createPlan({ title: "work", steps: [{ title: "implement it", done_when: { type: "pr_merged", repo: "org/repo-a", pr: 1 } }] }, "lead:demo");
+    return ctx;
+  };
+
+  it("refuses a pi/deepseek kind for an implementation request, naming the sonnet/agy kinds", async () => {
+    const ctx = ctxWith();
+    const err = await callTool(ctx, "worker_request", { kind: "pi-evo", repo: "org/repo-a", step: "p1.1", brief: "Implement the fix and open a PR." }).then(() => "", (e: Error) => e.message);
+    expect(err).toMatch(/refused: pi-evo does not carry implementation/);
+    expect(err).toContain("claude-sonnet-evo, agy-evo");
+    expect(ctx.ledger.workerRequests().length).toBe(0);
+    // the same request on a sonnet kind goes through
+    await callTool(ctx, "worker_request", { kind: "claude-sonnet-evo", repo: "org/repo-a", step: "p1.1", brief: "Implement the fix and open a PR." });
+    expect(ctx.ledger.workerRequests().length).toBe(1);
+  });
+
+  it("allows the same DeepSeek kind for a review, and the owner's why overrides an implementation", async () => {
+    const review = ctxWith();
+    await callTool(review, "worker_request", { kind: "pi-evo", repo: "org/repo-a", step: "p1.1", brief: "Independent review of PR #12 at head abc1234: post the verdict in the job thread; do not post anything to GitHub." });
+    expect(review.ledger.workerRequests().length).toBe(1);
+    const override = ctxWith();
+    await callTool(override, "worker_request", { kind: "pi-evo", repo: "org/repo-a", step: "p1.1", brief: "Implement the fix.", why: "the owner said to use pi for this one" });
+    expect(override.ledger.workerRequests().length).toBe(1);
   });
 });
