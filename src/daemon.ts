@@ -527,12 +527,27 @@ export class Daemon {
     })();
     let target: { repo?: string; n: number } | undefined;
     let step: { kind?: string; done_when?: { type?: string }; handle?: Record<string, string | number> } | undefined;
+    let stepState: string | undefined;
     try {
       const view = this.ledger.peerViews().find((v) => v.scope === `lead:${r.lead}`);
-      step = view?.step(r.step ?? "");
+      const raw = view?.step(r.step ?? "");
+      step = raw;
+      stepState = raw?.state;
       const h = step?.handle;
       if (h && typeof h.issue === "number") target = { ...(typeof h.repo === "string" ? { repo: h.repo } : {}), n: h.issue };
     } catch { /* the Closes lines still carry the target */ }
+    // #224: a step that is done or dropped takes no worker. The request was posted before the drop (p833.4 was dropped at
+    // 15:52 and started at 15:53) and opened a PR for work the lead had already called off.
+    if (stepState === "done" || stepState === "dropped") {
+      const why = `refused: step ${r.step} of lead ${r.lead} is ${stepState}: no worker starts for a step that is closed. The request was not started; ask the lead to plan the work again if it is still wanted (a new step, and a new request).`;
+      this.requests.close(id, "cancelled", why, this.clock());
+      this.log(`plain grant ${id} cancelled: ${r.lead} ${r.step} is ${stepState}`);
+      try {
+        await this.o.matrix.send({ roomId: r.room ?? this.cfg.project.matrix.ownerRoom, threadRoot: id, body: formatAnswer(id, "refused", why), mentions: [r.sender] });
+        this.cursors.value.handled.push(id);
+      } catch (e) { this.log(`plain grant ${id}: the cancel could not be sent (${(e as Error).message})`); }
+      return true;
+    }
     const missing = reviewOnly(`${r.brief}\n${briefText}`, { kind: step?.kind, doneWhen: step?.done_when?.type, brief: r.brief }) ? [] : await missingAiReady(this.gh, r.repo, briefText, target);
     if (missing.length) {
       const why = aiReadyRefusal(missing);

@@ -1630,10 +1630,44 @@ export function planRefs(title: string, steps: Array<Record<string, any>>, repos
   return [...out];
 }
 
-function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "thread" | "cfg"> & { gh: Pick<GithubApi, "pr" | "issue"> & Partial<Pick<GithubApi, "issueKind">>; schedules?: { active(): Array<{ gate: string }> }; log?: (m: string) => void; repos?: string[]; upstream?: string[]; packages?: SharedContext["packages"] }, actor: string): AgentTool<any>[] {
+function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "thread" | "cfg" | "matrix" | "threadLog"> & { gh: Pick<GithubApi, "pr" | "issue"> & Partial<Pick<GithubApi, "issueKind">>; schedules?: { active(): Array<{ gate: string }> }; log?: (m: string) => void; repos?: string[]; upstream?: string[]; packages?: SharedContext["packages"]; workerPort?: LeadContext["workerPort"]; superagentId?: string; workRoom?: string }, actor: string): AgentTool<any>[] {
   const { ledger, memory } = ctx;
   const tools: AgentTool<any>[] = [];
   const ownedBy = (s: any) => ({ ...s, owner: s.owner ?? s.owner_of_step ?? actor });
+
+  /**
+   * #224: a step that is dropped (or otherwise closed) must not keep work alive. The lead's own record of the request is
+   * the queue entry; the superagent's program is the one that can close it, so a cancel goes there (as the lead, which is
+   * the only sender its cancel is accepted from). A worker that is already serving the step is stopped here: otherwise the
+   * worker went on and opened a second PR for a dropped step (tenferro-rs #3306/#3307).
+   */
+  const stopWorkOnClosedStep = async (step: Step, why: string): Promise<string[]> => {
+    const notes: string[] = [];
+    const requests = ctx.ledger.workerRequests().filter((r) => r.step === step.id && !r.outcome);
+    if (requests.length && ctx.matrix) {
+      const superagent = ctx.superagentId ?? ctx.cfg.project.matrix.accountId;
+      for (const r of requests) {
+        try {
+          await ctx.matrix.send({
+            roomId: ctx.workRoom ?? ctx.cfg.project.matrix.ownerRoom, mentions: [superagent],
+            body: formatCancel({ lead: actor.replace(/^lead:/, ""), request: r.id, reason: `step ${step.id} is ${why}` }),
+          });
+          notes.push(`cancelled request ${r.id}`);
+        } catch { notes.push(`request ${r.id} could not be cancelled (the superagent still holds it)`); }
+      }
+    }
+    const worker = typeof step.handle?.worker === "string" ? step.handle.worker : undefined;
+    if (worker) {
+      try {
+        const out = await ctx.workerPort?.kill?.({ name: worker });
+        notes.push(`stopped worker ${worker}${out ? ` (${String(out).slice(0, 120)})` : ""}`);
+      } catch (e) {
+        notes.push(`worker ${worker} could not be stopped (${(e as Error).message.slice(0, 120)}): end it by hand`);
+      }
+      try { ctx.ledger.detachWorker(step.id, `step ${step.id} is ${why}`, actor); } catch { /* already detached */ }
+    }
+    return notes;
+  };
 
   // ---- task ledger --------------------------------------------------------------
   // An owner's message is an instruction; a colleague's hand-off (a lead recorded it when it arrived) is a delegation: a step
@@ -1853,6 +1887,9 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
           if (a.to) {
             const s = ledger.setState(a.step, a.to as any, { actor, reason: a.reason, waiting_on: a.waiting_on, until: a.until, review_at: a.review_at, question: a.question, evidence: a.evidence });
             out.push(`${s.id} is now ${s.state}`);
+            // #224: a closed step takes its work with it (its open request and its worker), so a dropped step cannot start
+            // a worker and a running one cannot open another PR for it.
+            if (s.state === "dropped" || s.state === "done") out.push(...(await stopWorkOnClosedStep(s, s.state)));
           }
         }
         if (!out.length) throw new LedgerError("nothing to do: give step+to, or plan+clear_flag/owner_event");

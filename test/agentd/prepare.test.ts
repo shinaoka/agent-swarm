@@ -900,3 +900,18 @@ describe("the slot gh says plainly when its App token is absent, and gh auth wor
     expect(out).toContain("git push credential: ok");
   });
 });
+
+
+describe("the slot refuses a second PR for the same step (#224)", () => {
+  it("writes the step into job.json, and the gh wrapper refuses a pr create for a step that already has an open PR", () => {
+    const r = prep({ step: "p833.4" });
+    const job = JSON.parse(readFileSync(join(root, "s1", ".agent", "job.json"), "utf8"));
+    expect(job.step).toBe("p833.4");
+    const wrapper = readFileSync(join(root, "s1", ".agent", "bin", "gh"), "utf8");
+    // the guard reads the step from job.json and tests the step id (p833.4) and its branch slug (p833-4)
+    expect(wrapper).toContain(".agent/job.json");
+    expect(wrapper).toContain("tr '.' '-'");
+    expect(wrapper).toContain("step $step_id already has an open PR");
+    expect(r.dir).toBeTruthy();
+  });
+});

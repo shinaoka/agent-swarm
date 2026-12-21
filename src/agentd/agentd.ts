@@ -66,7 +66,7 @@ export class Agentd {
     // The runner's configuration holds the slot's token: it arrives on standard input, never as a path or an argument.
     const runner = c.runnerStdin ? (stdin ?? "") : undefined;
     try {
-      const r = prepareSlot({ root, slot: c.slot, repos: c.repos, facts: c.facts, job: c.job, runner, git: this.d.git ?? execGit, now: this.d.now?.(), urlFor: (repo) => `${base}${repo}.git`, log: (m) => process.stderr.write(`agentd: ${m}\n`) });
+      const r = prepareSlot({ root, slot: c.slot, repos: c.repos, facts: c.facts, job: c.job, ...(c.step !== undefined ? { step: c.step } : {}), runner, git: this.d.git ?? execGit, now: this.d.now?.(), urlFor: (repo) => `${base}${repo}.git`, log: (m) => process.stderr.write(`agentd: ${m}\n`) });
       return JSON.stringify(r) + "\n";
     } catch (e) {
       if (e instanceof PrepareRefused) throw new Refused(`${e.reason}: ${e.message}`);

@@ -6,7 +6,7 @@ export type Command =
   | { cmd: "tail"; name: string; lines: number }
   | { cmd: "send"; name: string; text: string }
   | { cmd: "kill"; name: string }
-  | { cmd: "prepare"; slot: string; repos: string[]; facts?: string; job?: string; runnerStdin?: true }
+  | { cmd: "prepare"; slot: string; repos: string[]; facts?: string; job?: string; /** #224: the step this job serves (the slot's gh refuses a second PR for it). */ step?: string; runnerStdin?: true }
   /** Write installation tokens (a JSON object {owner: token} on standard input) for repository owners (#166). */
   | { cmd: "tokens" }
   | { cmd: "serve-ssh" }
@@ -20,7 +20,7 @@ agentd list [--json]
 agentd tail <n> [--lines N]
 agentd send <n> <text>
 agentd kill <n>
-agentd prepare <slot> --repos a/b,c/d [--facts <abs-dir>] [--job <id>] [--runner-config-stdin]
+agentd prepare <slot> --repos a/b,c/d [--facts <abs-dir>] [--job <id>] [--step <id>] [--runner-config-stdin]
                     --runner-config-stdin: the runner's configuration (JSON, it holds a token) is read from standard input,
                     checked, and written to <slot>/.agent/runner.json with mode 0600; it works the same over serve-ssh
 agentd tokens         store GitHub App installation tokens for repository owners (a JSON object {owner: token} on stdin, 0600)
@@ -111,13 +111,14 @@ export function parseCommand(argv: string[]): Command {
     }
     case "prepare": {
       // The slot is parsed loosely on purpose: prepare refuses a bad one with a reason, before it deletes anything.
-      const f = flags(rest, ["--repos", "--facts", "--job"], ["--runner-config-stdin"]);
-      exactly(f.pos, 1, "prepare <slot> --repos a/b,c/d [--facts <abs-dir>] [--job <id>] [--runner-config-stdin]");
+      const f = flags(rest, ["--repos", "--facts", "--job", "--step"], ["--runner-config-stdin"]);
+      exactly(f.pos, 1, "prepare <slot> --repos a/b,c/d [--facts <abs-dir>] [--job <id>] [--step <id>] [--runner-config-stdin]");
       if (f.val["--repos"] === undefined) throw new UsageError("prepare needs --repos");
       const facts = f.val["--facts"];
       if (facts !== undefined && !facts.startsWith("/")) throw new UsageError(`--facts must be an absolute path: ${JSON.stringify(facts)}`);
-      for (const v of [f.pos[0], f.val["--repos"], facts ?? "", f.val["--job"] ?? ""]) if (v.includes("\0")) throw new UsageError("a NUL in the arguments");
-      return { cmd: "prepare", slot: f.pos[0], repos: f.val["--repos"].split(",").filter((r) => r !== ""), ...(facts !== undefined ? { facts } : {}), ...(f.val["--job"] !== undefined ? { job: f.val["--job"] } : {}), ...(f.on.has("--runner-config-stdin") ? { runnerStdin: true as const } : {}) };
+      const step = f.val["--step"]?.trim() || undefined;
+      for (const v of [f.pos[0], f.val["--repos"], facts ?? "", f.val["--job"] ?? "", step ?? ""]) if (v.includes("\0")) throw new UsageError("a NUL in the arguments");
+      return { cmd: "prepare", slot: f.pos[0], repos: f.val["--repos"].split(",").filter((r) => r !== ""), ...(facts !== undefined ? { facts } : {}), ...(f.val["--job"] !== undefined ? { job: f.val["--job"] } : {}), ...(step !== undefined ? { step } : {}), ...(f.on.has("--runner-config-stdin") ? { runnerStdin: true as const } : {}) };
     }
     case "tokens": {
       exactly(rest, 0, "tokens");

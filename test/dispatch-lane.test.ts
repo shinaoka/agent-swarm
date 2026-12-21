@@ -510,3 +510,73 @@ describe("a dispatch-lane run leaves an answer for every request it leaves open 
     f.reg.unregister();
   });
 });
+
+
+describe("a closed step takes its work with it (#224)", () => {
+  /** The lead's ledger with one step, and the superagent that reads it as a peer. */
+  const closedStep = (state: "dropped" | "done" | "todo") => {
+    const leadMem = tmp();
+    const l = new Ledger(leadMem, () => new Date("2026-12-21T15:43:00Z"), { scope: "lead:lead-a" });
+    l.createPlan({ title: "GPU workflow", steps: [{ title: "new PR", done_when: { type: "pr_merged", repo: "org/repo", pr: 1 } }] }, "lead:lead-a");
+    if (state !== "todo") l.setState("p1.1", state, { actor: "lead:lead-a", reason: "main への新 PR は作らない" });
+    const matrix = new FakeMatrix();
+    const d = new Daemon({
+      configDir: makeConfigDir({
+        "leads/lead-a.toml": LEAD_A,
+        // the plain grant takes a kind's free slot from dispatch.toml (#121)
+        "dispatch.toml": `[kind.claude]\nmachine = "here"\nslots = ["@w1:x", "@w2:x"]\n`,
+      }), memoryDir: tmp(), leadMemory: { "lead-a": leadMem }, stateDir: tmp(), matrix, gh: new FakeGh(),
+      gateRunner: async () => ({ code: 0, out: "" }), packages: { published: async () => false }, resolveModel: () => ({} as any), log: () => {}, clock: () => minutes(5),
+      workers: { spawn: async () => "started worker w1", list: async () => "w1\tclaude\trunning\tevo", tail: async () => "", send: async () => "", kill: async () => "ended" },
+    });
+    return { d, matrix };
+  };
+
+  it("does not start a request whose step is dropped: it is closed as cancelled and answered", async () => {
+    const { d, matrix } = closedStep("dropped");
+    await d.handleMention(arrive(matrix, "$r1", 1000, 5, "new PR", "p1.1"));
+    await d.lanes.idle();
+    expect(d.requests.get("$r1")!.closed).toMatchObject({ outcome: "cancelled" });
+    expect(d.requests.get("$r1")!.closed!.text).toMatch(/step p1\.1 of lead lead-a is dropped/);
+    expect(matrix.sent.some((m) => m.body.includes("lead-input: worker-answer") && m.body.includes("refused"))).toBe(true);
+  });
+
+  it("starts the same request when the step is still open", async () => {
+    const { d, matrix } = closedStep("todo");
+    await d.handleMention(arrive(matrix, "$r2", 1000, 5, "new PR", "p1.1"));
+    await d.lanes.idle();
+    expect(d.requests.get("$r2")!.closed).toMatchObject({ outcome: "started" });
+  });
+
+  it("the dispatcher refuses a spawn for a closed step (step_closed)", async () => {
+    resetProcessRole();
+    declareProcess("dispatcher");
+    const leadMem = tmp();
+    const l = new Ledger(leadMem, () => new Date("2026-12-21T15:43:00Z"), { scope: "lead:lead-a" });
+    l.createPlan({ title: "GPU workflow", steps: [{ title: "new PR", done_when: { type: "pr_merged", repo: "org/repo", pr: 1 } }] }, "lead:lead-a");
+    l.setState("p1.1", "dropped", { actor: "lead:lead-a", reason: "main への新 PR は作らない" });
+    const dir = makeConfigDir({ "leads/lead-a.toml": `name = "lead-a"\nrepos = ["org/repo"]\nroom = "!w:x"\nuser = "@lead-a:x"\nmodel = "faux/m"\naskers = ["ACC"]\naccount_id = "@lead-a:x"\n` });
+    const d = new Dispatcher({
+      cfg: parseDispatch(`${DISPATCH_BASE}\n[lead.lead-a]\nrepos = ["org/repo"]\nroom = "!w:x"\nuser = "@lead-a:x"\nmemory = "${leadMem}"\n`, { home: "/home/o" }),
+      owner: new FakeOwner(), agentd: new FakeAgentd(), book: new WorkerBook(tmp()), approvals: new Approvals(tmp()), home: "/home/o",
+    });
+    expect(await d.handle("superagent", "worker_spawn", { kind: "claude", slot: "w1", lead: "lead-a", step: "p1.1", repos: ["org/repo"], brief: "new PR" })).toMatchObject({ outcome: "refused", reason: "step_closed" });
+  });
+
+  it("a lead that drops a step cancels its open request and stops its worker", async () => {
+    const { ctx, matrix, ledger, call } = leadCtx();
+    const killed: string[] = [];
+    (ctx as any).workerPort = { list: async () => "w1\tclaude\trunning\tevo", kill: async (a: { name: string }) => { killed.push(a.name); return `ended ${a.name}`; } };
+    ledger.createPlan({ title: "work", steps: [{ title: "new PR", kind: "issue", handle: { repo: "org/repo", issue: 9, worker: "w1" }, done_when: { type: "issue_closed", repo: "org/repo", issue: 9 } }] }, "lead:lead-a");
+    ledger.recordWorkerRequest({ id: "$req1", kind: "claude", repo: "org/repo", step: "p1.1", priority: 5, brief: "new PR" }, "lead:lead-a");
+    const out = await call("task_update", { step: "p1.1", to: "dropped", reason: "main への新 PR は作らない" });
+    expect(out.text).toContain("cancelled request $req1");
+    expect(out.text).toContain("stopped worker w1");
+    expect(killed).toEqual(["w1"]);
+    // the cancel goes to the superagent as the lead, which is the only sender its cancel is accepted from
+    const cancel = matrix.sent.find((m) => m.body.startsWith("dispatch-input: worker-cancel"));
+    expect(cancel).toMatchObject({ mentions: ["ACC"] });
+    expect(cancel!.body).toContain("step p1.1 is dropped");
+    expect(ledger.step("p1.1")!.handle?.worker).toBeUndefined();
+  });
+});

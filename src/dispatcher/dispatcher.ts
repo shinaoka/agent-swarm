@@ -5,6 +5,7 @@ import { DispatchConfig } from "./config.js";
 import { AgentdPort, PrepareReport } from "./agentd.js";
 import { OwnerPort, OwnerSurfaceError } from "./koushi-owner.js";
 import { LedgerView } from "../ledger/ledger.js";
+import type { Step } from "../ledger/types.js";
 import { issueRefs } from "../ai-ready.js";
 import { kindFamily } from "../worker-kinds.js";
 import { checkOwnership, checkSpawn, leadOf, refuse, Refusal, WorkerRecord } from "./rules.js";
@@ -254,9 +255,14 @@ export class Dispatcher {
       const mem = leadOf(this.d.cfg, lead)?.memory;
       let publishes = false;
       let confirmedByOwner = false;
+      let closed: string | undefined;
+      let st: Step | undefined;
       try {
         const lv = mem ? new LedgerView(mem, `lead:${lead}`) : undefined;
-        const st = lv?.step(step);
+        st = lv?.step(step);
+        // #224: a step that is done or dropped takes no worker: its request may predate the close (p833.4 was dropped one
+        // minute before its worker was granted, and the worker opened a second PR for work the lead had called off).
+        if (st && (st.state === "done" || st.state === "dropped")) closed = st.state;
         publishes = !!st && st.done_when.type === "package_published";
         // #152: the owner's own message already settled an `owner_confirms` step for the same release; asking for a token
         // would repeat that same yes. The evidence is the same one `crate_publish` requires: a done owner_confirms
@@ -327,6 +333,9 @@ export class Dispatcher {
           }
         }
       } catch { /* a ledger that cannot be read does not lift the rule */ }
+      if (closed) {
+        return asVerdict(refuse("step_closed", `step ${step} of lead ${lead} is ${closed}: no worker starts for a step that is closed. If the work is still wanted, the lead plans it again (a new step, a new request).`));
+      }
       if (publishes && !approved && !confirmedByOwner) {
         return asVerdict(refuse("publish_needs_owner", `${lead} ${step} ends when a crate is published, and publishing needs the owner's approval: a done owner_confirms step for the same crate and version in its after, or an approval token. For a token run superagent --dispatcher --config <config dir> --state <state dir> --approve ${kind}:${slot} and pass the printed token as approval. A publish step started without either is how tlinalg 0.16.0 and t4a-cuda-runtime 0.1.2 were released on 2026-12-12.`));
       }
@@ -419,7 +428,7 @@ export class Dispatcher {
     if (repos.length) {
       const previous = this.d.book.list().filter((w) => w.slot === decision.account && w.endedAt).sort((x, y) => y.startedAt.localeCompare(x.startedAt))[0];
       try {
-        prepared = await this.d.agentd.prepare(k.machine, { slot, repos, job, ...(this.d.cfg.factsDir ? { facts: this.d.cfg.factsDir } : {}), ...(runnerConfig ? { runner: runnerConfig } : {}) });
+        prepared = await this.d.agentd.prepare(k.machine, { slot, repos, job, ...(step ? { step } : {}), ...(this.d.cfg.factsDir ? { facts: this.d.cfg.factsDir } : {}), ...(runnerConfig ? { runner: runnerConfig } : {}) });
       } catch (e) {
         return asVerdict(refuse("prepare_failed", `agentd on ${k.machine} could not prepare slot ${slot} (${errText(e)}); ${await this.undoProfile(profileId)}${await this.abandonThread(runner, leadRules?.room, threadRoot, leadRules?.user, job, `slot ${slot} could not be prepared (${errText(e)})`)}`), "failed");
       }

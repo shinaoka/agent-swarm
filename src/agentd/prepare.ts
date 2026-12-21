@@ -24,6 +24,8 @@ export interface PrepareInput {
   /** The configuration's `rules/facts/shared/` as this machine sees it. */
   facts?: string;
   job?: string;
+  /** #224: the step this job serves. The slot's `gh` refuses a second PR for it (the step id in a branch or body). */
+  step?: string;
   /**
    * The worker runner's configuration as JSON text (homeserver, the slot's token, room, thread, lead, senders, wake budget).
    * Checked before anything is touched, then written to `<slot>/.agent/runner.json`, readable by the slot's account only.
@@ -241,6 +243,20 @@ case "$1 $2" in
     done
     if [ -z "$repo" ]; then repo=$("$real" repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null || true); fi
     if [ -n "$repo" ]; then
+      # #224: one step, one PR. A worker re-run for a step it already opened a PR for opened a second one (tenferro-rs
+      # #3306/#3307: same title, same change, two branches). The step id is in the slot's job.json; a PR whose branch
+      # carries it (p833-4) or whose body/title names it (p833.4) is that PR.
+      step_id=""; job_json="$slot_dir/.agent/job.json"
+      if [ -f "$job_json" ]; then step_id=$(jq -r '.step // empty' "$job_json" 2>/dev/null || true); fi
+      if [ -n "$step_id" ]; then
+        step_slug=$(printf '%s' "$step_id" | tr '.' '-')
+        json=$("$real" pr list -R "$repo" --state open --json number,title,headRefName,body 2>/dev/null || true)
+        hit=$(printf '%s' "$json" | jq -r --arg id "$step_id" --arg slug "$step_slug" '[.[] | select(((.headRefName // "") | test("(^|[^a-z0-9])" + $slug + "([^0-9]|$)"; "i")) or (((.body // "") + " " + (.title // "")) | test("(^|[^A-Za-z0-9_.-])" + $id + "([^A-Za-z0-9_-]|$)")))] | .[0] | "#\(.number) (\(.headRefName))"' 2>/dev/null | head -1 || true)
+        if [ -n "$hit" ]; then
+          echo "refused: step $step_id already has an open PR $hit: push to that PR's branch and report the new head — do not open a second PR. If that branch cannot be reused, stop and tell the lead (a duplicate PR is closed unmerged) (#224)." >&2
+          exit 1
+        fi
+      fi
       issues=$(printf '%s\n' "$body" | grep -oiE '(closes|fixes|resolves)[[:space:]]+([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#[0-9]+' | grep -oE '[0-9]+$' | sort -u || true)
       for n in $issues; do
         json=$("$real" pr list -R "$repo" --state open --json number,headRefName,body 2>/dev/null || true)
@@ -717,7 +733,7 @@ export function prepareSlot(i: PrepareInput): PrepareResult {
     env.PATH = `${join(dir, ".agent", "bin")}:${process.env.PATH ?? "/usr/bin:/bin"}`;
   } catch { /* a read-only slot keeps no command */ }
   writeFileSync(join(dir, ".agent", "env.json"), JSON.stringify(env, null, 2) + "\n");
-  writeFileSync(join(dir, ".agent", "job.json"), JSON.stringify({ job, preparedAt: now.toISOString(), clones, factsDir }, null, 2) + "\n");
+  writeFileSync(join(dir, ".agent", "job.json"), JSON.stringify({ job, ...(i.step ? { step: i.step } : {}), preparedAt: now.toISOString(), clones, factsDir }, null, 2) + "\n");
   // #193: verify the slot can push before a worker starts. The generated gitconfig must parse to our helper and
   // useHttpPath (a glued section makes `user.helper` and leaves credential.helper unset, #192), and at least one of the
   // cloned repositories must resolve a credential. The dispatcher plants App tokens for the owners where the App is

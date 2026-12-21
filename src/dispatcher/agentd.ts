@@ -21,7 +21,7 @@ export interface AgentdEntry {
   state: string;
 }
 
-export interface PrepareArgs { slot: string; repos: string[]; facts?: string; job?: string; /** The runner's configuration (JSON text, it holds the slot's token): handed to `agentd prepare` on its standard input, never in an argument or a file, so it reaches a machine over SSH too. */ runner?: string }
+export interface PrepareArgs { slot: string; repos: string[]; facts?: string; job?: string; /** The step this job serves (#224): the slot's `gh` refuses a second PR for it. */ step?: string; /** The runner's configuration (JSON text, it holds the slot's token): handed to `agentd prepare` on its standard input, never in an argument or a file, so it reaches a machine over SSH too. */ runner?: string }
 /** What `agentd prepare` prints: see src/agentd/prepare.ts. */
 export interface PrepareReport {
   slot: string;
@@ -71,7 +71,7 @@ export class Agentd implements AgentdPort {
     await this.run(machine, ["spawn", a.kind, "--name", a.name, ...(a.cwd ? ["--cwd", a.cwd] : [])]);
   }
   async prepare(machine: string, a: PrepareArgs): Promise<PrepareReport> {
-    const out = await this.run(machine, ["prepare", a.slot, "--repos", a.repos.join(","), ...(a.facts ? ["--facts", a.facts] : []), ...(a.job ? ["--job", a.job] : []), ...(a.runner !== undefined ? ["--runner-config-stdin"] : [])], a.runner);
+    const out = await this.run(machine, ["prepare", a.slot, "--repos", a.repos.join(","), ...(a.facts ? ["--facts", a.facts] : []), ...(a.job ? ["--job", a.job] : []), ...(a.step ? ["--step", a.step] : []), ...(a.runner !== undefined ? ["--runner-config-stdin"] : [])], a.runner);
     const j = JSON.parse(out);
     if (!j || !Array.isArray(j.clones) || typeof j.dir !== "string") throw new Error("agentd prepare: unexpected output");
     return j as PrepareReport;
