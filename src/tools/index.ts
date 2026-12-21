@@ -23,6 +23,7 @@ import { RELAY_PREFIX } from "../matrix/relay.js";
 import { cargoPublish, verifyPublished } from "../release.js";
 import { approvalExcepts, approvalRefusal, approvalTextFor } from "../release-approval.js";
 import { findDuplicateOpenIssue, type OpenIssueLike } from "../issue-duplicate.js";
+import { ensureVerdictStatus } from "../verdict-status.js";
 import { instructionOfStep } from "../instruction-supersede.js";
 import { hasOwnerToken } from "../github.js";
 import { kindFamily } from "../worker-kinds.js";
@@ -964,6 +965,16 @@ const prMerge = (ctx: LeadContext) =>
       }
       const merged = await ctx.merges.merge({ repo: a.repo, pr: a.number });
       ctx.auditMerge?.({ ...audit, result: "merged" });
+      // #223: "queued for auto-merge" is not "done": the verdict at the head is on record, but the repository's required
+      // `verdict at head` status may still be red (the xreview-labels run failed). Check it, refresh once, and report a
+      // status that is still not green instead of leaving the PR waiting silently.
+      if (/^queued\b/.test(String(merged)) && pr?.headSha) {
+        try {
+          const st = await ensureVerdictStatus({ gh: ctx.gh as any, repo: a.repo, pr: a.number, head: pr.headSha, trusted: vTrusted, pollMs: 2000, graceAttempts: 2, attempts: 3 });
+          if (st.still) return `${merged}\n\nWARNING: the APPROVE verdict is at head ${pr.headSha.slice(0, 8)}, but the repository's "verdict at head" status is still ${st.state} after one /xreview-refresh: auto-merge cannot complete until the check turns green. Report this in #sir; do not report the PR as waiting for auto-merge only.`;
+          if (st.refreshed) return `${merged}\n\nthe repository's "verdict at head" status was not green when the merge was queued; /xreview-refresh was posted once and the status is now ${st.state}.`;
+        } catch { /* the stall patrol watches the same discrepancy */ }
+      }
       return merged;
       } catch (e) {
         // The refusal is audited too: a merge attempted without a verdict must leave a trace even when it did not land.
@@ -1024,7 +1035,15 @@ const reviewCarry = (ctx: LeadContext) =>
         await removeLabel?.(a.repo, a.number, "xreview:requested");
         await ctx.gh.addLabel(a.repo, a.number, "xreview:done");
       } catch { /* a label the token may not touch does not undo the verdict */ }
-      return text({ carried: rule, from: a.from, to: pr.headSha, evidence });
+      // #223: a verdict comment is not the branch policy's gate. Compare it with the `verdict at head` status; a failing
+      // or missing status gets one /xreview-refresh, and a status still not green is reported by the lead.
+      let verdictStatus: string | undefined;
+      try {
+        const st = await ensureVerdictStatus({ gh: ctx.gh as any, repo: a.repo, pr: a.number, head: pr.headSha, trusted: vTrusted, pollMs: 2000, graceAttempts: 2, attempts: 3 });
+        if (st.still) verdictStatus = `the APPROVE verdict is at head ${pr.headSha.slice(0, 8)}, but the repository's "verdict at head" status is still ${st.state} after one /xreview-refresh: the merge stays blocked — report it in #sir (do not report the PR as waiting for auto-merge only)`;
+        else if (st.refreshed) verdictStatus = `the repository's "verdict at head" status was not green; /xreview-refresh was posted once and the status is now ${st.state}`;
+      } catch { /* the stall patrol watches the same discrepancy */ }
+      return text({ carried: rule, from: a.from, to: pr.headSha, evidence, ...(verdictStatus ? { verdictStatus } : {}) });
     });
 
 /**

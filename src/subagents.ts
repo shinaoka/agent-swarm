@@ -4,6 +4,7 @@ import { LoadedConfig, SubagentRole } from "./config.js";
 import { GithubApi, GithubReader } from "./github.js";
 import { Ledger } from "./ledger/ledger.js";
 import { gateVerdictBody, trustedVerdictAuthors, verdictAtHead, verdictKind, verdictKindWord, verdictProvisional } from "./verdicts.js";
+import { ensureVerdictStatus } from "./verdict-status.js";
 import { hasOwnerToken } from "./github.js";
 import { Memory } from "./memory.js";
 import { Spend } from "./spend.js";
@@ -181,6 +182,22 @@ export class SubagentRunner implements SubagentStarter {
             if (!g.ok) throw new Error(`refused: ${g.why}`);
             verdictBody = g.body;
           }
+          // #223: the repository's `verdict at head` status is what the branch policy reads, not the comment. After the
+          // verdict is posted, compare the two; a failing or missing status gets one /xreview-refresh, and only a status
+          // that is still not green is reported (the lead/superagent must not report the PR as "auto-merge only").
+          const statusNote = async (): Promise<string> => {
+            if (!head || provisional) return "";
+            try {
+              const st = await ensureVerdictStatus({
+                gh: this.d.gh as any, repo: a.repo!, pr: a.pr!, head,
+                trusted: trustedVerdictAuthors(this.d.cfg.project.github, hasOwnerToken(a.repo!.split("/")[0])),
+                pollMs: 2000, graceAttempts: 2, attempts: 3,
+              });
+              if (st.still) return `\n\nWARNING: the APPROVE verdict is at head ${head.slice(0, 8)}, but the repository's "verdict at head" status is still ${st.state} after one /xreview-refresh: the merge stays blocked. Report this to the lead (the stall patrol watches the same discrepancy).`;
+              if (st.refreshed) return `\n\nthe repository's "verdict at head" status was not green; /xreview-refresh was posted once and the status is now ${st.state}.`;
+            } catch { /* the stall patrol watches the same discrepancy */ }
+            return "";
+          };
           const body = `${verdictBody}\n\n— AI-generated review (subagent ${id})`;
           try {
             await reader.postReview(a.repo, a.pr, body, p.event);
@@ -205,7 +222,7 @@ export class SubagentRunner implements SubagentStarter {
             onReviewPosted?.(provisional);
             if (head && !provisional) this.d.ledger.recordVerdict({ repo: a.repo, pr: a.pr, head, verdict: p.event === "approve" ? "approve" : p.event === "request_changes" ? "reject" : "comment", by: `subagent:${id}` } as any, `subagent:${id}`);
             if (provisional) return text(`posted as a comment, provisional: it does not count as the head's verdict (#198). Post the full verdict when the review is complete.`);
-            return text(`posted as a comment: GitHub refuses a review on the PR's own author (one account for every agent). The verdict is recorded at ${head?.slice(0, 8) ?? "the head"}, and the merge gate reads it.`);
+            return text(`posted as a comment: GitHub refuses a review on the PR's own author (one account for every agent). The verdict is recorded at ${head?.slice(0, 8) ?? "the head"}, and the merge gate reads it.${await statusNote()}`);
           }
           // The labels follow the verdict: the request is answered either way, and only an approval marks the head done.
           // A provisional verdict moves no label (#198): the request is still open and the head is not done.
@@ -218,7 +235,7 @@ export class SubagentRunner implements SubagentStarter {
               else if (p.event === "request_changes") await (this.d.gh as any).removeLabel?.(a.repo, a.pr, "xreview:done");
             }
           } catch { /* a label the token may not touch does not undo the review */ }
-          return text(provisional ? "posted as a provisional verdict: it does not count as the head's verdict (#198); post the full verdict when the review is complete" : "posted");
+          return text(provisional ? "posted as a provisional verdict: it does not count as the head's verdict (#198); post the full verdict when the review is complete" : `posted${await statusNote()}`);
         } },
     };
     // Errands: ask a lead in its work room, wait, read the answer, report one summary. The whole point is that the

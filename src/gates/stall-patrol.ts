@@ -4,6 +4,7 @@ import { parse } from "smol-toml";
 import type { GithubApi } from "../github.js";
 import { reposArg } from "./ref.js";
 import { sameHead, verdictHead, verdictKind, verdictProvisional, type VerdictKind } from "../verdicts.js";
+import { refreshAlreadySent, verdictStatusMismatch, VERDICT_REFRESH } from "../verdict-status.js";
 
 /**
  * `stall-patrol --repos …`: work that has stopped moving, in the owner's own terms (#159).
@@ -21,7 +22,7 @@ import { sameHead, verdictHead, verdictKind, verdictProvisional, type VerdictKin
 export interface StallFinding {
   key: string;
   repo: string;
-  kind: "green-unmerged" | "untouched-ai-ready" | "conflict" | "red" | "draft-idle" | "merged-no-verdict" | "merged-no-pr-merge";
+  kind: "green-unmerged" | "untouched-ai-ready" | "conflict" | "red" | "draft-idle" | "merged-no-verdict" | "merged-no-pr-merge" | "verdict-status";
   number: number;
   ageHours: number;
   title: string;
@@ -41,7 +42,7 @@ export const STALL_THRESHOLDS: StallThresholds = { greenHours: 2, idleHours: 24,
 
 /** How far back a merge is checked for a verdict at its head: one patrol interval plus one (#183). */
 export const MERGED_LOOKBACK_HOURS = 24;
-const MERGED_SEARCH = `query($q:String!){search(query:$q,type:ISSUE,first:100){nodes{__typename ... on PullRequest{repository{nameWithOwner} number title mergedAt mergedBy{login} headRefOid comments(last:30){nodes{author{login} body createdAt}} reviews(first:20){nodes{author{login} state commit{oid} body submittedAt}}}}}}`;
+const MERGED_SEARCH = `query($q:String!){search(query:$q,type:ISSUE,first:100){nodes{__typename ... on PullRequest{repository{nameWithOwner} number title mergedAt mergedBy{login} headRefOid comments(last:30){nodes{author{login} body createdAt}} reviews(last:20){nodes{author{login} state commit{oid} body submittedAt}}}}}}`;
 
 /** The verdicts at `head` with their times: a merge is fine only when an APPROVE existed at the head before it (#183). */
 function verdictsAtHead(comments: Array<{ author: string; body: string; at: number }>, reviews: Array<{ author: string; state: string; commit: string; at: number; body: string }>, head: string, trusted?: string[]): Array<{ kind: VerdictKind; by: string; at: number }> {
@@ -82,10 +83,19 @@ export interface StallSkip { repo: string; owner: string; reason: string; /** Th
 const DAY = 24 * 3600_000;
 
 /** One search per owner (the owner's stall-scan shape): everything open in that owner's repository set at once. */
-const PR_SEARCH = `query($q:String!){search(query:$q,type:ISSUE,first:100){nodes{__typename ... on PullRequest{repository{nameWithOwner} number title isDraft updatedAt mergeable reviewDecision author{login} labels(first:20){nodes{name}} commits(last:1){nodes{commit{statusCheckRollup{state}}}} closingIssuesReferences(first:20){nodes{number repository{nameWithOwner}}}}}}}`;
+// #223: the open PRs also carry their head, comments/reviews (the verdict at the head) and the commit status contexts
+// (the repository's `verdict at head` status), so the patrol can see a verdict whose status never followed.
+const PR_SEARCH = `query($q:String!){search(query:$q,type:ISSUE,first:100){nodes{__typename ... on PullRequest{repository{nameWithOwner} number title isDraft updatedAt mergeable reviewDecision author{login} labels(first:20){nodes{name}} headRefOid comments(last:30){nodes{author{login} body createdAt}} reviews(last:20){nodes{author{login} state commit{oid} body submittedAt}} commits(last:1){nodes{commit{oid statusCheckRollup{state contexts(first:50){nodes{__typename ... on StatusContext{context state} ... on CheckRun{name conclusion}}}}}}} closingIssuesReferences(first:20){nodes{number repository{nameWithOwner}}}}}}}`;
 const ISSUE_SEARCH = `query($q:String!){search(query:$q,type:ISSUE,first:100){nodes{__typename ... on Issue{repository{nameWithOwner} number title updatedAt labels(first:20){nodes{name}}}}}}`;
 
-type OpenGh = Pick<GithubApi, "listOpen"> & { graphqlJson?: (query: string, vars?: Record<string, string>) => Promise<{ data?: { search?: { nodes?: unknown[] } } }> };
+type OpenGh = Pick<GithubApi, "listOpen"> & {
+  graphqlJson?: (query: string, vars?: Record<string, string>) => Promise<{ data?: { search?: { nodes?: unknown[] } } }>;
+  /** #223: the fallback for a client without GraphQL, and the one retry a verdict/status mismatch gets. */
+  issueComments?: (repo: string, n: number) => Promise<Array<{ author: string; at: string; body: string }>>;
+  commitStatuses?: (repo: string, ref: string) => Promise<Array<{ name: string; state: string; bucket: string }>>;
+  pr?: (repo: string, n: number) => Promise<{ reviews?: Array<{ author: string; state?: string; commit?: string; at?: string; body?: string }> }>;
+  comment?: (repo: string, n: number, body: string) => Promise<void>;
+};
 
 function checksOf(state: unknown): "success" | "failure" | "pending" | "none" {
   const s = String(state ?? "");
@@ -135,11 +145,17 @@ async function loadOpen(gh: OpenGh, repos: string[], onSkip?: (s: StallSkip) => 
         const slot = map.get(repo);
         if (!slot) continue;
         const closes = (n.closingIssuesReferences?.nodes ?? []).map((c: any) => `${c.repository?.nameWithOwner ?? repo}#${c.number}`);
+        const rollup = n.commits?.nodes?.[0]?.commit?.statusCheckRollup;
+        const comments = (Array.isArray(n.comments?.nodes) ? n.comments.nodes : []).filter(Boolean).map((c: any) => ({ author: String(c.author?.login ?? ""), body: String(c.body ?? ""), at: String(c.createdAt ?? "") }));
+        const reviews = (Array.isArray(n.reviews?.nodes) ? n.reviews.nodes : []).filter(Boolean).map((r: any) => ({ author: String(r.author?.login ?? ""), state: String(r.state ?? ""), commit: String(r.commit?.oid ?? ""), at: String(r.submittedAt ?? ""), body: String(r.body ?? "") }));
+        const statuses = (Array.isArray(rollup?.contexts?.nodes) ? rollup.contexts.nodes : []).filter(Boolean).map((c: any) => (c.__typename === "StatusContext" ? { name: String(c.context ?? ""), state: String(c.state ?? "") } : { name: String(c.name ?? ""), state: String(c.conclusion ?? "") }));
         slot.prs.push({
-          repo, number: n.number, title: n.title, draft: !!n.isDraft, checks: checksOf(n.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state),
+          repo, number: n.number, title: n.title, draft: !!n.isDraft, checks: checksOf(rollup?.state),
+          headSha: String(n.headRefOid ?? n.commits?.nodes?.[0]?.commit?.oid ?? ""),
           reviewDecision: n.reviewDecision === "APPROVED" || n.reviewDecision === "CHANGES_REQUESTED" || n.reviewDecision === "REVIEW_REQUIRED" ? n.reviewDecision : "",
           labels: (n.labels?.nodes ?? []).map((l: any) => l.name).sort(), updatedAt: n.updatedAt, mergeable: n.mergeable,
           author: n.author?.login ?? "", ...(closes.length ? { closes } : {}),
+          ...(comments.length ? { comments } : {}), ...(reviews.length ? { reviews } : {}), ...(statuses.length ? { statuses } : {}),
         });
       }
     } catch (e) { prErr = e; }
@@ -187,6 +203,34 @@ export async function findStalls(gh: OpenGh, repos: string[], o: StallOptions = 
       const age = hours(p.updatedAt);
       const label = `labels=${p.labels.join(",") || "-"}`;
       const verdicted = p.labels.includes("xreview:done") || p.reviewDecision === "APPROVED";
+      // #223: a verdict at this head whose repository status (`verdict at head`) never followed. One refresh is issued
+      // here; a status that is still not green on the next patrol is reported (the owner's stall-scan reports the same
+      // as VERDICT-STATUS-MISMATCH). Without the read methods the check cannot run; the graph alone does not say what
+      // the verdict was.
+      if (verdicted && p.headSha) {
+        let comments = Array.isArray(p.comments) ? p.comments : undefined;
+        let reviews = Array.isArray(p.reviews) ? p.reviews : undefined;
+        let statuses = Array.isArray(p.statuses) ? p.statuses : undefined;
+        if ((comments === undefined || statuses === undefined) && (gh.issueComments || gh.commitStatuses)) {
+          if (comments === undefined && gh.issueComments) comments = await gh.issueComments(repo, p.number).catch(() => []);
+          if (statuses === undefined && gh.commitStatuses) statuses = await gh.commitStatuses(repo, p.headSha).catch(() => []);
+          if (reviews === undefined && gh.pr) reviews = (await gh.pr(repo, p.number).catch(() => undefined))?.reviews ?? [];
+        }
+        if (comments !== undefined && statuses !== undefined) {
+          const mm = verdictStatusMismatch({ head: String(p.headSha), comments, reviews, statuses, trusted: o.verdictAuthors?.(repo) });
+          if (mm) {
+            const tried = refreshAlreadySent(comments, mm.at);
+            const head8 = String(p.headSha).slice(0, 8);
+            if (!tried && gh.comment) {
+              try { await gh.comment(repo, p.number, VERDICT_REFRESH); } catch {
+                out.push({ key: `verdict-status:${repo}#${p.number}`, repo, kind: "verdict-status", number: p.number, ageHours: age, title: p.title, action: `the APPROVE verdict at ${head8} (${mm.by}) has not become the required "verdict at head" status (${mm.state}), and /xreview-refresh could not be posted: comment it on the PR once, and report it to the owner (#sir) if it still fails — ${label}` });
+              }
+            } else {
+              out.push({ key: `verdict-status:${repo}#${p.number}`, repo, kind: "verdict-status", number: p.number, ageHours: age, title: p.title, action: `the APPROVE verdict at ${head8} (${mm.by}) has not become the required "verdict at head" status (${mm.state})${tried ? " even after one /xreview-refresh" : ""}: the branch policy keeps the PR unmergeable — ${tried ? "report it to the owner (#sir)" : "comment /xreview-refresh on the PR once, and report it to the owner (#sir) if it still fails"}; do not report the PR as waiting for auto-merge only — ${label}` });
+            }
+          }
+        }
+      }
       if (!p.draft && p.checks === "success" && verdicted && age >= th.greenHours) {
         out.push({ key: `green:${repo}#${p.number}`, repo, kind: "green-unmerged", number: p.number, ageHours: age, title: p.title, action: `merge it (the lead with pr_merge; an outside contributor's PR is the owner's) — ${label}` });
       }

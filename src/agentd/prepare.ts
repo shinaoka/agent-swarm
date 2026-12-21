@@ -75,6 +75,24 @@ event=comment
 [ "$verdict" = APPROVE ] && event=approve
 [ "$verdict" = REJECT ] && event=request-changes
 gh pr review "$pr" -R "$repo" --"$event" --body "Verdict: $verdict at $head (see the comment above)" >/dev/null 2>&1 || true
+# #223: the verdict comment is what the review gate reads; the repository's "verdict at head" status is what the branch
+# policy reads. If the status did not follow (the xreview-labels run failed or did not run), refresh it once and warn.
+if [ "$verdict" = APPROVE ]; then
+  read_status() {
+    gh api "repos/$repo/commits/$head/status" --jq '[.statuses[] | select(.context | test("verdict[ _-]*(at[ _-]*head|check)"; "i")) | .state] | first // "MISSING"' 2>/dev/null || echo MISSING
+  }
+  state=$(read_status)
+  if [ "$state" != "SUCCESS" ]; then
+    i=0
+    while [ "$state" != "SUCCESS" ] && [ "$i" -lt 3 ]; do sleep 5; state=$(read_status); i=$((i+1)); done
+    if [ "$state" != "SUCCESS" ] && [ "$state" != "PENDING" ]; then
+      gh pr comment "$pr" -R "$repo" --body "/xreview-refresh" >/dev/null 2>&1 || true
+      i=0
+      while [ "$state" != "SUCCESS" ] && [ "$i" -lt 8 ]; do sleep 5; state=$(read_status); i=$((i+1)); done
+    fi
+    [ "$state" = "SUCCESS" ] || echo "warning: the verdict is posted; the repository's verdict at head status is $state after one /xreview-refresh — report this (the branch policy blocks the merge)" >&2
+  fi
+fi
 echo "posted $verdict at $short on $repo#$pr"
 `;
 

@@ -194,3 +194,44 @@ describe("a provisional verdict is not the merged head's verdict (#198)", () => 
     expect(out.some((i) => i.kind === "merged-no-verdict" && i.number === 1831)).toBe(true);
   });
 });
+
+
+describe("a verdict at the head whose repository status did not follow (#223)", () => {
+  const HEAD = "ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12";
+  const v = { author: "agent-swarm-shinaoka[bot]", body: `Verdict: APPROVE ${HEAD}\nHead reviewed: ${HEAD}`, at: new Date(NOW.getTime() - 3600_000).toISOString() };
+  const node = (statusState: string, extra: any[] = []) => ({
+    __typename: "PullRequest", repository: { nameWithOwner: "org/repo" }, number: 3305, title: "f", isDraft: false,
+    updatedAt: ago(1), mergeable: "MERGEABLE", reviewDecision: "", author: { login: "agent-swarm-shinaoka" },
+    labels: { nodes: [{ name: "xreview:done" }] }, headRefOid: HEAD,
+    comments: { nodes: [v, ...extra] }, reviews: { nodes: [] },
+    commits: { nodes: [{ commit: { statusCheckRollup: { state: statusState === "SUCCESS" ? "SUCCESS" : "FAILURE", contexts: { nodes: [{ __typename: "StatusContext", context: "verdict at head", state: statusState }] } } } }] },
+    closingIssuesReferences: { nodes: [] },
+  });
+  const ghFor = (n: any, comments: string[] = []) => ({
+    listOpen: async () => { throw new Error("listOpen must not be used when GraphQL is available"); },
+    graphqlJson: async (_q: string, vars: Record<string, string> = {}) => {
+      const q = vars.q ?? "";
+      if (q.startsWith("is:pr is:open")) return { data: { search: { nodes: [n] } } };
+      return { data: { search: { nodes: [] } } };
+    },
+    comment: async (_r: string, _n: number, b: string) => { comments.push(b); },
+  });
+
+  it("posts /xreview-refresh once and reports only if it still fails after that; success is silent", async () => {
+    const posted: string[] = [];
+    const first = await findStalls(ghFor(node("FAILURE"), posted) as any, ["org/repo"], { now: NOW });
+    expect(posted).toEqual(["/xreview-refresh"]);
+    expect(first.some((i) => i.kind === "verdict-status")).toBe(false);
+    // the next patrol: the refresh is on the PR and the status is still failure → reported, with the action to tell the owner
+    const refresh = { author: "agent-swarm-shinaoka[bot]", body: "/xreview-refresh", at: new Date(NOW.getTime() - 1800_000).toISOString() };
+    const second = await findStalls(ghFor(node("FAILURE", [refresh]), []) as any, ["org/repo"], { now: NOW });
+    const hit = second.find((i) => i.kind === "verdict-status");
+    expect(hit?.action).toMatch(/still|even after one \/xreview-refresh/);
+    expect(hit?.action).toMatch(/report it to the owner \(#sir\)/);
+    // success: no comment and no finding
+    const postedOk: string[] = [];
+    const ok = await findStalls(ghFor(node("SUCCESS"), postedOk) as any, ["org/repo"], { now: NOW });
+    expect(postedOk).toEqual([]);
+    expect(ok.some((i) => i.kind === "verdict-status")).toBe(false);
+  });
+});
