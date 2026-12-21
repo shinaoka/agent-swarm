@@ -234,6 +234,22 @@ describe("sending", () => {
     expect(srv.calls[1].body).toEqual({ msgtype: "m.text", body: "no one", "m.mentions": { user_ids: [] } }); // stated, empty
   });
 
+  it("retries a thread send whose root is itself a relation, following it to the thread root (#219)", async () => {
+    const srv = fakeServer([
+      { status: 400, json: { errcode: "M_UNKNOWN", error: "Cannot start threads from an event with a relation." } },
+      { status: 200, json: { event_id: "$reply", type: "m.room.message", sender: "@w:x", content: { msgtype: "m.text", body: "report", "m.relates_to": { rel_type: "m.thread", event_id: "$root", is_falling_back: true, "m.in_reply_to": { event_id: "$root" } } } } },
+      { status: 200, json: { event_id: "$root", type: "m.room.message", sender: "@s:x", content: { msgtype: "m.text", body: "brief" } } },
+      { status: 200, json: { event_id: "$new2" } },
+    ]);
+    const { m } = make({ fetch: srv.fetch });
+    const r = await m.send({ roomId: "!sir:x", threadRoot: "$reply", body: "hello", mentions: [] });
+    expect(r).toEqual({ eventId: "$new2" });
+    const puts = srv.calls.filter((c) => c.method === "PUT");
+    expect(puts.length).toBe(2);
+    expect((puts[1].body as any)["m.relates_to"].event_id).toBe("$root");
+    expect(srv.calls.some((c) => c.method === "GET" && c.url.pathname.includes("/event/"))).toBe(true);
+  });
+
   it("sends as another user of its namespace and refuses anyone outside it", async () => {
     const srv = fakeServer();
     const { m } = make({ fetch: srv.fetch });

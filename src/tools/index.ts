@@ -405,6 +405,17 @@ const NEEDS = Type.Optional(Type.String({ description: 'Required when `mentions`
  * `answersOwner`: the message goes to the owner's conversation, so a refused repeat still counts as the answer given.
  */
 async function postChecked(ctx: Pick<SharedContext, "matrix" | "guard" | "threadLog" | "clock" | "cfg" | "onOwnerReply" | "toolCalls"> & { gh?: Partial<GithubApi> }, m: { roomId: string; threadRoot?: string; body: string; mentions: string[]; needs?: string }, answersOwner: boolean): Promise<string> {
+  // #219: a thread id that is itself a reply (a worker's report, say) cannot be a thread root: follow the relation to the
+  // thread it belongs to, and log the message there. The appservice repeats the check for ids this agent has not seen.
+  if (m.threadRoot) {
+    let cur = m.threadRoot;
+    for (let i = 0; i < 8; i++) {
+      const e = ctx.threadLog.find(cur);
+      if (!e?.thread || e.thread === cur) break;
+      cur = e.thread;
+    }
+    if (cur !== m.threadRoot) m = { ...m, threadRoot: cur };
+  }
   const r = resolveNeeds(m.mentions, m.needs);
   if ("error" in r) return r.error;
   // A message to the owner that names a PR is checked against GitHub before it is sent, and against what the owner already
@@ -684,11 +695,16 @@ const leadCiLogs = (ctx: LeadContext) =>
  */
 const workerRequest = (ctx: LeadContext) =>
   mk("worker_request", "Ask the superagent for a worker: kind, repository (one of yours), the step it serves (one of your ledger's), its priority (1 is most urgent, default 5), a short brief and, when the instructions are long, `details` with the full text. The program writes `details` to a file and the message carries the path: the superagent judges the brief and never reads the whole thing, while the worker gets all of it. Posted in your work room; the answer comes there in the request's thread.",
-    Type.Object({ kind: Type.String(), repo: Type.String(), step: opt(Type.String({ description: "the one step this worker serves" })), steps: opt(Type.Array(Type.String(), { description: "several steps one worker serves in the same session (they travel as one key): prefer this over one request per step" })), priority: opt(Type.Integer({ minimum: 1, maximum: 9 })), why: opt(Type.String({ description: "the owner's reason, when a rule would otherwise refuse (an issue assigned to someone else)" })), brief: Type.String({ description: "one line of purpose and at most three points: what the superagent must judge" }), details: opt(Type.String({ description: "the full instructions when they are long (steps, prohibitions, acceptance); written to a file, never into the message" })) }),
+    Type.Object({ kind: Type.String(), repo: Type.String(), step: opt(Type.String({ description: "the one step this worker serves" })), steps: opt(Type.Array(Type.String(), { description: "one step (same as step); more than one is refused — a request serves one step, name the others in the brief" })), priority: opt(Type.Integer({ minimum: 1, maximum: 9 })), why: opt(Type.String({ description: "the owner's reason, when a rule would otherwise refuse (an issue assigned to someone else)" })), brief: Type.String({ description: "one line of purpose and at most three points: what the superagent must judge" }), details: opt(Type.String({ description: "the full instructions when they are long (steps, prohibitions, acceptance); written to a file, never into the message" })) }),
     async (a) => {
       leadRepo(ctx, a.repo, "write");
       const stepKeys = a.steps?.length ? a.steps : a.step ? [a.step] : [];
       for (const k of stepKeys) if (!ctx.ledger.step(k)) throw new LedgerError(`no such step: ${k}`);
+      // #217: a request's step key is one resolvable step. `p142.6+p142.5` was accepted, posted, and then rejected by the
+      // ledger's own recordWorkerRequest ("no such step: p142.6+p142.5"): the lead re-filed for p142.6 and two requests
+      // stood for one job. Ask for one step and name the others in the brief (one worker serves the step its report
+      // settles; a bundle of issues is one step whose PR closes them).
+      if (stepKeys.length > 1) throw new Error(`refused: worker_request takes one step, not ${stepKeys.length} (${stepKeys.join(", ")}): a worker serves the step its report settles. Ask for ${stepKeys[0]} and name the other step(s) in the brief, or plan the work as one step`);
       // #216: work from an owner instruction that a later owner message replaced is not started.
       for (const k of stepKeys) {
         const st = ctx.ledger.step(k)!;
@@ -1625,6 +1641,23 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
           setInstruction(a.instruction, a.declined ? "declined" : "answered", { note: a.declined });
           return a.declined ? "recorded as declined" : "recorded as answered";
         }
+        if (a.instruction && !a.steps?.length) {
+          // #218: the issue already has an open plan in this ledger (one issue, one plan), so the owner's follow-up cannot
+          // be planned anew; attach it to that plan and settle its "instruction without a task" stall.
+          const rec = memory.instructions().find((i) => i.event_id === a.instruction) ?? delegation(a.instruction);
+          const repos = [...new Set([...(ctx.repos ?? []), ...(ctx.upstream ?? []), ...(ctx.cfg.project.repositories)])];
+          const refs = planRefs(String((rec as any)?.body ?? ""), [], repos);
+          const hit = ledger.plans().find((p) => {
+            const ps = ledger.steps({ plan: p.id });
+            if (!ps.some((s) => s.state !== "done" && s.state !== "dropped")) return false;
+            return planRefs(p.title, ps, repos).some((r) => refs.includes(r));
+          });
+          if (hit) {
+            const open = ledger.steps({ plan: hit.id }).filter((s) => s.state !== "done" && s.state !== "dropped");
+            setInstruction(a.instruction, "planned", { plan: hit.id, attached: true });
+            return text({ attached: hit.id, instruction: a.instruction, openSteps: open.map((s) => s.id), note: `the issue already has an open plan ${hit.id} (${open.map((s) => s.id).join(", ")}): the instruction is attached to it and its stall is settled. Work through ${hit.id} (task_add/task_update); do not open a second plan for the same issue.` });
+          }
+        }
         if (!a.title || !a.steps?.length) throw new LedgerError("title and steps are required");
         for (const st of a.steps) await checkDoneWhenKind(ctx.gh, (st as any)?.done_when, (m) => ctx.log?.(m), ctx.schedules);
         // #184: one issue, one open plan. With one run per lead, a second run can start for another thread and plan the
@@ -1768,6 +1801,15 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
         const out: string[] = [];
         if (a.plan) {
           if (a.clear_flag) { ledger.clearFlag(a.plan, a.owner_event ?? ""); out.push(`plan ${a.plan} flag cleared`); }
+          // #218: an owner instruction newer than the plan attaches to it (the same settlement task_plan's attachment does),
+          // with or without the plan's own flag: clear_flag alone left the instruction "open" and the stall standing.
+          if (a.owner_event) {
+            knownInstruction(a.owner_event);
+            if (!ledger.plan(a.plan)) throw new LedgerError(`no such plan: ${a.plan}`);
+            if (!ledger.steps({ plan: a.plan }).some((s) => s.state !== "done" && s.state !== "dropped")) throw new LedgerError(`refused: plan ${a.plan} has no open step to carry ${a.owner_event}`);
+            setInstruction(a.owner_event, "planned", { plan: a.plan, attached: true });
+            out.push(`instruction ${a.owner_event} attached to ${a.plan}`);
+          }
         }
         if (a.step) {
           if (a.link) { ledger.addLink(a.step, a.link, actor); out.push("link added"); }
@@ -1794,7 +1836,7 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
             out.push(`${s.id} is now ${s.state}`);
           }
         }
-        if (!out.length) throw new LedgerError("nothing to do: give step+to, or plan+clear_flag");
+        if (!out.length) throw new LedgerError("nothing to do: give step+to, or plan+clear_flag/owner_event");
         return out.join("; ");
       }),
     mk("owner_confirm", "A step that is done when the owner confirms: name the owner's message that confirms it. The program checks the message is the owner's, is in the step's thread, or names the step, or names the crate@version (or repository@version) the step's plan publishes (so the owner need not know this ledger's step id), is newer than the step and has not confirmed an unrelated step; then it writes `done`. One owner message that names several steps may confirm each of them. A step already done may have its recorded confirmation replaced by a **newer** owner message that names the step (the owner's better word, e.g. a complete crate list); completion stays done and crate_publish reads the latest one. The model cannot write `done` itself.",

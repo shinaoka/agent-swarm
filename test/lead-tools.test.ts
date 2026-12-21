@@ -1446,3 +1446,57 @@ describe("a replacing owner instruction withdraws the superseded steps (#216)", 
     expect(String((out as any).content?.[0]?.text ?? out)).toMatch(/closed \$ownerB/);
   });
 });
+
+
+describe("a worker request names one resolvable step (#217)", () => {
+  it("refuses steps=[a, b] before posting, so no p142.6+p142.5 key can be queued", async () => {
+    const ctx = leadCtx();
+    ctx.ledger.createPlan({ title: "two steps", steps: [
+      { title: "a", done_when: { type: "pr_merged", repo: "org/repo-a", pr: 1 } },
+      { title: "b", done_when: { type: "pr_merged", repo: "org/repo-a", pr: 2 } },
+    ] }, "lead:demo");
+    const err = await callTool(ctx, "worker_request", { kind: "claude", repo: "org/repo-a", steps: ["p1.1", "p1.2"], brief: "b" }).then(() => "", (e: Error) => e.message);
+    expect(err).toMatch(/takes one step, not 2 \(p1\.1, p1\.2\)/);
+    expect(ctx.ledger.workerRequests().length).toBe(0);
+    expect((ctx.matrix as any).sent.some((m: any) => String(m.body).includes("worker-request"))).toBe(false);
+    // the one-step shape still works
+    await callTool(ctx, "worker_request", { kind: "claude", repo: "org/repo-a", step: "p1.1", brief: "b" });
+    expect(ctx.ledger.workerRequests().length).toBe(1);
+  });
+});
+
+describe("an owner instruction is attached to the existing plan (#218)", () => {
+  it("task_plan(instruction) with no steps attaches it to the plan already holding the issue and settles the stall", async () => {
+    const ctx = leadCtx();
+    const old = new Date(Date.now() - 60_000).toISOString();
+    ctx.memory.appendJsonl("instructions.jsonl", { event_id: "$old222", time: old, thread: "$t1", body: "start org/repo-a#222", status: "planned" });
+    ctx.memory.appendJsonl("instructions.jsonl", { event_id: "$new222", time: new Date().toISOString(), thread: "$t2", body: "owner follow-up on org/repo-a#222", status: "open" });
+    ctx.ledger.createPlan({ title: "org/repo-a#222 migration", instruction: "$old222", steps: [{ title: "migrate", done_when: { type: "issue_closed", repo: "org/repo-a", issue: 222 } }] }, "lead:demo");
+    const out = await callTool(ctx, "task_plan", { instruction: "$new222" });
+    expect(String((out as any).content?.[0]?.text ?? out)).toMatch(/attached/);
+    expect(ctx.memory.instructions().find((i) => i.event_id === "$new222")!.status).toBe("planned");
+    expect(ctx.ledger.plans().length).toBe(1);
+  });
+
+  it("task_update(plan, owner_event) attaches an owner instruction newer than the plan", async () => {
+    const ctx = leadCtx();
+    ctx.memory.appendJsonl("instructions.jsonl", { event_id: "$new222", time: new Date().toISOString(), thread: "$t", body: "follow-up", status: "open" });
+    ctx.ledger.createPlan({ title: "plan", steps: [{ title: "s", done_when: { type: "pr_merged", repo: "org/repo-a", pr: 1 } }] }, "lead:demo");
+    const out = await callTool(ctx, "task_update", { plan: "p1", owner_event: "$new222" });
+    expect(String((out as any).content?.[0]?.text ?? out)).toMatch(/instruction \$new222 attached to p1/);
+    expect(ctx.memory.instructions().find((i) => i.event_id === "$new222")!.status).toBe("planned");
+  });
+});
+
+describe("a thread id that is itself a reply resolves to its thread root (#219)", () => {
+  it("matrix_send posts a worker's report thread id into the job thread it replies in", async () => {
+    const ctx = leadCtx({ workRoom: "!work:x" } as any);
+    const send = { senderId: "@w:x", timestampMs: 1, from: "other" as const, body: "report" };
+    ctx.threadLog.add("$reply1", { ...send, eventId: "$reply1", thread: "$jobroot" });
+    ctx.threadLog.add("room:!work:x", { ...send, eventId: "$reply1", thread: "$jobroot" });
+    ctx.threadLog.add("$jobroot", { eventId: "$jobroot", senderId: "@s:x", timestampMs: 1, from: "agent", body: "brief" });
+    await callTool(ctx, "matrix_send", { body: "hi", mentions: ["@w:x"], needs: "action", thread: "$reply1" });
+    const sent = (ctx.matrix as any).sent.at(-1);
+    expect(sent.threadRoot).toBe("$jobroot");
+  });
+});

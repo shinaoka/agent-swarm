@@ -306,19 +306,50 @@ export class AppserviceMatrix implements MatrixPort {
     await this.request("PUT", `/_matrix/client/v3/rooms/${enc(roomId)}/typing/${enc(this.o.userId)}`, { query: { user_id: this.o.userId }, body: { typing, timeout: timeoutMs } });
   }
 
+  /**
+   * #219: a thread id can itself be a relation event (a worker's report, a reply). Matrix refuses to start a thread from
+   * one ("Cannot start threads from an event with a relation"): follow the relation to the thread's root.
+   */
+  private async threadRootOf(as: string, roomId: string, root: string): Promise<string> {
+    let cur = root;
+    for (let i = 0; i < 8; i++) {
+      let ev: any;
+      try { ev = await this.request("GET", `/_matrix/client/v3/rooms/${enc(roomId)}/event/${enc(cur)}`, { as }); } catch { return cur; }
+      const rel = ev?.content?.["m.relates_to"];
+      if (!rel) return cur;
+      const next = rel.rel_type === "m.thread" && typeof rel.event_id === "string"
+        ? rel.event_id
+        : (rel["m.in_reply_to"]?.event_id ?? (typeof rel.event_id === "string" ? rel.event_id : undefined));
+      if (!next || next === cur) return cur;
+      cur = next;
+    }
+    return cur;
+  }
+
   async send(req: SendRequest): Promise<{ eventId: string }> {
     const as = req.sender ?? this.o.userId;
     if (!this.inNamespace(as)) throw new Error(`appservice: ${as} is not in the namespace of this registration`);
     // The ids are also written in the text, so a client that ignores m.mentions still shows whom the message is for.
     const body = req.mentions.length ? `${req.mentions.join(" ")} ${req.body}` : req.body;
-    const content: Record<string, unknown> = { msgtype: "m.text", body, "m.mentions": { user_ids: req.mentions } };
     // Markdown the agents write (tables, code, lists) renders only with the HTML form attached.
     const html = matrixHtml(body, req.mentions);
-    if (html) { content.format = "org.matrix.custom.html"; content.formatted_body = html; }
-    if (req.threadRoot) content["m.relates_to"] = { rel_type: "m.thread", event_id: req.threadRoot, is_falling_back: true, "m.in_reply_to": { event_id: req.threadRoot } };
-    // The same transaction id on every retry: the server de-duplicates, so a retry never sends twice.
-    const r = await this.request("PUT", `/_matrix/client/v3/rooms/${enc(req.roomId)}/send/m.room.message/${randomUUID()}`, { as, body: content, retry: true });
-    return { eventId: r.event_id as string };
+    let root = req.threadRoot;
+    for (let attempt = 0; ; attempt++) {
+      const content: Record<string, unknown> = { msgtype: "m.text", body, "m.mentions": { user_ids: req.mentions } };
+      if (html) { content.format = "org.matrix.custom.html"; content.formatted_body = html; }
+      if (root) content["m.relates_to"] = { rel_type: "m.thread", event_id: root, is_falling_back: true, "m.in_reply_to": { event_id: root } };
+      // The same transaction id on every retry: the server de-duplicates, so a retry never sends twice.
+      try {
+        const r = await this.request("PUT", `/_matrix/client/v3/rooms/${enc(req.roomId)}/send/m.room.message/${randomUUID()}`, { as, body: content, retry: true });
+        return { eventId: r.event_id as string };
+      } catch (e) {
+        if (attempt < 4 && root && e instanceof MatrixError && /Cannot start threads from an event with a relation/i.test(e.message)) {
+          const next = await this.threadRootOf(as, req.roomId, root);
+          if (next !== root) { root = next; continue; }
+        }
+        throw e;
+      }
+    }
   }
 
   // ---- the rest of the namespace's powers: used by the dispatcher and set-up code -------------------
