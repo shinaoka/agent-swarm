@@ -35,12 +35,15 @@ export function orderFileOf(said: string): string | undefined {
   return m?.[1];
 }
 
-/** A range the message names: "cbrng〜tenferro-linalg", "cbrng から tenferro-linalg まで", "cbrng through tenferro-linalg". */
+/**
+ * A range the message names: "cbrng〜tenferro-linalg", "cbrng から tenferro-linalg まで", "cbrng through tenferro-linalg".
+ * #221: a bare から without まで is not a range (「tensor4all/tenferro-rs から tenferro-fft を消す」 is "from a repository").
+ */
 export function rangeOf(said: string): { from: string; to: string; text: string } | undefined {
   const STOP = new Set(["workdir", "publish", "release", "version", "tag", "crate", "crates", "from", "through", "order", "script", "scripts", "phase"]);
   const pats = [
     new RegExp(`(?:^|[^A-Za-z0-9_-])(${NAME})\\s*(?:〜|～)\\s*(${NAME})(?![A-Za-z0-9_-])`, "i"),
-    new RegExp(`(?:^|[^A-Za-z0-9_-])(${NAME})\\s*から\\s*(${NAME})(?:\\s*まで)?(?![A-Za-z0-9_-])`, "i"),
+    new RegExp(`(?:^|[^A-Za-z0-9_-])(${NAME})\\s*から\\s*(${NAME})\\s*まで(?![A-Za-z0-9_-])`, "i"),
     new RegExp(`(?:from\\s+)?\\b(${NAME})\\s+(?:through|to)\\s+(${NAME})\\b`, "i"),
   ];
   for (const p of pats) {
@@ -253,30 +256,35 @@ export async function approvalRefusal(a: ApprovalCheck): Promise<string | undefi
   // The item's exceptions when it has its own; otherwise the whole message's (a range approval puts them in another item).
   const exc = exceptionsOf(said).length ? exceptionsOf(said) : exceptionsOf(whole);
   if (exc.some((x) => nameMatches(a.crate, x))) return `refused: the owner's confirmation (${said.slice(0, 200)}) excepts ${a.crate}: it does not cover this crate (#201)`;
-  const range = rangeOf(whole);
+  let range = rangeOf(whole);
   const file = orderFileOf(whole);
-  // A crate named explicitly, outside the range phrase, is covered whatever order file resolution says.
+  // A crate named explicitly, outside the range phrase, is covered whatever order file resolution says. #221: an explicit
+  // name is the strongest signal, and a range phrase about something else in the same message (removing crates from
+  // another repository) must not cancel an approval that names every crate. With the crate explicit, the range is
+  // dropped and the count/name checks below decide.
   const explicitText = range ? whole.replace(range.text, " ") : whole;
+  const rangeNote = range ? ` (matched "${range.text}")` : "";
+  if (range && mentioned(explicitText, a.crate)) range = undefined;
   if (range) {
     // Resolve the range against the order file: the crates between the two endpoints in that file's order (#201).
     if (!file || !a.readFile) {
-      return `refused: the owner's confirmation names the range ${range.from} .. ${range.to} but no publication-order file at ${a.tag} to resolve it: name the crates, or an order file at ${a.tag} that lists them. No crate is published until the range resolves (#201).`;
+      return `refused: the owner's confirmation names the range ${range.from} .. ${range.to}${rangeNote} but no publication-order file at ${a.tag} to resolve it: name the crates, or an order file at ${a.tag} that lists them. No crate is published until the range resolves (#201).`;
     }
     const body = await a.readFile(file).catch(() => undefined);
     if (typeof body !== "string") {
-      return `refused: the owner's confirmation names the range ${range.from} .. ${range.to} and the order file ${file}, which could not be read at ${a.tag}: nothing is published until the range resolves (#201)`;
+      return `refused: the owner's confirmation names the range ${range.from} .. ${range.to}${rangeNote} and the order file ${file}, which could not be read at ${a.tag}: nothing is published until the range resolves (#201)`;
     }
     const tokens = orderTokens(body);
     const iFrom = tokens.findIndex((t) => nameMatches(t, range.from));
     const iTo = tokens.findIndex((t) => nameMatches(t, range.to));
     if (iFrom < 0 || iTo < 0) {
-      return `refused: the owner's confirmation names the range ${range.from} .. ${range.to} and the order file ${file}, but that file lists no crate names to resolve the range at ${a.tag}: name the crates, or an order file that lists them. No crate is published until the range resolves (#201).`;
+      return `refused: the owner's confirmation names the range ${range.from} .. ${range.to}${rangeNote} and the order file ${file}, but that file lists no crate names to resolve the range at ${a.tag}: name the crates, or an order file that lists them. No crate is published until the range resolves (#201)`;
     }
     const lo = Math.min(iFrom, iTo);
     const hi = Math.max(iFrom, iTo);
     const inside = tokens.slice(lo, hi + 1).some((t) => nameMatches(t, a.crate));
     if (inside) return undefined;
-    return `refused: the owner's confirmation covers ${range.from} .. ${range.to} (order file ${file} at ${a.tag}), and ${a.crate} is outside that range: the approval must name this crate (#201)`;
+    return `refused: the owner's confirmation covers ${range.from} .. ${range.to}${rangeNote} (order file ${file} at ${a.tag}), and ${a.crate} is outside that range: the approval must name this crate (#201)`;
   }
   // #207 A: the owner named the release (the repository / workspace name) and/or a count ("7 crate") instead of every
   // crate: resolve the publishable workspace members at the tag whose version is the approved one, apply the exceptions,

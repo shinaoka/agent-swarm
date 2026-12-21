@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { approvalItems, approvalRefusal, approvalTextFor, crateCountInfo, orderFileOf } from "../src/release-approval.js";
+import { approvalItems, approvalRefusal, approvalTextFor, crateCountInfo, orderFileOf, rangeOf } from "../src/release-approval.js";
 
 describe("a release confirmation covers a crate by name, or by the publication order at the tag (#157)", () => {
   const order = "cbrng\ntenferro-core-ops\ntenferro-linalg\n";
@@ -207,5 +207,34 @@ describe("a count from a clause about another version is not this release's coun
     expect(conflict.conflict).toContain("3 crate in");
     // the version-adjacent count wins over one from another version
     expect(crateCountInfo("t4a-gemm 0.22.1 の 1 crate（他の 6 crate は 0.22.0 のまま）", "0.22.1").used).toBe(1);
+  });
+});
+
+
+describe("a bare から is not a range, and an explicit crate list wins (#220, #221)", () => {
+  const ten = ["tenferro-einsum", "tenferro-fft", "tenferro-krylov", "tenferro-nn", "tenferro-special", "tenferro-ext-tropical", "tsci-integrate", "tsci-interpolate", "tsci-optimize", "tsci-specials"];
+  const said = `tenferro-sci-rs 0.17.0 の公開を承認します。対象は次の 10 crate のみ、0.17.0:\n${ten.slice(0, 5).join("、")}、\n${ten.slice(5).join("、")}。\n公開を crates.io で確認したら、すぐに tensor4all/tenferro-rs から tenferro-fft / tenferro-einsum / tenferro-ext-tropical を消す片付け PR を 1 本。`;
+  const files: Record<string, string> = { "Cargo.toml": `[workspace]\nmembers = [${ten.map((n) => `"${n}"`).join(", ")}]\n` };
+  for (const n of ten) files[`${n}/Cargo.toml`] = `[package]\nname = "${n}"\nversion = "0.17.0"\n`;
+  const readFile = async (p: string) => files[p];
+
+  it("recognises a range written with まで and not a bare から", () => {
+    expect(rangeOf("cbrng から tenferro-linalg まで")).toEqual({ from: "cbrng", to: "tenferro-linalg", text: "cbrng から tenferro-linalg まで" });
+    expect(rangeOf("cbrng から tenferro-linalg")).toBeUndefined();
+    expect(rangeOf("…すぐに tensor4all/tenferro-rs から tenferro-fft / tenferro-einsum を消す…")).toBeUndefined();
+  });
+
+  it("covers every crate explicitly named on 、-separated lines despite the から sentence about another repository", async () => {
+    for (const crate of ten) expect(await approvalRefusal({ said, crate, version: "0.17.0", tag: "v0.17.0", repo: "tensor4all/tenferro-sci-rs", readFile })).toBeUndefined();
+  });
+
+  it("lets an explicit name win over an unrelated X から Y まで elsewhere in the message", async () => {
+    const s2 = "cbrng, tenferro-linalg, tenferro-mpi を 0.15.0 で publish してよい。別件: foo から bar まで";
+    expect(await approvalRefusal({ said: s2, crate: "tenferro-linalg", version: "0.15.0", tag: "v0.15.0" })).toBeUndefined();
+  });
+
+  it("names the matched range phrase in the refusal", async () => {
+    const r = await approvalRefusal({ said: "cbrng から tenferro-linalg まで を 0.15.0 で publish してよい", crate: "tenferro-linalg", version: "0.15.0", tag: "v0.15.0" });
+    expect(r).toMatch(/matched "cbrng から tenferro-linalg まで"/);
   });
 });
