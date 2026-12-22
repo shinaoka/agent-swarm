@@ -235,3 +235,36 @@ describe("a verdict at the head whose repository status did not follow (#223)", 
     expect(ok.some((i) => i.kind === "verdict-status")).toBe(false);
   });
 });
+
+
+describe("a closed issue or merged PR is never reported as a stall (#236)", () => {
+  it("the GraphQL search's stale state is dropped before the report", async () => {
+    const gh = {
+      listOpen: async () => { throw new Error("listOpen must not be used when GraphQL is available"); },
+      graphqlJson: async (q: string) => {
+        if (q.includes("... on Issue")) {
+          return { data: { search: { nodes: [
+            { __typename: "Issue", state: "CLOSED", repository: { nameWithOwner: "org/repo" }, number: 495, title: "closed with ai-ready", updatedAt: ago(244), labels: { nodes: [{ name: "ai-ready" }] } },
+          ] } } };
+        }
+        if (q.includes("... on PullRequest") && q.includes("is:merged")) return { data: { search: { nodes: [] } } };
+        return { data: { search: { nodes: [
+          { __typename: "PullRequest", state: "MERGED", repository: { nameWithOwner: "org/repo" }, number: 3, title: "merged", isDraft: false, updatedAt: ago(30), mergeable: "MERGEABLE", reviewDecision: "", author: { login: "a" }, labels: { nodes: [{ name: "xreview:done" }] }, commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }] }, closingIssuesReferences: { nodes: [] } },
+        ] } } };
+      },
+    } as any;
+    const items = await findStalls(gh, ["org/repo"], { now: NOW });
+    expect(items.some((i) => i.kind === "untouched-ai-ready" || i.kind === "green-unmerged")).toBe(false);
+  });
+
+  it("the listOpen fallback filters a closed item that a stale page still carries", async () => {
+    const gh = { listOpen: async () => ({ prs: [pr({ number: 1, state: "merged" })], issues: [issue({ number: 495, state: "closed" })] }) } as any;
+    const items = await findStalls(gh, ["org/repo"], { now: NOW });
+    expect(items).toEqual([]);
+  });
+
+  it("findStalls refuses closed items handed to it directly", async () => {
+    const gh = { listOpen: async () => ({ prs: [pr({ number: 2, state: "closed", checks: "failure" })], issues: [issue({ number: 7, state: "closed" })] }) } as any;
+    expect(await findStalls(gh, ["org/repo"], { now: NOW })).toEqual([]);
+  });
+});

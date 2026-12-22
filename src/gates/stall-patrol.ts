@@ -85,8 +85,8 @@ const DAY = 24 * 3600_000;
 /** One search per owner (the owner's stall-scan shape): everything open in that owner's repository set at once. */
 // #223: the open PRs also carry their head, comments/reviews (the verdict at the head) and the commit status contexts
 // (the repository's `verdict at head` status), so the patrol can see a verdict whose status never followed.
-const PR_SEARCH = `query($q:String!){search(query:$q,type:ISSUE,first:100){nodes{__typename ... on PullRequest{repository{nameWithOwner} number title isDraft updatedAt mergeable reviewDecision author{login} labels(first:20){nodes{name}} headRefOid comments(last:30){nodes{author{login} body createdAt}} reviews(last:20){nodes{author{login} state commit{oid} body submittedAt}} commits(last:1){nodes{commit{oid statusCheckRollup{state contexts(first:50){nodes{__typename ... on StatusContext{context state} ... on CheckRun{name conclusion}}}}}}} closingIssuesReferences(first:20){nodes{number repository{nameWithOwner}}}}}}}`;
-const ISSUE_SEARCH = `query($q:String!){search(query:$q,type:ISSUE,first:100){nodes{__typename ... on Issue{repository{nameWithOwner} number title updatedAt labels(first:20){nodes{name}}}}}}`;
+const PR_SEARCH = `query($q:String!){search(query:$q,type:ISSUE,first:100){nodes{__typename ... on PullRequest{state repository{nameWithOwner} number title isDraft updatedAt mergeable reviewDecision author{login} labels(first:20){nodes{name}} headRefOid comments(last:30){nodes{author{login} body createdAt}} reviews(last:20){nodes{author{login} state commit{oid} body submittedAt}} commits(last:1){nodes{commit{oid statusCheckRollup{state contexts(first:50){nodes{__typename ... on StatusContext{context state} ... on CheckRun{name conclusion}}}}}}} closingIssuesReferences(first:20){nodes{number repository{nameWithOwner}}}}}}}`;
+const ISSUE_SEARCH = `query($q:String!){search(query:$q,type:ISSUE,first:100){nodes{__typename ... on Issue{state repository{nameWithOwner} number title updatedAt labels(first:20){nodes{name}}}}}}`;
 
 type OpenGh = Pick<GithubApi, "listOpen"> & {
   graphqlJson?: (query: string, vars?: Record<string, string>) => Promise<{ data?: { search?: { nodes?: unknown[] } } }>;
@@ -127,7 +127,11 @@ async function loadOpen(gh: OpenGh, repos: string[], onSkip?: (s: StallSkip) => 
   // refuses the classic PAT, and its presence made 9 of 9 stall-patrol runs fail with no output at all).
   if (!gh.graphqlJson) {
     for (const repo of repos) {
-      try { const { prs, issues } = await gh.listOpen(repo); map.set(repo, { prs, issues, merged: [] }); }
+      try {
+        const { prs, issues } = await gh.listOpen(repo);
+        // #236: the endpoint is asked for `state=open`, but a stale page can still carry a closed entry; filter it here too.
+        map.set(repo, { prs: prs.filter((p: any) => (p.state ?? "open") === "open"), issues: issues.filter((i: any) => (i.state ?? "open") === "open"), merged: [] });
+      }
       catch (e) { skip(repo, repo.split("/")[0], "", e); }
     }
     return map;
@@ -144,13 +148,16 @@ async function loadOpen(gh: OpenGh, repos: string[], onSkip?: (s: StallSkip) => 
         const repo = n.repository?.nameWithOwner;
         const slot = map.get(repo);
         if (!slot) continue;
+        // #236: the search index can answer with a PR that has since been merged or closed (`is:open` is stale for a while).
+        // A closed PR cannot be worked or merged: drop it before anything is reported.
+        if (n.state !== undefined && String(n.state).toUpperCase() !== "OPEN") continue;
         const closes = (n.closingIssuesReferences?.nodes ?? []).map((c: any) => `${c.repository?.nameWithOwner ?? repo}#${c.number}`);
         const rollup = n.commits?.nodes?.[0]?.commit?.statusCheckRollup;
         const comments = (Array.isArray(n.comments?.nodes) ? n.comments.nodes : []).filter(Boolean).map((c: any) => ({ author: String(c.author?.login ?? ""), body: String(c.body ?? ""), at: String(c.createdAt ?? "") }));
         const reviews = (Array.isArray(n.reviews?.nodes) ? n.reviews.nodes : []).filter(Boolean).map((r: any) => ({ author: String(r.author?.login ?? ""), state: String(r.state ?? ""), commit: String(r.commit?.oid ?? ""), at: String(r.submittedAt ?? ""), body: String(r.body ?? "") }));
         const statuses = (Array.isArray(rollup?.contexts?.nodes) ? rollup.contexts.nodes : []).filter(Boolean).map((c: any) => (c.__typename === "StatusContext" ? { name: String(c.context ?? ""), state: String(c.state ?? "") } : { name: String(c.name ?? ""), state: String(c.conclusion ?? "") }));
         slot.prs.push({
-          repo, number: n.number, title: n.title, draft: !!n.isDraft, checks: checksOf(rollup?.state),
+          repo, state: "open", number: n.number, title: n.title, draft: !!n.isDraft, checks: checksOf(rollup?.state),
           headSha: String(n.headRefOid ?? n.commits?.nodes?.[0]?.commit?.oid ?? ""),
           reviewDecision: n.reviewDecision === "APPROVED" || n.reviewDecision === "CHANGES_REQUESTED" || n.reviewDecision === "REVIEW_REQUIRED" ? n.reviewDecision : "",
           labels: (n.labels?.nodes ?? []).map((l: any) => l.name).sort(), updatedAt: n.updatedAt, mergeable: n.mergeable,
@@ -166,7 +173,10 @@ async function loadOpen(gh: OpenGh, repos: string[], onSkip?: (s: StallSkip) => 
         const repo = n.repository?.nameWithOwner;
         const slot = map.get(repo);
         if (!slot) continue;
-        slot.issues.push({ repo, number: n.number, title: n.title, labels: (n.labels?.nodes ?? []).map((l: any) => l.name), updatedAt: n.updatedAt });
+        // #236: a closed issue carrying `ai-ready` was reported as stalled for 244h (tenferro-benchmark #495). A closed
+        // issue cannot be worked; the label stays on it (owner 2026-12-22: do not strip it), the patrol drops it.
+        if (n.state !== undefined && String(n.state).toUpperCase() !== "OPEN") continue;
+        slot.issues.push({ repo, state: "open", number: n.number, title: n.title, labels: (n.labels?.nodes ?? []).map((l: any) => l.name), updatedAt: n.updatedAt });
       }
     } catch (e) { issueErr = e; }
     // #183: PRs merged in the last day, to say which had no APPROVE verdict at the merged head (and who merged them).
@@ -200,6 +210,7 @@ export async function findStalls(gh: OpenGh, repos: string[], o: StallOptions = 
     const covered = new Set<string>();
     for (const p of prs) for (const c of p.closes ?? []) { const m = /^([^#]+)#(\d+)$/.exec(c); if (m) covered.add(`${m[1]}#${m[2]}`); }
     for (const p of prs) {
+      if (p.state !== undefined && p.state !== "open") continue; // #236: never report a closed or merged PR
       const age = hours(p.updatedAt);
       const label = `labels=${p.labels.join(",") || "-"}`;
       const verdicted = p.labels.includes("xreview:done") || p.reviewDecision === "APPROVED";
@@ -270,6 +281,7 @@ export async function findStalls(gh: OpenGh, repos: string[], o: StallOptions = 
       out.push({ key: `merged:${repo}#${m.number}`, repo, kind: "merged-no-verdict", number: m.number, ageHours: age, title: String(m.title ?? ""), action: `merged at ${head.slice(0, 8)} by ${who} with no APPROVE verdict at that head (${blame}) — if ${who} is not the owner's click the merge went around pr_merge; check the change and the gate` });
     }
     for (const t of issues) {
+      if (t.state !== undefined && t.state !== "open") continue; // #236: never report a closed issue
       if (!t.labels.includes("ai-ready")) continue;
       const age = hours(t.updatedAt);
       if (age < th.idleHours) continue;
