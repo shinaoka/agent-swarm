@@ -16,8 +16,24 @@ const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
  * The shell command a worker's tmux session runs: wait for the log pipe to be in place, run the command, write its
  * exit code to disk, and exit with it (the pane stays, because remain-on-exit is on, so the screen can still be read).
  */
+/**
+ * #230: the variables a worker may inherit from the host at all. The dispatcher's environment holds AS_TOKEN, HS_TOKEN,
+ * GH_APP_PRIVATE_KEY_PATH and every provider key; a worker needs none of them, and `env` in a slot printed them (#230).
+ * Everything else a kind needs comes from workers.toml's `[kind.x.env]` and the slot's `env.json`, and `env -i` starts the
+ * command from an empty environment, so the tmux server's global environment cannot leak either.
+ */
+export const WORKER_ENV_ALLOW = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR", "TERM", "TERM_PROGRAM", "SSH_AUTH_SOCK"];
+
+/** The base environment of a worker: only the allowlisted variables, then the kind's and the slot's own. */
+export function workerEnv(kindEnv: Record<string, string>, slotEnv: Record<string, string>, source: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const k of WORKER_ENV_ALLOW) { const v = source[k]; if (typeof v === "string" && v !== "") out[k] = v; }
+  return { ...out, ...kindEnv, ...slotEnv };
+}
+
 export function wrapperScript(argv: string[], env: Record<string, string>, ready: string, exitFile: string): string {
-  const envPart = Object.keys(env).length ? `env ${Object.entries(env).map(([k, v]) => shq(`${k}=${v}`)).join(" ")} ` : "";
+  // `env -i` plus the allowlisted set: nothing else from the host or the tmux server reaches the worker (#230).
+  const envPart = `env -i ${Object.entries(env).map(([k, v]) => shq(`${k}=${v}`)).join(" ")} `.trimEnd() + " ";
   return [
     `i=0; while [ ! -e ${shq(ready)} ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i+1)); done`,
     `${envPart}${argv.map(shq).join(" ")}`,
@@ -170,7 +186,7 @@ export class Agentd {
     const r = this.d.record;
     r.begin({ name, kind: kindName, cwd, started: new Date().toISOString(), command: kind.command });
     try {
-      await this.d.tmux.newSession(name, cwd, wrapperScript(kind.command, { ...expandEnv(kind.env, name, home), ...this.slotEnv(cwd, home) }, r.readyPath(name), r.exitPath(name)));
+      await this.d.tmux.newSession(name, cwd, wrapperScript(kind.command, workerEnv(expandEnv(kind.env, name, home), this.slotEnv(cwd, home)), r.readyPath(name), r.exitPath(name)));
       await this.d.tmux.setKind(name, kindName);
       await this.d.tmux.pipeToFile(name, r.logPath(name));
       r.ready(name);

@@ -186,3 +186,43 @@ describe("a cwd written with ~ (#100)", () => {
     expect(tmux.sessions.get("x2")!.cwd).toBe(join(dir, "w/x2"));
   });
 });
+
+describe("a worker starts from an allowlisted environment (#230)", () => {
+  it("the dispatcher's secrets never reach the worker, and the kind's/slot's own variables do", async () => {
+    // the dispatcher's environment holds the secrets that were printed by `env` in a slot
+    const secretEnv: NodeJS.ProcessEnv = {
+      ...env,
+      AS_TOKEN: "syt_AS_SENTINEL", HS_TOKEN: "hs_SENTINEL", GH_APP_PRIVATE_KEY_PATH: "/secret/key.pem",
+      OLLAMA_API_KEY: "ollama_SENTINEL", COMMAND_CODE_API_KEY: "cc_SENTINEL", OPENCODE_GO_API_KEY: "og_SENTINEL",
+      CLAUDE_CODE_MESSAGING_TOKEN: "ccmt_SENTINEL", PATH: "/usr/bin:/bin",
+    };
+    const w = parseWorkers(`
+[kind.envdump]
+command = ["sh", "-c", "env | sort"]
+[kind.envdump.env]
+KIND_OWN = "kind-value"
+`);
+    const t = new FakeTmux();
+    const d: MainDeps = { run: t.run, workers: () => w };
+    const r = await main(["spawn", "envdump", "--name", "e1", "--cwd", dir], secretEnv, d);
+    expect(r.code).toBe(0);
+    await t.finished("e1");
+    const out = readFileSync(join(dir, "state/e1/log"), "utf8");
+    for (const s of ["syt_AS_SENTINEL", "hs_SENTINEL", "/secret/key.pem", "ollama_SENTINEL", "cc_SENTINEL", "og_SENTINEL", "ccmt_SENTINEL"]) {
+      expect(out, s).not.toContain(s);
+    }
+    expect(out).toContain("KIND_OWN=kind-value");
+    expect(out).toContain("HOME=");
+  });
+
+  it("a tmux server started with the secrets does not pass them on either (env -i)", async () => {
+    const w = parseWorkers(`[kind.envdump]\ncommand = ["sh", "-c", "env | sort"]\n`);
+    const t = new FakeTmux({ inherit: { AS_TOKEN: "syt_AS_SENTINEL", HS_TOKEN: "hs_SENTINEL" } });
+    const d: MainDeps = { run: t.run, workers: () => w };
+    await main(["spawn", "envdump", "--name", "e2", "--cwd", dir], { ...env, AS_TOKEN: "syt_AS_SENTINEL", HS_TOKEN: "hs_SENTINEL" }, d);
+    await t.finished("e2");
+    const out = readFileSync(join(dir, "state/e2/log"), "utf8");
+    expect(out).not.toContain("syt_AS_SENTINEL");
+    expect(out).not.toContain("hs_SENTINEL");
+  });
+});

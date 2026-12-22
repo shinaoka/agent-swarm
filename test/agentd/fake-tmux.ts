@@ -11,6 +11,13 @@ export class FakeTmux {
   sessions = new Map<string, Sess>();
   calls: string[][] = [];
   noServer = false;
+  /**
+   * #230: what the tmux *server* holds in its environment (a real server started from the dispatcher's shell keeps its
+   * variables and gives them to every session). The session's wrapper must scrub them (`env -i`).
+   */
+  inherit: NodeJS.ProcessEnv;
+
+  constructor(o: { inherit?: NodeJS.ProcessEnv } = {}) { this.inherit = o.inherit ?? {}; }
 
   run: Run = async (_cmd, argv, o) => {
     const args = argv.slice(4); // drop -L agentd -f <conf>
@@ -38,7 +45,7 @@ export class FakeTmux {
         if (this.sessions.has(name)) return bad(`duplicate session: ${name}`);
         const script = rest[rest.length - 1];
         const s: Sess = { kind: "", created: 1_700_000_000, script, cwd: flag("-c"), typed: [], screen: "" };
-        const child = spawn("sh", ["-c", script], { cwd: s.cwd, stdio: ["ignore", "pipe", "ignore"] });
+        const child = spawn("sh", ["-c", script], { cwd: s.cwd, stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, ...this.inherit } });
         child.stdout!.on("data", (b) => { s.screen += b; if (s.pipe) pipeInto(s.pipe, String(b)); });
         s.child = child;
         s.done = new Promise((res) => child.on("close", (code) => { s.status = code ?? 143; res(s.status); }));

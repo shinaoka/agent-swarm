@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, copyFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync, copyFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { dirname, join, resolve, sep } from "node:path";
@@ -213,6 +213,14 @@ ANONYMOUS=0
 if [ -n "$owner" ]; then
   GH_TOKEN=$(token_of "$owner" || true)
   if [ -n "$GH_TOKEN" ]; then
+    # #232: a freshly minted token GitHub rejects (401) is not a permissions problem. One rate_limit call tells the
+    # difference once, and a 401 writes one actionable line naming the token file; the command itself still runs.
+    if [ -z "\${GH_TOKEN_CHECKED:-}" ]; then
+      rl=$(GH_TOKEN="$GH_TOKEN" "$real" api rate_limit 2>&1 >/dev/null || true)
+      case "$rl" in *"Bad credentials"*|*"HTTP 401"*)
+        printf 'gh: the App token for %s in this slot is rejected by GitHub (401 Bad credentials) although the file is present. This is not a permissions problem and not a login problem: report it to your lead (the dispatcher mints these tokens) and do not retry it in a loop.\n' "$owner" >&2 ;;
+      esac
+    fi
     GITHUB_TOKEN=$GH_TOKEN; export GH_TOKEN GITHUB_TOKEN
   else
     # #228: the App is installed on our own repositories only, and a worker still needs public data from third-party
@@ -727,6 +735,10 @@ export function prepareSlot(i: PrepareInput): PrepareResult {
       const tmp = join(slotTokens, `.${f}.${process.pid}.tmp`);
       writeFileSync(tmp, readFileSync(join(from, f)), { mode: 0o600 });
       chmodSync(tmp, 0o600);
+      // #232: the copy keeps the **source's** mtime. The slot's `gh` decides freshness with `find -mmin -55`, and a copy
+      // stamped "now" made a token minted 50 minutes ago look fresh until it expired under the worker (401 Bad credentials
+      // with a file dated minutes ago).
+      try { const st = statSync(join(from, f)); utimesSync(tmp, st.atime, st.mtime); } catch { /* keep the copy's time */ }
       renameSync(tmp, join(slotTokens, f));
     }
   } catch { /* no tokens on this host yet: the wrapper fails closed until agentd tokens plants them */ }

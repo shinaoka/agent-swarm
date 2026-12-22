@@ -1961,6 +1961,22 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
           if (a.to) {
             const s = ledger.setState(a.step, a.to as any, { actor, reason: a.reason, waiting_on: a.waiting_on, until: a.until, review_at: a.review_at, question: a.question, evidence: a.evidence });
             out.push(`${s.id} is now ${s.state}`);
+            // #231: a question the owner must answer is posted to the owner's room by the program, not left to a separate
+            // message that may never be written. The event id is recorded on the step, and the patrol reports a question
+            // that never reached #sir (or went unanswered) instead of leaving it silently in the ledger.
+            if (s.state === "needs_owner" && s.question && ctx.matrix) {
+              const room = ctx.cfg.project.matrix.ownerRoom;
+              const body = `lead ${actor.replace(/^lead:/, "")} needs your decision on ${s.id} (${s.plan}): ${s.question}\n\nWhen you answer, the lead records it and moves the step on.`;
+              try {
+                const sent = await ctx.matrix.send({ roomId: room, body, mentions: [ctx.cfg.project.matrix.ownerId] });
+                ledger.recordQuestion(s.id, { event: sent.eventId, at: ctx.clock().toISOString() }, actor);
+                out.push(`question posted to the owner (${sent.eventId})`);
+              } catch (e) {
+                const why = (e as Error).message.slice(0, 200);
+                ledger.recordQuestion(s.id, { at: ctx.clock().toISOString(), error: why }, actor);
+                out.push(`question NOT posted (${why}): the owner has not seen it`);
+              }
+            }
             // #224: a closed step takes its work with it (its open request and its worker), so a dropped step cannot start
             // a worker and a running one cannot open another PR for it.
             if (s.state === "dropped" || s.state === "done") out.push(...(await stopWorkOnClosedStep(s, s.state)));

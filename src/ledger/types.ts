@@ -42,6 +42,10 @@ export interface Step {
   parked?: { reason: string; review_at: string };
   dropped?: { reason: string };
   question?: string;
+  /** #231: the #sir message that carried this question to the owner (the program posts it when the step goes needs_owner). */
+  question_event?: string;
+  /** #231: when the question was posted, so the patrol can age it. */
+  question_at?: string;
   /** The step this one serves: an id of this ledger, or `<scope>:<id>` for another agent's ledger (`sa:p1.2`). */
   parent?: string;
   /** The resource it ties up; two steps on one lane are not active at once. */
@@ -121,6 +125,8 @@ export type LedgerEvent = Base &
     /** Phase-1 `waiting` events carry `waiting_on` and `until`; the reducer reads both. */
     | { type: "state_changed"; step: string; to: StepState; reason?: string; waiting?: { on: string; until: string }; waiting_on?: string; until?: string; review_at?: string; question?: string }
     | { type: "handle_set"; step: string; handle: Handle }
+    /** #231: the question of a `needs_owner` step was posted to #sir (or could not be). */
+    | { type: "question_asked"; step: string; event?: string; at: string; error?: string }
     /** A migrated (kind-less) step is given its kind, once. */
     | { type: "kind_set"; step: string; kind: string }
     | { type: "artifact_added"; step: string; artifact: Artifact }

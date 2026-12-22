@@ -1040,3 +1040,34 @@ describe("the runner's Matrix token is not in the slot (#227)", () => {
     expect(env.RUNNER_TOKEN_FILE).toBeUndefined(); // removed so the CLI it starts never sees it
   });
 });
+
+
+describe("a rejected App token is named at the shim (#232)", () => {
+  it("a 401 from the token check prints one actionable line and still runs the command", () => {
+    const dir = mkdtempSync(join(tmpdir(), "slotgh401-"));
+    const bin = join(dir, ".agent", "bin"), fake = join(dir, "fake"), home = join(dir, ".agent", "home");
+    mkdirSync(bin, { recursive: true }); mkdirSync(fake, { recursive: true }); mkdirSync(join(home, ".config", "agent-swarm"), { recursive: true });
+    writeFileSync(join(bin, "gh"), GH_WRAPPER, { mode: 0o755 });
+    writeFileSync(join(home, ".config", "agent-swarm", "gh-app-token-org"), "ghs_fresh123\n", { mode: 0o600 });
+    writeFileSync(join(fake, "gh"), "#!/bin/sh\ncase \"$*\" in 'api rate_limit') echo 'gh: Bad credentials (HTTP 401)' >&2; exit 1 ;; esac\necho \"REAL $*\"\n", { mode: 0o755 });
+    const r = spawnSync("/bin/sh", [join(bin, "gh"), "pr", "view", "1", "-R", "org/repo"], { env: { PATH: `${fake}:/usr/bin:/bin`, HOME: home }, encoding: "utf8" });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain("REAL pr view 1 -R org/repo"); // the command still runs
+    expect(r.stderr).toMatch(/App token for org in this slot is rejected by GitHub \(401 Bad credentials\)/);
+    expect(r.stderr).toMatch(/not a permissions problem/);
+    expect(r.stderr).toMatch(/report it to your lead/);
+  });
+
+  it("the slot's token copy keeps the mint time, so an old token does not look fresh (#232)", () => {
+    // a token file minted 50 minutes ago on the host
+    mkdirSync(join(home, ".config", "agent-swarm"), { recursive: true });
+    const hostToken = join(home, ".config", "agent-swarm", "gh-app-token-org");
+    writeFileSync(hostToken, "ghs_old_but_valid\n", { mode: 0o600 });
+    const minted = new Date(Date.now() - 50 * 60_000);
+    utimesSync(hostToken, minted, minted);
+    prep();
+    const copy = join(root, "s1", ".agent", "home", ".config", "agent-swarm", "gh-app-token-org");
+    const age = (Date.now() - statSync(copy).mtimeMs) / 60_000;
+    expect(age).toBeGreaterThan(45); // the copy carries the mint's age, not "now"
+  });
+});

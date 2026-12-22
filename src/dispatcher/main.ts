@@ -98,9 +98,14 @@ export async function dispatcherMain(o: { configDir: string; stateDir?: string; 
     if (!creds) return;
     const tokens: Record<string, string> = {};
     for (const owner of appOwners) {
-      try { const t = await installationToken(creds, owner); if (t) { tokens[owner] = t; setOwnerToken(owner, t); } } catch (e) { console.error(`[dispatcher] GitHub App: ${owner}: ${(e as Error).message.slice(0, 120)}`); }
+      try { const t = await installationToken(creds, owner); if (t) { tokens[owner] = t; setOwnerToken(owner, t); } }
+      catch (e) {
+        // #232: a failed mint must not overwrite the token already on the hosts (it is not in `tokens`, so the files keep
+        // their last good value) — say so, with the reason, so a 401 has a trail on the dispatcher side.
+        console.error(`[dispatcher] GitHub App: ${owner}: mint failed (${(e as Error).message.slice(0, 160)}); the hosts keep their previous token, which expires an hour after its own mint`);
+      }
     }
-    if (!Object.keys(tokens).length) return;
+    if (!Object.keys(tokens).length) { console.error("[dispatcher] GitHub App: no installation token was minted this round; nothing was pushed"); return; }
     for (const m of Object.keys(cfg.machines)) {
       await agentd.putTokens?.(m, tokens).catch((e) => console.error(`[dispatcher] tokens on ${m}: ${(e as Error).message.slice(0, 120)}`));
     }

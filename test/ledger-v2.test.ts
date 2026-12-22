@@ -18,7 +18,7 @@ import { loadConfig } from "../src/config.js";
 import { FakeGh, FakeMatrix, makeConfigDir, pr, tmp } from "./helpers.js";
 
 const T0 = new Date("2026-03-01T00:00:00Z");
-const TH = { activeSilentHours: 6, prReadyHours: 6, ciRedHours: 1, instructionMinutes: 10 };
+const TH = { activeSilentHours: 6, prReadyHours: 6, ciRedHours: 1, instructionMinutes: 10, questionHours: 3 };
 const prStep = (o: Partial<StepInput> = {}): StepInput => ({ title: "a PR", kind: "pr", handle: { repo: "org/repo", pr: 1 }, ...o });
 
 function world(gh = new FakeGh(), extra: Partial<World> = {}): World {

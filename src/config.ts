@@ -127,7 +127,7 @@ export interface ProjectConfig {
   /** Hand over when the context reaches this fraction of the model's window. */
   handoverFraction: number;
   idleMinutes: number;
-  stall: { activeSilentHours: number; prReadyHours: number; ciRedHours: number; instructionMinutes: number; parkMaxDays?: number; instructionStaleHours?: number };
+  stall: { activeSilentHours: number; prReadyHours: number; ciRedHours: number; instructionMinutes: number; parkMaxDays?: number; instructionStaleHours?: number; /** #231: how long a `needs_owner` question may wait before the patrol reports it. */ questionHours: number };
   /** Logins counted as `member` by github-patrol. Empty: the repository owner. */
   /** The bot is the deployment's own GitHub App login (the App slug, without `[bot]`): its PRs are the swarm's own. */
   github: { members: string[]; /** The owner's GitHub login: a PR by anyone else is the owner's to merge. */ owner?: string; bot?: string; /** Logins whose verdict comments count (#189): default the App (bot/slug[bot]); an empty list means the App alone. */ verdictAuthors?: string[] };
@@ -433,6 +433,8 @@ export function parseProject(text: string): ProjectConfig {
       instructionMinutes: t.stall?.instruction_minutes ?? 10,
       // #187: older than this, an open instruction is flagged stale in the context and a relay of it is re-checked.
       instructionStaleHours: t.stall?.instruction_stale_hours ?? 24,
+      // #231: a question to the owner that has waited this long is reported (never delivered, unanswered, or settled).
+      questionHours: t.stall?.question_hours ?? 3,
     },
     github: { members: parseMembers(t.github?.members), ...(typeof t.github?.owner === "string" && t.github.owner ? { owner: t.github.owner } : {}), ...(typeof t.github?.bot === "string" && t.github.bot ? { bot: t.github.bot } : {}), ...(Array.isArray(t.github?.verdict_authors) ? { verdictAuthors: (t.github!.verdict_authors as unknown[]).filter((x): x is string => typeof x === "string" && x.trim() !== "").map((x) => x.trim()) } : {}) },
     digestCron: t.digest?.schedule ?? "0 8 * * *",

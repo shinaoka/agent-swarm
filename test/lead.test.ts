@@ -210,7 +210,7 @@ describe("what reaches a lead", () => {
     expect(d.ledger.steps().map((s) => [s.title, s.owner, s.requested_by, s.notes])).toEqual([["org/repo: expose X", "lead:demo", { from: "@worker1:x", event: "$r1" }, "requested by @worker1:x: I need X"]]);
     expect(d.ledger.events().find((e: any) => e.type === "step_added")).toMatchObject({ actor: "program" });
     const w = { gh: new FakeGh(), packages: { published: async () => false }, gate: async () => 1 };
-    const th = { activeSilentHours: 6, prReadyHours: 6, ciRedHours: 1, instructionMinutes: 10 };
+    const th = { activeSilentHours: 6, prReadyHours: 6, ciRedHours: 1, instructionMinutes: 10, questionHours: 3 };
     const t0 = Date.now();
     await stallCheck(d.ledger, w, new Memory(tmp()), th, new Date(t0)); // announced ready
     const rep = await stallCheck(d.ledger, w, new Memory(tmp()), th, new Date(t0 + 30 * 60_000));

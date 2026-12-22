@@ -7,7 +7,7 @@ import { Memory } from "../src/memory.js";
 import { stallCheck } from "../src/ledger/stall.js";
 
 const T0 = new Date("2026-12-08T08:00:00Z");
-const TH = { activeSilentHours: 6, prReadyHours: 6, ciRedHours: 1, instructionMinutes: 10 };
+const TH = { activeSilentHours: 6, prReadyHours: 6, ciRedHours: 1, instructionMinutes: 10, questionHours: 3 };
 const tmp = () => mkdtempSync(join(tmpdir(), "stall-"));
 
 describe("a red non-required check is not a stall (#80)", () => {

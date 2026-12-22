@@ -13,7 +13,9 @@ export interface StallItem {
     /** The step's PR is merged and this ledger has no record of making the merge (#101). */
     | "merged_outside"
     /** A checkable condition lacks what it needs to settle from the world (#203): the handle is incomplete. */
-    | "condition_incomplete";
+    | "condition_incomplete"
+    /** #231: a `needs_owner` question that never reached #sir, or has waited unanswered, or is already settled. */
+    | "owner_question";
   /** step id, or the instruction's event id */
   id: string;
   /** the thread to wake, when known */
@@ -153,6 +155,35 @@ export async function stallCheck(
       }
       stalled.push({ kind: "ready_not_started", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: ready since ${s.updated}, never started` });
     }
+  }
+
+  // #231: a question that waits on the owner. An hour-based threshold keeps a fresh question quiet; the patrol says which
+  // kind of problem it is: never delivered (no #sir event), unanswered, or settled already (the label it asks for is there).
+  for (const s of ledger.steps()) {
+    if (s.state !== "needs_owner") continue;
+    const since = Date.parse(s.question_at ?? s.updated) || 0;
+    const age = t - since;
+    if (age < th.questionHours * HOUR) continue;
+    const hours = Math.floor(age / HOUR);
+    if (!s.question_event) {
+      stalled.push({ kind: "owner_question", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: needs the owner's answer and the question was never delivered to #sir (${hours}h): ${String(s.question ?? "").slice(0, 160)} — post it in #sir (matrix_send to the owner room) and record it, or move the step on` });
+      continue;
+    }
+    // The common case in the ledger: a question asking for a label that the issue already carries (ai-ready on
+    // tenferro-rs#3183). Re-read the artifact before asking again; a met condition means the step is settled.
+    const wantReady = /ai-ready/i.test(s.question ?? "");
+    const key = stepKey(s);
+    if (wantReady && key) {
+      const [repo, n] = [key.slice(0, key.lastIndexOf("#")), Number(key.slice(key.lastIndexOf("#") + 1))];
+      try {
+        const i = await world.gh.issue(repo, n).catch(() => undefined);
+        if (i?.labels?.some((l) => String(l).toLowerCase() === "ai-ready")) {
+          stalled.push({ kind: "owner_question", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: SETTLED — the question asks for ai-ready on ${repo}#${n}, which already carries it (${hours}h in needs_owner): move the step on (the answer is in the issue)` });
+          continue;
+        }
+      } catch { /* an unreadable artifact does not settle the step */ }
+    }
+    stalled.push({ kind: "owner_question", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: needs the owner's answer for ${hours}h (asked in #sir as ${s.question_event}): ${String(s.question ?? "").slice(0, 160)} — if it is still open, say what the step waits on and when it is looked at again; if the world already answered it, move the step on` });
   }
 
   for (const i of memory.instructions()) {

@@ -6,7 +6,7 @@ import { buildDigest } from "../src/ledger/digest.js";
 import { Memory } from "../src/memory.js";
 import { FakeGh, issue, pr, tmp } from "./helpers.js";
 
-const TH = { activeSilentHours: 6, prReadyHours: 6, ciRedHours: 1, instructionMinutes: 10 };
+const TH = { activeSilentHours: 6, prReadyHours: 6, ciRedHours: 1, instructionMinutes: 10, questionHours: 3 };
 const at = (s: string) => new Date(s);
 
 function setup() {

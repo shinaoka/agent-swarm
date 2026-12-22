@@ -273,6 +273,8 @@ export class LedgerView {
         break;
       case "kind_set": touch(e.step, (s) => { s.kind = e.kind; }); break;
       case "handle_set": touch(e.step, (s) => { s.handle = { ...s.handle, ...e.handle }; }); break;
+      // #231: the question went to the owner in #sir (or the send failed and the step stays undelivered).
+      case "question_asked": touch(e.step, (s) => { if (e.event) { s.question_event = e.event; s.question_at = e.at; } else { delete s.question_event; delete s.question_at; } }); break;
       case "artifact_added": touch(e.step, (s) => { s.artifacts = [...s.artifacts, e.artifact]; }); break;
       case "step_edited": touch(e.step, (s) => { const { extra, ...f } = e.fields; Object.assign(s, f); if (extra) s.extra = { ...s.extra, ...extra }; }); break;
       case "link_added": touch(e.step, (s) => { if (!s.links.includes(e.link)) s.links.push(e.link); }); break;
@@ -723,6 +725,16 @@ export class Ledger extends LedgerView {
   clearFlag(planId: string, ownerEvent: string): void {
     if (!this.isOwnerEvent(ownerEvent)) throw new LedgerError("clearing the flag needs the owner's Matrix event id");
     this.emit({ type: "plan_unflagged", plan: planId, actor: "owner", evidence: ownerEvent });
+  }
+
+  /**
+   * #231: record that a `needs_owner` step's question reached the owner (or that it did not). The event id is what the
+   * patrol checks: a step with none is a question that was never delivered.
+   */
+  recordQuestion(stepId: string, r: { event?: string; at: string; error?: string }, actor: Actor): void {
+    const s = this.step(stepId);
+    if (!s) throw new LedgerError(`no such step: ${stepId}`);
+    this.emit({ type: "question_asked", step: stepId, ...(r.event ? { event: r.event } : {}), at: r.at, ...(r.error ? { error: r.error } : {}), actor } as NewEvent);
   }
 
   addLink(stepId: string, link: string, actor: Actor): void {

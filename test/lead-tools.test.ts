@@ -1598,3 +1598,28 @@ describe("the merge refusal can be diagnosed: protection, rulesets and commit st
     expect(bad).toMatch(/not evidence that no rule applies/);
   });
 });
+
+
+describe("a needs_owner question is posted to the owner by the program (#231)", () => {
+  it("task_update to needs_owner sends exactly one owner-room message and records its event id", async () => {
+    const ctx = leadCtx();
+    ctx.ledger.createPlan({ title: "work", steps: [{ title: "merge or wait", done_when: { type: "pr_merged", repo: "org/repo-a", pr: 12 } }] }, "lead:demo");
+    const out = String((await callTool(ctx, "task_update", { step: "p1.1", to: "needs_owner", question: "merge the partial result, or wait for GPU evidence?" })).content?.[0]?.text ?? "");
+    expect(out).toMatch(/question posted to the owner \(\$sent1\)/);
+    const sent = (ctx.matrix as any).sent;
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ roomId: "!owner:x", mentions: ["@owner:x"] });
+    expect(sent[0].body).toContain("needs your decision on p1.1");
+    expect(sent[0].body).toContain("merge the partial result");
+    expect(ctx.ledger.step("p1.1")!.question_event).toBe("$sent1");
+  });
+
+  it("a failed send leaves the question undelivered and says so", async () => {
+    const ctx = leadCtx();
+    ctx.ledger.createPlan({ title: "work", steps: [{ title: "s", done_when: { type: "pr_merged", repo: "org/repo-a", pr: 1 } }] }, "lead:demo");
+    (ctx.matrix as any).send = async () => { throw new Error("matrix down"); };
+    const out = String((await callTool(ctx, "task_update", { step: "p1.1", to: "needs_owner", question: "which scope?" })).content?.[0]?.text ?? "");
+    expect(out).toMatch(/question NOT posted \(matrix down\)/);
+    expect(ctx.ledger.step("p1.1")!.question_event).toBeUndefined();
+  });
+});
