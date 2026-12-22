@@ -371,11 +371,11 @@ describe("shared facts", () => {
 describe("runner config", () => {
   const good = JSON.stringify({ homeserver: "https://h.example", user_id: "@w1:test", access_token: "secret", room_id: "!r:test", thread_root: "$t", lead: "@lead:test", allowed_senders: ["@lead:test"] });
 
-  it("is written to <slot>/.agent/runner.json with mode 0600, and a re-prepare does not count it as work", () => {
+  it("is written to <slot>/.agent/runner.json (runtime data, 0644; the token is elsewhere, #227), and a re-prepare does not count it as work", () => {
     prep({ runner: good });
     const f = join(root, "s1", ".agent", "runner.json");
     expect(readFileSync(f, "utf8")).toBe(good + "\n");
-    expect(statSync(f).mode & 0o777).toBe(0o600);
+    expect(statSync(f).mode & 0o777).toBe(0o644);
     expect(readFileSync(join(root, "s1", "AGENTS.md"), "utf8")).toContain("final answer of every turn is posted to your lead");
     expect(prep({ runner: good }).archived).toBeUndefined();
   });
@@ -390,11 +390,14 @@ describe("runner config", () => {
   const env = () => ({ HOME: home, AGENTD_STATE: join(tmp, "st"), AGENTD_GIT_BASE: origins });
   const noWorkers = () => ({});
 
-  it("agentd prepare --runner-config-stdin reads the config from standard input and writes the file with mode 0600; a bad one is refused (exit 2) before anything is touched", async () => {
+  it("agentd prepare --runner-config-stdin reads the config from standard input and writes the file (0644; the token goes to the state dir); a bad one is refused (exit 2) before anything is touched", async () => {
     const r = await main(["prepare", "s1", "--repos", "org/repo-a", "--runner-config-stdin"], env(), { workers: noWorkers, stdin: () => good });
     expect(r.code).toBe(0);
-    expect(statSync(join(root, "s1", ".agent", "runner.json")).mode & 0o777).toBe(0o600);
-    expect(readFileSync(join(root, "s1", ".agent", "runner.json"), "utf8")).toBe(good + "\n");
+    expect(statSync(join(root, "s1", ".agent", "runner.json")).mode & 0o777).toBe(0o644);
+    // #227: the token is outside the slot, in agentd's state dir (AGENTD_STATE), 0600
+    const secret = join(join(tmp, "st"), "secrets", "s1.json");
+    expect(JSON.parse(readFileSync(secret, "utf8"))).toEqual({ access_token: "secret" });
+    expect(JSON.parse(readFileSync(join(root, "s1", ".agent", "runner.json"), "utf8"))).toEqual(JSON.parse(good.replace(/,?"access_token":"secret"/, "")));
     for (const bad of ["", "not json", good.replace('"lead"', '"lead_"')]) {
       const r2 = await main(["prepare", "s2", "--repos", "org/repo-a", "--runner-config-stdin"], env(), { workers: noWorkers, stdin: () => bad });
       expect(r2.code).toBe(2);
@@ -408,8 +411,10 @@ describe("runner config", () => {
     const r = await main(["serve-ssh"], { ...env(), SSH_ORIGINAL_COMMAND: line }, { workers: noWorkers, stdin: () => good });
     expect(r.code).toBe(0);
     expect(JSON.parse(r.stdout)).toMatchObject({ slot: "s3" });
-    expect(statSync(join(root, "s3", ".agent", "runner.json")).mode & 0o777).toBe(0o600);
-    expect(JSON.parse(readFileSync(join(root, "s3", ".agent", "runner.json"), "utf8")).access_token).toBe("secret");
+    expect(statSync(join(root, "s3", ".agent", "runner.json")).mode & 0o777).toBe(0o644);
+    // #227: no token in the slot's config; it is in the state dir's secrets
+    expect(JSON.parse(readFileSync(join(root, "s3", ".agent", "runner.json"), "utf8")).access_token).toBeUndefined();
+    expect(JSON.parse(readFileSync(join(join(tmp, "st"), "secrets", "s3.json"), "utf8")).access_token).toBe("secret");
   });
 
   it("without the flag, standard input is not read at all", async () => {
@@ -704,11 +709,15 @@ describe("the slot's gh uses the App token for the repository's owner (#166)", (
     // an hour-old file is stale (the dispatcher refreshes every 20 minutes)
     const stale = runWith(["pr", "view", "1", "-R", "org/repo"], "ghs_old123", 61);
     expect(stale.out).not.toContain("ghs_old123");
-    // #196: an owner with no token file is refused with a plain message, never handed to the host's personal login
+    // #228: an owner the App is not installed on gets an anonymous read of public data (never the host's personal login),
+    // and the slot says which happened
     const none = runWith(["pr", "view", "1", "-R", "other/repo"], "ghs_fresh123");
-    expect(none.out).toBe("");
-    expect(none.err).toMatch(/no usable GitHub App installation token for other in this slot/);
+    expect(none.out).toContain("TOKEN=none REAL pr view 1 -R other/repo");
     expect(none.err).not.toContain("To get started with GitHub CLI");
+    // a command that is not a public read is still refused with the plain token message
+    const write = runWith(["pr", "create", "-R", "other/repo", "--title", "t", "--body", "b"], "ghs_fresh123");
+    expect(write.out).toBe("");
+    expect(write.err).toMatch(/no usable GitHub App installation token for other in this slot/);
   });
 });
 
@@ -751,12 +760,16 @@ describe("the slot has its own HOME and credentials, never the owner's gh login 
     expect(out).toContain(`HOME=${slotHome()}`);
     expect(out).toContain("TOKEN=ghs_abc123");
     expect(out).toContain(`CFG=${join(slotHome(), ".config", "gh")}`);
-    // a stale token: the wrapper refuses with a plain message and passes no token (nothing from the inherited environment
-    // or the owner's login is used; gh's generic "not logged in" never appears because gh is not run)
+    // a stale token: the wrapper passes no token (nothing from the inherited environment or the owner's login is used) and
+    // says it is running the read anonymously (#228); a command that is not a public read is refused instead (`pr create`
+    // is checked in the #166 block).
     utimesSync(join(slotHome(), ".config", "agent-swarm", "gh-app-token-org"), new Date(0), new Date(0));
     const stale = spawnSync("/bin/sh", [wrapper, "pr", "list", "-R", "org/repo"], { env, encoding: "utf8" });
-    expect(stale.stdout).toBe("");
-    expect(stale.stderr).toContain("no usable GitHub App installation token for org");
+    // the inherited personal token is not passed on: the read runs anonymously (#228) and stays in the slot's HOME
+    expect(stale.stdout).toContain(`HOME=${slotHome()}`);
+    expect(stale.stdout).not.toContain("inherited-personal");
+    expect(stale.stdout).toContain(`CFG=${join(slotHome(), ".config", "gh")}`);
+    expect(stale.stderr).toContain("no GitHub App installation for org in this slot");
     expect(stale.stderr).not.toContain("To get started with GitHub CLI");
   });
   it("the git credential helper returns the App token for the repository's owner and nothing for another host or a stale token", () => {
@@ -850,14 +863,19 @@ describe("the slot gh says plainly when its App token is absent, and gh auth wor
     return { out: String(r.stdout ?? ""), err: String(r.stderr ?? "") };
   };
 
-  it("an empty, malformed or stale token file is named as such — not gh's 'not logged in' text", () => {
+  it("an empty, malformed or stale token file is named — a read runs anonymously (#228), a write is refused", () => {
     const empty = runSlot(["pr", "view", "1", "-R", "org/repo"], { org: "\n" });
-    expect(empty.out).toBe("");
-    expect(empty.err).toMatch(/no usable GitHub App installation token for org in this slot \(missing, stale or malformed\)/);
-    expect(empty.err).toMatch(/not a login problem/);
+    expect(empty.out).toContain("TOKEN=none REAL pr view 1 -R org/repo");
+    expect(empty.err).toMatch(/no GitHub App installation for org in this slot/);
     expect(empty.err).not.toContain("To get started with GitHub CLI");
     const bad = runSlot(["pr", "view", "1", "-R", "org/repo"], { org: "not-a-token\n" });
-    expect(bad.err).toMatch(/no usable GitHub App installation token for org/);
+    expect(bad.out).toContain("TOKEN=none");
+    expect(bad.err).toMatch(/no GitHub App installation for org in this slot/);
+    // a command that is not a public read: the plain token message, and gh is not run
+    const write = runSlot(["pr", "create", "-R", "org/repo", "--title", "t", "--body", "b"], { org: "\n" });
+    expect(write.out).toBe("");
+    expect(write.err).toMatch(/no usable GitHub App installation token for org in this slot \(missing, stale or malformed\)/);
+    expect(write.err).toMatch(/not a login problem/);
   });
 
   it("gh auth status shows the slot token, gh auth setup-git is a no-op, gh auth login is refused", () => {
@@ -938,5 +956,87 @@ describe("the step-PR guard's jq filter (#225)", () => {
   it("names the PR whose branch slug or body names the step", () => {
     expect(jq([{ number: 3306, title: "t", headRefName: "ci/p833-4-ref-aware-gpu-crates", body: "" }], "p833.4")).toBe("#3306 (ci/p833-4-ref-aware-gpu-crates)");
     expect(jq([{ number: 3307, title: "p833.4 GPU fix", headRefName: "other", body: "Step p833.4" }], "p833.4")).toBe("#3307 (other)");
+  });
+});
+
+
+describe("the slot's gh allows public reads without an App token (#228)", () => {
+  /** A slot with the real wrapper and a fake `gh` behind it; returns a runner for commands. */
+  const slot = () => {
+    const dir = mkdtempSync(join(tmpdir(), "slotgh-anon-"));
+    const bin = join(dir, ".agent", "bin");
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(join(dir, ".agent", "home"), { recursive: true });
+    writeFileSync(join(bin, "gh"), GH_WRAPPER, { mode: 0o755 });
+    const realDir = join(dir, "realbin");
+    mkdirSync(realDir);
+    const log = join(dir, "calls.log");
+    writeFileSync(join(realDir, "gh"), `#!/bin/sh\nprintf 'CALL %s\\n' "$*" >> "${log}"\nprintf 'TOKEN %s\\n' "\${GH_TOKEN:-none}" >> "${log}"\nexit 0\n`, { mode: 0o755 });
+    const run = (args: string[]) => {
+      const r = spawnSync(join(bin, "gh"), args, {
+        encoding: "utf8",
+        env: { PATH: `${realDir}:/usr/bin:/bin`, HOME: join(dir, ".agent", "home") },
+      });
+      return { status: r.status, out: `${r.stdout}${r.stderr}` };
+    };
+    const calls = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean) : []);
+    return { run, calls };
+  };
+
+  it("runs a third-party release download and a GET api call anonymously", () => {
+    const { run, calls } = slot();
+    expect(run(["release", "download", "-R", "rhysd/actionlint", "-p", "x"]).status).toBe(0);
+    expect(run(["api", "repos/rhysd/actionlint/releases/latest"]).status).toBe(0);
+    expect(run(["repo", "view", "-R", "rhysd/actionlint"]).status).toBe(0);
+    const log = calls();
+    expect(log.filter((l) => l.startsWith("CALL"))).toEqual([
+      "CALL release download -R rhysd/actionlint -p x",
+      "CALL api repos/rhysd/actionlint/releases/latest",
+      "CALL repo view -R rhysd/actionlint",
+    ]);
+    // no token was invented: the real gh ran without GH_TOKEN
+    expect(log.filter((l) => l.startsWith("TOKEN"))).toEqual(["TOKEN none", "TOKEN none", "TOKEN none"]);
+  });
+
+  it("refuses a write outside the installation, and names the public fallback otherwise", () => {
+    const { run, calls } = slot();
+    const post = run(["api", "-X", "POST", "repos/rhysd/actionlint/issues"]);
+    expect(post.status).toBe(1);
+    expect(post.out).toMatch(/is a write on a repository this slot has no GitHub App token/);
+    expect(calls()).toEqual([]); // the real gh never ran
+    const write = run(["pr", "create", "-R", "rhysd/actionlint", "--title", "t", "--body", "b"]);
+    expect(write.status).toBe(1);
+    expect(write.out).toMatch(/no usable GitHub App installation token for rhysd in this slot/);
+    expect(write.out).toMatch(/not a login problem/);
+  });
+});
+
+
+describe("the runner's Matrix token is not in the slot (#227)", () => {
+  it("writes runner.json without the token and keeps the token in a 0600 file outside the slot", () => {
+    const secrets = mkdtempSync(join(tmpdir(), "secrets-"));
+    const runner = JSON.stringify({ homeserver: "http://hs", user_id: "@s1:x", access_token: "syt_SECRET_VALUE_123", room_id: "!r:x", thread_root: "$t", lead: "@lead:x", allowed_senders: ["@lead:x"], wake_budget: { max: 5, window_seconds: 600 } });
+    prep({ runner, secretsDir: secrets });
+    const cfg = JSON.parse(readFileSync(join(root, "s1", ".agent", "runner.json"), "utf8"));
+    expect(cfg.access_token).toBeUndefined();
+    expect(cfg.homeserver).toBe("http://hs");
+    expect(cfg.room_id).toBe("!r:x");
+    // nothing under the slot carries the token
+    const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => e.isDirectory() ? (e.name === "home" ? [] : walk(join(dir, e.name))) : [join(dir, e.name)]);
+    for (const f of walk(join(root, "s1"))) expect(readFileSync(f, "utf8"), f).not.toContain("syt_SECRET_VALUE_123");
+    // the secret lives outside, 0600
+    const secretFile = join(secrets, "s1.json");
+    expect(JSON.parse(readFileSync(secretFile, "utf8"))).toEqual({ access_token: "syt_SECRET_VALUE_123" });
+    expect(statSync(secretFile).mode & 0o777).toBe(0o600);
+  });
+
+  it("the runner reads the token from RUNNER_TOKEN_FILE when runner.json has none", async () => {
+    const { loadRunnerConfig } = await import("../../src/runner/config.js");
+    const secrets = mkdtempSync(join(tmpdir(), "secrets2-"));
+    prep({ runner: JSON.stringify({ homeserver: "http://hs", user_id: "@s1:x", access_token: "syt_OTHER_456", room_id: "!r:x", thread_root: "$t", lead: "@lead:x", allowed_senders: ["@lead:x"], wake_budget: { max: 5, window_seconds: 600 } }), secretsDir: secrets });
+    const env: NodeJS.ProcessEnv = { RUNNER_TOKEN_FILE: join(secrets, "s1.json") };
+    const cfg = loadRunnerConfig(join(root, "s1", ".agent", "runner.json"), env);
+    expect(cfg.accessToken).toBe("syt_OTHER_456");
+    expect(env.RUNNER_TOKEN_FILE).toBeUndefined(); // removed so the CLI it starts never sees it
   });
 });

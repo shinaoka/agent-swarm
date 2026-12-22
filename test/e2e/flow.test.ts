@@ -296,18 +296,21 @@ user = "${LEAD}"
     expect(hs.requests).toContain("POST /_matrix/client/v3/login");
   });
 
-  it("the runner config in the slot has what the dispatcher was given, is private, and the token is in no log of the dispatcher", () => {
+  it("the runner config in the slot has what the dispatcher was given, holds no token (#227), and the token is in no log of the dispatcher", () => {
     const file = join(home, "projects", "workers", "here-w1", ".agent", "runner.json");
     const j = JSON.parse(readFileSync(file, "utf8"));
     const root = hs.messages(WORK).find((e) => /Job here-w1/.test(e.content.body))!.event_id;
-    expect(statSync(file).mode & 0o777).toBe(0o600);
-    expect({ ...j, access_token: "(token)" }).toEqual({
-      homeserver: hs.url, user_id: SLOT, access_token: "(token)", room_id: WORK, thread_root: root, lead: LEAD, allowed_senders: [LEAD, SA], wake_budget: { max: 5, window_seconds: 600 },
+    expect(statSync(file).mode & 0o777).toBe(0o644); // runtime data only
+    expect(j.access_token).toBeUndefined(); // #227: the token is not a file the agent may read
+    expect(j).toEqual({
+      homeserver: hs.url, user_id: SLOT, room_id: WORK, thread_root: root, lead: LEAD, allowed_senders: [LEAD, SA], wake_budget: { max: 5, window_seconds: 600 },
     });
-    expect(hs.tokens.get(j.access_token)).toBe(SLOT);
+    // the token lives in agentd's state dir, outside the slot
+    const secret = JSON.parse(readFileSync(join(home, "state", "secrets", "here-w1.json"), "utf8"));
+    expect(hs.tokens.get(secret.access_token)).toBe(SLOT);
     expect(existsSync(join(home, "projects", "workers", "here-w1", "org"))).toBe(false);
     expect(existsSync(join(home, "projects", "workers", "here-w1", "repo", "flaky.txt"))).toBe(true);
-    expect(readFileSync(join(dispatcherDir, "dispatch.jsonl"), "utf8")).not.toContain(j.access_token);
+    expect(readFileSync(join(dispatcherDir, "dispatch.jsonl"), "utf8")).not.toContain(secret.access_token);
     expect(readFileSync(join(dispatcherDir, "dispatch.jsonl"), "utf8")).not.toContain("Fix the flaky test in org/repo; answer");
     const grants = readJsonl<any>(join(dispatcherDir, "dispatch.jsonl")).filter((l) => l.request === "worker_spawn").map((l) => [l.request, l.outcome]);
     expect(grants).toEqual([["worker_spawn", "granted"]]);

@@ -75,7 +75,7 @@ export interface SharedContext {
 }
 
 /** What a lead may read and write on GitHub: metadata, comments and labels, issues and PRs, tags and releases. No review, no merge, no diff here. */
-export type LeadGithub = Pick<GithubApi, "contributorClass" | "pr" | "issue" | "listOpen" | "comment" | "addLabel" | "assign" | "isOutsideContributor" | "approveRun" | "prEvents" | "commitDate" | "prChecks" | "issueComments" | "releaseGet" | "releasesList" | "protection" | "rerunFailed" | "commitStatuses" | "compare" | "commitParents" | "tagCommit"> & GithubWriter;
+export type LeadGithub = Pick<GithubApi, "contributorClass" | "pr" | "issue" | "listOpen" | "comment" | "addLabel" | "assign" | "isOutsideContributor" | "approveRun" | "prEvents" | "commitDate" | "prChecks" | "issueComments" | "releaseGet" | "releasesList" | "protection" | "rerunFailed" | "commitStatuses" | "compare" | "commitParents" | "tagCommit" | "rulesets"> & GithubWriter;
 /**
  * The narrowed GitHub client a lead's tools get: reads, comments, labels, issues, PRs, tags and releases; no review, no
  * merge. It is built here rather than inline in the lead so its surface can be tested: two tool bugs (#208 repoFile,
@@ -112,6 +112,8 @@ export function leadGithub(gh: GithubApi & GithubReader & GithubWriter & GithubM
     // A required context can be a **commit status** rather than a check run (tensor4all-rs' `verdict at head` is one).
     // Without this the lead's merge gate read the head as "absent" while GitHub showed successes (#111, #120).
     commitStatuses: (r, ref) => gh.commitStatuses?.(r, ref) ?? Promise.resolve([]),
+    // #226: the rulesets are what the branch policy may enforce; a read that fails names its error.
+    rulesets: (r) => (gh as any).rulesets?.(r) ?? Promise.resolve({ repo: r, error: "this program cannot read rulesets", rulesets: [] }),
     issueComments: (r, n) => gh.issueComments?.(r, n) ?? Promise.resolve([]),
     releaseGet: (r, t) => gh.releaseGet?.(r, t) ?? Promise.resolve(undefined),
     releasesList: (r, n) => gh.releasesList?.(r, n) ?? Promise.resolve([]),

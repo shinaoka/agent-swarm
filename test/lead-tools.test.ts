@@ -594,8 +594,10 @@ describe("the gh actions that diagnose a blocked merge", () => {
     const gh = ctx.gh as unknown as FakeGh;
     (gh as any).protection = async () => ({ branch: "main", protected: true, requiredChecks: ["verdict at head"], requiredApprovals: 0, conversationResolution: true, enforceAdmins: false, linearHistory: false, rules: [] });
     (gh as any).rerunFailed = async () => ({ head: "h1", failed: ["body / body"], rerun: ["body / body"] });
-    const p = JSON.parse((await callTool(ctx, "gh", { action: "protection", repo: "org/repo-a" })).content[0].text);
-    expect(p.requiredChecks).toEqual(["verdict at head"]);
+    // #226: the protection read is a readable summary (UNKNOWN when it failed), not a JSON blob
+    const p = (await callTool(ctx, "gh", { action: "protection", repo: "org/repo-a" })).content[0].text;
+    expect(p).toContain("required contexts: verdict at head");
+    expect(p).toContain("protected: yes");
     const r = JSON.parse((await callTool(ctx, "gh", { action: "rerun", repo: "org/repo-a", number: 9 })).content[0].text);
     expect(r.rerun).toEqual(["body / body"]);
   });
@@ -1547,5 +1549,52 @@ describe("implementation goes to sonnet or agy, not to DeepSeek (#owner 2026-12-
     const override = ctxWith();
     await callTool(override, "worker_request", { kind: "pi-evo", repo: "org/repo-a", step: "p1.1", brief: "Implement the fix.", why: "the owner said to use pi for this one" });
     expect(override.ledger.workerRequests().length).toBe(1);
+  });
+});
+
+
+describe("the merge refusal can be diagnosed: protection, rulesets and commit statuses (#226)", () => {
+  it("protection reads UNKNOWN on a 403 and names what to read instead", async () => {
+    const ctx = leadCtx();
+    (ctx.gh as any).protection = async () => ({ branch: "main", requiredChecks: [], requiredApprovals: 0, conversationResolution: false, enforceAdmins: false, linearHistory: false, rules: [], error: "protection read failed: gh api repos/o/r/branches/main/protection gh: Resource not accessible by integration (HTTP 403)" });
+    const out = String((await callTool(ctx, "gh", { action: "protection", repo: "org/repo-a" })).content?.[0]?.text ?? "");
+    expect(out).toMatch(/protection: UNKNOWN/);
+    expect(out).toMatch(/does not mean the branch has no requirements/);
+    expect(out).toMatch(/action=rulesets/);
+  });
+
+  it("statuses reads the commit statuses on the head, including an absent `verdict at head`", async () => {
+    const ctx = leadCtx();
+    const gh = ctx.gh as any;
+    gh.prs.set(9, { number: 9, headSha: "c99e9671aaaa", state: "open", labels: [], reviewDecision: "", checks: "success", author: "a", title: "t", url: "u", draft: false, comments: 0, updatedAt: "" });
+    gh.statusesByRef.set("c99e9671aaaa", [{ name: "verdict at head", state: "FAILURE", bucket: "fail", link: "l" }]);
+    const text = String((await callTool(ctx, "gh", { action: "statuses", repo: "org/repo-a", number: 9 })).content?.[0]?.text ?? "");
+    expect(text).toContain("verdict at head");
+    expect(text).toContain("fail");
+    // no statuses at all: the read says absent, not green
+    const empty = String((await callTool(ctx, "gh", { action: "statuses", repo: "org/repo-a", ref: "deadbeef" })).content?.[0]?.text ?? "");
+    expect(empty).toMatch(/no commit status was posted on this head/);
+  });
+
+  it("checks lists commit statuses next to the check runs, so a red status is not invisible", async () => {
+    const ctx = leadCtx();
+    const gh = ctx.gh as any;
+    gh.prChecks = async () => [{ name: "labels", state: "SUCCESS", bucket: "pass", link: "" }];
+    gh.statusesByRef.set("c99e9671", [{ name: "verdict at head", state: "FAILURE", bucket: "fail", link: "" }]);
+    const text = String((await callTool(ctx, "gh", { action: "checks", repo: "org/repo-a", ref: "c99e9671" })).content?.[0]?.text ?? "");
+    expect(text).toContain("verdict at head fail");
+    expect(text).toContain("commit statuses:");
+  });
+
+  it("rulesets names the rules the policy enforces, and an unreadable read is not 'no rule'", async () => {
+    const ctx = leadCtx();
+    const gh = ctx.gh as any;
+    gh.rulesetsAnswer = { repo: "org/repo-a", rulesets: [{ id: 7, name: "main", target: "branch", enforcement: "active", rules: [{ type: "required_status_checks", required: ["verdict at head"] }] }] };
+    const ok = String((await callTool(ctx, "gh", { action: "rulesets", repo: "org/repo-a" })).content?.[0]?.text ?? "");
+    expect(ok).toContain("verdict at head");
+    gh.rulesetsAnswer = { repo: "org/repo-a", error: "rulesets read failed: HTTP 403", rulesets: [] };
+    const bad = String((await callTool(ctx, "gh", { action: "rulesets", repo: "org/repo-a" })).content?.[0]?.text ?? "");
+    expect(bad).toMatch(/unreadable/);
+    expect(bad).toMatch(/not evidence that no rule applies/);
   });
 });

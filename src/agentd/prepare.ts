@@ -27,10 +27,13 @@ export interface PrepareInput {
   /** #224: the step this job serves. The slot's `gh` refuses a second PR for it (the step id in a branch or body). */
   step?: string;
   /**
-   * The worker runner's configuration as JSON text (homeserver, the slot's token, room, thread, lead, senders, wake budget).
-   * Checked before anything is touched, then written to `<slot>/.agent/runner.json`, readable by the slot's account only.
+   * The worker runner's configuration as JSON text (homeserver, room, thread, lead, senders, wake budget). Checked before
+   * anything is touched, then written to `<slot>/.agent/runner.json` **without** the Matrix access token; the token goes to
+   * `<secretsDir>/<slot>.json` (0600, outside the slot) and reaches the runner through the environment (#227).
    */
   runner?: string;
+  /** #227: where the runner's secret lives, outside the slot (`<agentd state>/secrets`). Absent: the token stays in runner.json. */
+  secretsDir?: string;
   git?: Git;
   now?: Date;
   /** Where a mirror comes from the first time. Default: GitHub. */
@@ -206,16 +209,41 @@ case "$1 $2" in
     echo "refused: a worker slot has no personal GitHub login; gh uses the GitHub App installation token only (#189/#196)" >&2
     exit 1 ;;
 esac
+ANONYMOUS=0
 if [ -n "$owner" ]; then
   GH_TOKEN=$(token_of "$owner" || true)
   if [ -n "$GH_TOKEN" ]; then
     GITHUB_TOKEN=$GH_TOKEN; export GH_TOKEN GITHUB_TOKEN
   else
-    echo "gh: no usable GitHub App installation token for $owner in this slot (missing, stale or malformed). This is not a login problem: the slot has no personal gh login. Report it to your lead; do not run gh auth login or retry." >&2
-    exit 1
+    # #228: the App is installed on our own repositories only, and a worker still needs public data from third-party
+    # repositories (a pinned release asset, a reference implementation). A read-only command runs without a token: gh
+    # allows anonymous access, GitHub rate-limits it, and nothing is written.
+    ANONYMOUS=1
   fi
 else
+  # No repository could be named (no -R and not inside a clone): the read/write decision cannot be made here, so the
+  # command runs as before (the checks below still refuse merges and approvals) and gh itself decides about auth.
   echo "gh: no GitHub App token could be chosen (pass -R owner/repo or run inside a repository clone); this slot has no personal gh login" >&2
+fi
+if [ "$ANONYMOUS" = 1 ]; then
+  # IFS is a newline since the token loop above, so "$*" is newline-joined: join the arguments explicitly for the write test.
+  all_args=$(printf '%s ' "$@")
+  case "$all_args" in
+    *"api "*)
+      case "$all_args" in
+        *" -X "*|*" -X="*|*" --method "*|*" -f "*|*" -F "*|*" --field "*|*" --raw-field "*|*" --input "*|*mutation*)
+          printf 'refused: %s is a write on a repository this slot has no GitHub App token for (the App is installed on our own repositories). Writes outside the installation are not possible; ask the lead.\n' "$owner" >&2
+          exit 1 ;;
+      esac ;;
+  esac
+  case "$1 $2" in
+    "repo view"|"repo list"|"release view"|"release list"|"release download"|"pr view"|"pr list"|"pr diff"|"pr checks"|"issue view"|"issue list"|"run view"|"run list"|"workflow view"|"workflow list"|"search repos"|"search code"|"search issues"|"search prs"|"api "*)
+      printf 'gh: no GitHub App installation for %s in this slot (the App covers our own repositories): running this read anonymously. Public data needs no token; a private repository will answer 404. Use curl for a release asset and verify its checksum.\n' "$owner" >&2 ;;
+    *)
+      printf 'gh: no usable GitHub App installation token for %s in this slot (missing, stale or malformed), and this command is not a read of public data. This is not a login problem: the slot has no personal gh login. Report it to your lead; do not run gh auth login or retry.\n' "$owner" >&2
+      exit 1 ;;
+  esac
+  unset GH_TOKEN GITHUB_TOKEN
 fi
 case "$1 $2" in
   "pr merge")
@@ -718,8 +746,25 @@ export function prepareSlot(i: PrepareInput): PrepareResult {
   writeFileSync(join(dir, ".agent", "env.json"), JSON.stringify(env, null, 2) + "\n");
   if (i.runner !== undefined) {
     const f = join(dir, ".agent", "runner.json");
-    writeFileSync(f, i.runner.endsWith("\n") ? i.runner : i.runner + "\n", { mode: 0o600 });
-    chmodSync(f, 0o600); // the file holds a token
+    let text = i.runner.endsWith("\n") ? i.runner : i.runner + "\n";
+    // #227: the access token is not a file the agent may read. It goes outside the slot and the runner is told where by
+    // the environment (agentd sets RUNNER_TOKEN_FILE at spawn); runner.json keeps the runtime data the agent may read.
+    if (i.secretsDir) {
+      try {
+        const cfg = JSON.parse(i.runner) as Record<string, unknown>;
+        const token = cfg.access_token;
+        if (typeof token === "string" && token) {
+          delete cfg.access_token;
+          mkdirSync(i.secretsDir, { recursive: true, mode: 0o700 });
+          const secret = join(i.secretsDir, `${i.slot}.json`);
+          writeFileSync(secret, JSON.stringify({ access_token: token }) + "\n", { mode: 0o600 });
+          chmodSync(secret, 0o600);
+          text = JSON.stringify(cfg, null, 2) + "\n";
+        }
+      } catch { /* a config that does not parse is refused earlier by parseRunnerConfig */ }
+    }
+    writeFileSync(f, text, { mode: 0o644 });
+    chmodSync(f, 0o644); // runtime data only; the token is in secretsDir (#227)
   }
   // AGENTS.md, read by both worker kinds (Claude Code reads it as its project instructions, pi reads it as the project file).
   writeFileSync(join(dir, "AGENTS.md"), instructions(factsDir, clones));

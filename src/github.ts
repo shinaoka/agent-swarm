@@ -96,7 +96,9 @@ export interface GithubApi {
   /** Mark a draft PR ready (see `GhCli.markReady`). */
   markReady?(repo: string, n: number): Promise<void>;
   /** Branch protection and the effective rules of a branch, read-only (see `GhCli.protection`). */
-  protection?(repo: string): Promise<{ branch: string; protected: boolean; requiredChecks: string[]; requiredApprovals: number; conversationResolution: boolean; enforceAdmins: boolean; linearHistory: boolean; rules: Array<{ type: string; source: string; required?: string[] }>; /** Set when the protection or rules read failed (#212: a 403 is not "no requirements"). */ error?: string }>;
+  protection?(repo: string): Promise<{ branch: string; /** Absent when the protection could not be read: unknown, not "unprotected" (#226). */ protected?: boolean; requiredChecks: string[]; requiredApprovals: number; conversationResolution: boolean; enforceAdmins: boolean; linearHistory: boolean; rules: Array<{ type: string; source: string; required?: string[] }>; /** Set when the protection or rules read failed (#212: a 403 is not "no requirements"). */ error?: string }>;
+  /** #226: the repository's rulesets with their rules (what the branch policy actually requires). */
+  rulesets?(repo: string): Promise<{ repo: string; error?: string; rulesets: Array<{ id: number; name: string; target: string; enforcement: string; branches?: string[]; rules: Array<{ type: string; required?: string[]; approvals?: number }> }> }>;
   /** Re-run the failed checks of a PR's head (see `GhCli.rerunFailed`). */
   rerunFailed?(repo: string, n: number): Promise<{ head: string; failed: string[]; rerun: string[] }>;
   /** A release as it stands, read-only (see `GhCli.releaseGet`). */
@@ -785,7 +787,8 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
     const checks = p?.required_status_checks?.contexts ?? [];
     return {
       branch,
-      protected: !!p,
+      // #226: a failed read is "unknown", not "unprotected": the caller must not read `false` as "nothing is required".
+      ...(perr !== undefined && !notProtected ? {} : { protected: !!p }),
       requiredChecks: checks,
       requiredApprovals: p?.required_pull_request_reviews?.required_approving_review_count ?? 0,
       conversationResolution: p?.required_conversation_resolution?.enabled ?? false,
@@ -793,6 +796,37 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
       linearHistory: p?.required_linear_history?.enabled ?? false,
       rules: Array.isArray(rules) ? rules.map((x: any) => ({ type: x.type, source: `${x.ruleset_source_type ?? ""}:${x.ruleset_source ?? ""}`, ...(x.parameters?.required_status_checks ? { required: x.parameters.required_status_checks.map((c: any) => c.context) } : {}) })) : [],
       ...(errors.length ? { error: errors.join("; ") } : {}),
+    };
+  }
+
+  /**
+   * #226: the repository's rulesets and their rules (the newer branch-policy mechanism; `protection` reads the classic
+   * branch protection and 403s for an App without administration:read). Needs `administration:read` too; a refusal comes
+   * back as an error naming it, which is the point: the caller learns which read is missing instead of "nothing required".
+   */
+  async rulesets(repo: string) {
+    const r = checkRepo(repo);
+    const first = (e: unknown) => {
+      const x = e as any;
+      return [String(x?.message ?? e), x?.stderr ? String(x.stderr) : ""].filter(Boolean).join(" ").replace(/\s+/g, " ").slice(0, 300);
+    };
+    let list: any;
+    let error: string | undefined;
+    try { list = await this.ghJson(["api", `repos/${r}/rulesets`]); } catch (e) { error = first(e); }
+    const ids = Array.isArray(list) ? list.map((x: any) => x?.id).filter((x: unknown) => typeof x === "number") : [];
+    const detailed: any[] = [];
+    for (const id of ids) {
+      try { detailed.push(await this.ghJson(["api", `repos/${r}/rulesets/${id}`])); }
+      catch (e) { error = [error, `ruleset ${id}: ${first(e)}`].filter(Boolean).join("; "); }
+    }
+    return {
+      repo: r,
+      ...(error ? { error } : {}),
+      rulesets: (detailed.length ? detailed : Array.isArray(list) ? list : []).map((x: any) => ({
+        id: x.id, name: x.name, target: x.target, enforcement: x.enforcement,
+        ...(Array.isArray(x.conditions?.ref_name?.include) ? { branches: x.conditions.ref_name.include } : {}),
+        rules: Array.isArray(x.rules) ? x.rules.map((y: any) => ({ type: y.type, ...(Array.isArray(y.parameters?.required_status_checks) ? { required: y.parameters.required_status_checks.map((c: any) => c.context) } : {}), ...(y.parameters?.required_approving_review_count !== undefined ? { approvals: y.parameters.required_approving_review_count } : {}) })) : [],
+      })),
     };
   }
 

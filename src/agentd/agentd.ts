@@ -1,6 +1,6 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { archiveSlotDir, execGit, prepareSlot, PrepareRefused, type Git } from "./prepare.js";
 import type { Command } from "./args.js";
 import { DiskRecord } from "./record.js";
@@ -66,7 +66,7 @@ export class Agentd {
     // The runner's configuration holds the slot's token: it arrives on standard input, never as a path or an argument.
     const runner = c.runnerStdin ? (stdin ?? "") : undefined;
     try {
-      const r = prepareSlot({ root, slot: c.slot, repos: c.repos, facts: c.facts, job: c.job, ...(c.step !== undefined ? { step: c.step } : {}), runner, git: this.d.git ?? execGit, now: this.d.now?.(), urlFor: (repo) => `${base}${repo}.git`, log: (m) => process.stderr.write(`agentd: ${m}\n`) });
+      const r = prepareSlot({ root, slot: c.slot, repos: c.repos, facts: c.facts, job: c.job, ...(c.step !== undefined ? { step: c.step } : {}), runner, secretsDir: join(this.d.stateDir, "secrets"), git: this.d.git ?? execGit, now: this.d.now?.(), urlFor: (repo) => `${base}${repo}.git`, log: (m) => process.stderr.write(`agentd: ${m}\n`) });
       return JSON.stringify(r) + "\n";
     } catch (e) {
       if (e instanceof PrepareRefused) throw new Refused(`${e.reason}: ${e.message}`);
@@ -78,10 +78,17 @@ export class Agentd {
   private slotEnv(cwd: string, home: string): Record<string, string> {
     const root = resolve(home, "projects", "workers");
     if (dirname(resolve(cwd)) !== root) return {};
+    let env: Record<string, string> = {};
     try {
       const j = JSON.parse(readFileSync(join(cwd, ".agent", "env.json"), "utf8"));
-      return Object.fromEntries(Object.entries(j).filter(([, v]) => typeof v === "string")) as Record<string, string>;
-    } catch { return {}; }
+      env = Object.fromEntries(Object.entries(j).filter(([, v]) => typeof v === "string")) as Record<string, string>;
+    } catch { /* the slot has no env.json: only the token path below */ }
+    // #227: the runner's Matrix token is not in the slot. Tell the runner where it is, outside the slot (the agent never sees
+    // this variable: the runner removes it before it starts the CLI).
+    const slot = basename(resolve(cwd));
+    const secret = join(this.d.stateDir, "secrets", `${slot}.json`);
+    if (existsSync(secret)) env.RUNNER_TOKEN_FILE = secret;
+    return env;
   }
 
   /**

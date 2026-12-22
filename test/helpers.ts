@@ -65,6 +65,11 @@ export class FakeGh implements GithubApi, GithubReader, GithubWriter, GithubMerg
   /** An issue's or PR's comments, by number. */
   comments = new Map<number, Array<{ author: string; at: string; body: string }>>();
   async issueComments(_r: string, n: number) { return this.comments.get(n) ?? []; }
+  /** #226: commit statuses per ref (the `verdict at head` context is a status), and rulesets when a test sets them. */
+  statusesByRef = new Map<string, Array<{ name: string; state: string; bucket: string; link: string }>>();
+  async commitStatuses(_r: string, ref: string) { return this.statusesByRef.get(ref) ?? []; }
+  rulesetsAnswer: { repo: string; error?: string; rulesets: Array<{ id: number; name: string; target: string; enforcement: string; branches?: string[]; rules: Array<{ type: string; required?: string[]; approvals?: number }> }> } | undefined;
+  async rulesets(r: string) { return this.rulesetsAnswer ?? { repo: r, rulesets: [] }; }
   /** Head commit dates, by sha. */
   dates = new Map<string, string>();
   async commitDate(_r: string, sha: string) { return this.dates.get(sha) ?? ""; }

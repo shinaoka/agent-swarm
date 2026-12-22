@@ -53,7 +53,9 @@ export class Runner {
   private outbox: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly cfg: RunnerConfig, private readonly o: RunnerOptions) {
-    this.log = o.log ?? (() => {});
+    // #227: every line the runner writes (its log is the slot's stdout) goes through the token redaction.
+    const sink = o.log ?? (() => {});
+    this.log = (line: string) => sink(Runner.redact(line));
     this.matrix = new MatrixClient(cfg, o.fetch);
     this.budget = new WakeBudget(cfg.wakeBudget.max, cfg.wakeBudget.windowSeconds * 1000, o.now);
     this.allowed = new Set(cfg.allowedSenders);
@@ -107,8 +109,20 @@ export class Runner {
     return true;
   }
 
+  /**
+   * #227: a worker that prints a Matrix token (its own, before the split, or one it found) must not carry it into the job
+   * thread or the slot log. Token-shaped strings are redacted here, at the one place the runner writes outward.
+   */
+  private static redact(text: string): string {
+    return String(text ?? "")
+      .replace(/syt_[A-Za-z0-9_-]{8,}/g, "syt_[redacted]")
+      .replace(/\b(ghs|ghp|github_pat)_[A-Za-z0-9_]{8,}/g, "$1_[redacted]")
+      .replace(/(access_token["']?\s*[:=]\s*["']?)[A-Za-z0-9._~+/-]{12,}/gi, "$1[redacted]");
+  }
+
   /** Posts `text` into the thread, split if long; only the last part mentions anyone. Never throws: a failed post is logged. */
   private post(text: string, mention: boolean): Promise<unknown> {
+    text = Runner.redact(text);
     const send = async () => {
       const max = this.o.maxPostBytes ?? DEFAULT_MAX_POST_BYTES;
       const parts = splitText(text, max - 16);

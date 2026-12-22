@@ -360,3 +360,20 @@ describe("a lead's message when the wake budget is spent (#115)", () => {
     expect(hs.sent[1].body).toContain("STOP");
   });
 });
+
+describe("token-shaped strings are redacted in what the runner writes (#227)", () => {
+  it("a token in a posted report and in a log line is replaced", async () => {
+    start();
+    await until(() => hs.syncQueries.length >= 2);
+    // the fake CLI echoes its argument back into the report, so a token-shaped string goes through post()
+    hs.add(LEAD, thread("ECHO token syt_abcdefgh1234 and ghs_deadbeef1234 and access_token: abcdefghijklmnop"), "$m1");
+    await until(() => hs.sent.length >= 1);
+    const body = posted().map((p) => p.body).join("\n");
+    expect(body).toContain("syt_[redacted]");
+    expect(body).toContain("ghs_[redacted]");
+    expect(body).not.toContain("syt_abcdefgh1234");
+    expect(body).not.toContain("ghs_deadbeef1234");
+    expect(logs.join("\n")).not.toContain("syt_abcdefgh1234"); // the incoming line is logged redacted
+    expect(logs.join("\n")).toContain("syt_[redacted]");
+  });
+});

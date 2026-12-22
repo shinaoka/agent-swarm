@@ -338,7 +338,7 @@ describe("protection read failures (#212)", () => {
   });
   it("reports a 403 as an unreadable protection, not as an unprotected branch", async () => {
     const p = await mk(new Error("gh: Resource not accessible by integration (HTTP 403)")).protection("org/repo");
-    expect(p.protected).toBe(false);
+    expect(p.protected).toBeUndefined(); // #226: unknown, not "unprotected"
     expect(p.requiredChecks).toEqual([]);
     expect(p.error).toMatch(/protection read failed: .*403/);
   });
