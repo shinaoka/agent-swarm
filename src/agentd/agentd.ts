@@ -185,6 +185,9 @@ export class Agentd {
     writeFileSync(tmuxConfPath(this.d.stateDir), TMUX_CONF);
     const r = this.d.record;
     r.begin({ name, kind: kindName, cwd, started: new Date().toISOString(), command: kind.command });
+    // #238: the runner records the CLI and model it was started with next to this kind name; together they are the
+    // provenance a verdict quotes (the worker cannot write it itself).
+    try { mkdirSync(join(cwd, ".agent"), { recursive: true }); writeFileSync(join(cwd, ".agent", "kind"), kindName + "\n", { mode: 0o644 }); } catch { /* the slot keeps no kind: the verdict says so */ }
     try {
       await this.d.tmux.newSession(name, cwd, wrapperScript(kind.command, workerEnv(expandEnv(kind.env, name, home), this.slotEnv(cwd, home)), r.readyPath(name), r.exitPath(name)));
       await this.d.tmux.setKind(name, kindName);

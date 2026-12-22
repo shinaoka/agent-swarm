@@ -30,6 +30,16 @@ function fail(msg: string): never {
 const PI_AUTH_ARG = "--pi-auth";
 const PI_AUTH_KEY = PI_AUTH_ARG.slice(2);
 
+/** The value of `--model` in the arguments after `--` (claude and agy take theirs there). */
+const modelArg = (args: string[]): string | undefined => {
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--model") return args[i + 1];
+    const m = /^--model=(.+)$/.exec(args[i]);
+    if (m) return m[1];
+  }
+  return undefined;
+};
+
 const argv = process.argv.slice(2);
 const dd = argv.indexOf("--");
 const extraArgs = dd >= 0 ? argv.slice(dd + 1) : [];
@@ -65,10 +75,13 @@ const log = (line: string) => process.stdout.write(`${new Date().toISOString()} 
 
 let adapter: CliAdapter;
 let proxy: KeyProxy | undefined;
+/** #238: which CLI and model this runner was started with, recorded for the verdict line it posts. */
+let provenance: { cli: string; model?: string } | undefined;
 if (o.cli === "pi") {
   const need = (k: string) => o.pi[k] ?? fail(`--cli pi needs --${k}`);
   // `--pi-auth self`: pi authenticates itself (an OAuth provider such as openai-codex), so there is no API key for the proxy
   // to add and no endpoint to write. That is how a worker runs on a subscription pi already holds (owner, 2026-12-13).
+  provenance = { cli: "pi", model: o.pi.model };
   if (o.pi[PI_AUTH_KEY] === "self") {
     adapter = new PiAdapter({
       command: [o.command ?? "pi"],
@@ -107,6 +120,7 @@ if (o.cli === "pi") {
 } else if (o.cli === "agy") {
   // Antigravity: the model is agy's own name ("Gemini 4 Neon (Low)"); --model and --effort may also be passed after `--`.
   adapter = new AgyAdapter({ command: [o.command ?? "agy"], ...(o.mode ? { mode: o.mode } : {}), extraArgs });
+  provenance = { cli: "agy", model: modelArg(extraArgs) ?? "agy" };
 } else {
   const toolsEntry = resolve(dirname(fileURLToPath(import.meta.url)), "../channel/cli.js");
   const mcpConfig = o.matrixTools ? JSON.stringify({ mcpServers: { matrix: { command: process.execPath, args: [toolsEntry, resolve(o.config)] } } }) : undefined;
@@ -119,7 +133,7 @@ for (const s of ["SIGTERM", "SIGHUP", "SIGINT"] as const) process.on(s, () => ac
 // gets one: keyed by the slot name, a directory outside `projects/workers` (a test, a hand-run) would share one file.
 const slotDir = process.cwd();
 const inSlot = dirname(dirname(slotDir)).endsWith("projects");
-const runner = new Runner(cfg, { adapter, log, turnTimeoutMs: o.timeout * 1000, ...(inSlot ? { stateDir: join(homedir(), ".local", "state", "agentd", basename(slotDir)) } : {}), ...(o.maxPost ? { maxPostBytes: o.maxPost } : {}) });
+const runner = new Runner(cfg, { adapter, log, ...(provenance ? { provenance } : {}), turnTimeoutMs: o.timeout * 1000, ...(inSlot ? { stateDir: join(homedir(), ".local", "state", "agentd", basename(slotDir)) } : {}), ...(o.maxPost ? { maxPostBytes: o.maxPost } : {}) });
 const code = await runner.run(ac.signal);
 await proxy?.stop();
 process.exit(code);

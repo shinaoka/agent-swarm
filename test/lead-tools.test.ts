@@ -1635,3 +1635,35 @@ describe("an unexpected crate_publish error names itself and its inputs (#234)",
       .rejects.toThrow(/refused: crate_publish failed on tcontract-core 0\.18\.1 \(step p1\.1, tag v0\.18\.1, repo org\/repo-a\) with a program error, not a precondition: Cannot convert object to primitive value/);
   });
 });
+
+
+describe("the merge gate reads the verdict's program-written provenance (#238)", () => {
+  const NEW_HEAD = "c".repeat(40);
+  const setup = (verdictBody: string, at = "2026-12-23T01:00:00Z") => {
+    const ctx = leadCtx({ merges: { merge: async () => "merged" } } as any);
+    const gh = ctx.gh as any;
+    gh.prs.set(7, { number: 7, author: "agent-swarm-shinaoka[bot]", labels: [], headSha: NEW_HEAD, reviewHeads: [], base: "main", state: "open", closes: ["org/repo-a#9"] } as any);
+    gh.comments.set(7, [{ author: "agent-swarm-shinaoka[bot]", at, body: verdictBody }]);
+    ctx.ledger.createPlan({ title: "org/repo-a#9 work", steps: [{ title: "implement", kind: "issue", handle: { repo: "org/repo-a", issue: 9, worker: "evo-w1" }, done_when: { type: "issue_closed", repo: "org/repo-a", issue: 9 } }] }, "lead:demo");
+    (ctx as any).workerRecords = async () => [{ name: "evo-w1", kind: "agy-evo", state: "running", machine: "evo" }];
+    return ctx;
+  };
+  const verdict = (prov?: string) => `Verdict: APPROVE ${NEW_HEAD}\nHead reviewed: ${NEW_HEAD}${prov ? `\n\n${prov}` : ""}\n\ngpt-6.1-sol adversarial review`;
+
+  it("a verdict whose recorded producer is the implementing provider is refused", async () => {
+    const ctx = setup(verdict("Reviewed by: evo-w1 (agy-evo): agy/google/Gemini Neon (High)"));
+    await expect(callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 7 }))
+      .rejects.toThrow(/the review was produced by google \(agy\/Gemini Neon \(High\)\), the same provider that implemented it \(google\)/);
+  });
+
+  it("a verdict from another provider is accepted, whatever the body claims", async () => {
+    const ctx = setup(verdict("Reviewed by: evo-w9 (claude-sonnet-evo): claude/anthropic/sonnet"));
+    expect((await callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 7 })).content[0].text).toBe("merged");
+  });
+
+  it("a verdict posted after the deployment without the line is refused with the reason", async () => {
+    const ctx = setup(verdict());
+    await expect(callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 7 }))
+      .rejects.toThrow(/carries no "Reviewed by:" line/);
+  });
+});

@@ -73,7 +73,16 @@ if [ -n "$said" ]; then
 fi
 tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
-{ printf 'Verdict: %s %s\nHead reviewed: %s\n\n' "$verdict" "$head" "$head"; cat "$body"; } > "$tmp"
+# #238: the program writes who produced this verdict (the worker, kind, CLI, provider, model the runner was started with),
+# not the worker's prose. .agent/verdict-provenance.json is written by worker-runner at startup.
+prov=""
+if [ -f .agent/verdict-provenance.json ]; then
+  prov=$(jq -r '
+    (.worker // "worker") as $w | (.kind // "") as $k | (.cli // "?") as $c | (.provider // "?") as $p | (.model // "?") as $m |
+    "Reviewed by: \($w)" + (if $k == "" then "" else " (\($k))" end) + ": \($c)/\($p)/\($m)"
+  ' .agent/verdict-provenance.json 2>/dev/null || true)
+fi
+{ printf 'Verdict: %s %s\nHead reviewed: %s\n\n' "$verdict" "$head" "$head"; [ -n "$prov" ] && printf '%s\n\n' "$prov"; cat "$body"; } > "$tmp"
 if [ "\${DRY:-0}" = 1 ]; then echo "would post $verdict at $short on $repo#$pr"; exit 0; fi
 gh pr comment "$pr" -R "$repo" --body-file "$tmp" >/dev/null
 event=comment

@@ -5,6 +5,7 @@ import { GithubApi, GithubReader } from "./github.js";
 import { Ledger } from "./ledger/ledger.js";
 import { gateVerdictBody, trustedVerdictAuthors, verdictAtHead, verdictKind, verdictKindWord, verdictProvisional } from "./verdicts.js";
 import { ensureVerdictStatus } from "./verdict-status.js";
+import { formatProvenance, providerFamily } from "./verdict-provenance.js";
 import { hasOwnerToken } from "./github.js";
 import { Memory } from "./memory.js";
 import { Spend } from "./spend.js";
@@ -198,7 +199,14 @@ export class SubagentRunner implements SubagentStarter {
             } catch { /* the stall patrol watches the same discrepancy */ }
             return "";
           };
-          const body = `${verdictBody}\n\n— AI-generated review (subagent ${id})`;
+          // #238: the program writes who produced the verdict (the subagent's own model, not the brief's words).
+          const prov = (() => {
+            const spec = String(role.model ?? "");
+            const cli = /^claude|anthropic/i.test(spec) ? "claude" : /^agy|gemini/i.test(spec) ? "agy" : "pi";
+            const model = spec.includes("/") ? spec.slice(spec.indexOf("/") + 1) : spec || "unknown";
+            return formatProvenance({ worker: `subagent:${id}`, cli, provider: providerFamily(cli, model), model });
+          })();
+          const body = `${verdictBody}\n\n${prov}\n\n— AI-generated review (subagent ${id})`;
           try {
             await reader.postReview(a.repo, a.pr, body, p.event);
             onReviewPosted?.(provisional);

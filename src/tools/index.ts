@@ -17,7 +17,7 @@ import { DEFAULT_PRIORITY, describeRequest, formatAnswer, formatCancel, formatRe
 import { formatIn } from "../time.js";
 import { RequestBook } from "../worker-requests.js";
 import { LeadContext, SubagentStarter, NotAvailableYet, SharedContext, ToolContext, WorkerPort } from "./context.js";
-import { VERDICT_CHECK, sameHead, verdictAtHead, verdictCheck, verdictHead, verdictProvisional, type CarryRule, trustedVerdictAuthors, type VerdictCarry } from "../verdicts.js";
+import { VERDICT_CHECK, sameHead, verdictAtHead, verdictCheck, verdictHead, verdictKind, verdictProvisional, type CarryRule, trustedVerdictAuthors, type VerdictCarry } from "../verdicts.js";
 import { verifyCarry } from "../carry.js";
 import { aiReadyRefusal, missingAiReady, reviewOnly } from "../ai-ready.js";
 import { RELAY_PREFIX } from "../matrix/relay.js";
@@ -25,6 +25,7 @@ import { cargoPublish, verifyPublished } from "../release.js";
 import { approvalExcepts, approvalRefusal, approvalTextFor } from "../release-approval.js";
 import { findDuplicateOpenIssue, type OpenIssueLike } from "../issue-duplicate.js";
 import { ensureVerdictStatus } from "../verdict-status.js";
+import { crossProvider, formatProvenance, kindProvider, provenanceOf } from "../verdict-provenance.js";
 import { instructionOfStep } from "../instruction-supersede.js";
 import { hasOwnerToken } from "../github.js";
 import { kindFamily } from "../worker-kinds.js";
@@ -1003,6 +1004,34 @@ const prMerge = (ctx: LeadContext) =>
       // A label is not a verdict — the merge gate is the verdict comment at the head, and only that (#36: the label was
       // fresh and self-applied, the review landed four minutes after the merge and asked for changes). The label stays as
       // a hint; `labelStanding` is still computed for the message below.
+      // #238: who produced the verdict the gate accepts? The program writes that line; prose in the body ("gpt adversarial
+      // review") is ignored. A verdict posted without the line on or after PROVENANCE_SINCE is refused, and a recorded
+      // producer from the implementation's own provider does not satisfy a cross-provider review.
+      {
+        const PROVENANCE_SINCE = Date.parse("2026-12-23T00:00:00Z");
+        const approved = newest?.kind === "approve" ? newest : atHead?.kind === "approve" ? atHead : undefined;
+        if (approved) {
+          const comment = approved.source === "comment"
+            ? [...verdictComments].reverse().find((c) => c.author === approved.by && verdictKind(c.body) && sameHead(verdictHead(c.body) ?? "", pr.headSha))
+            : undefined;
+          const prov = provenanceOf(comment?.body) ?? (approved.source === "review" ? provenanceOf((pr.reviews ?? []).find((r) => r.author === approved.by && r.commit === pr.headSha)?.body) : undefined);
+          if (!prov) {
+            const when = comment ? Date.parse(comment.at) || 0 : 0;
+            if (when >= PROVENANCE_SINCE && !a.why) {
+              throw new Error(`refused: the APPROVE verdict at head ${pr.headSha.slice(0, 8)} carries no "Reviewed by:" line, so the program cannot tell which provider produced it: a cross-provider review needs the record the runner writes when a verdict is posted (worker, kind, CLI, provider, model). Ask for a review by a worker (its slot writes the line), or pass "why" when the owner has accepted this one.`);
+            }
+          } else {
+            // The implementation side: the worker that served the step, from the dispatcher's records.
+            const records = ctx.workerRecords ? await ctx.workerRecords().catch(() => []) : [];
+            const steps = ctx.ledger.steps().filter((x) => (x.handle?.repo === a.repo && x.handle?.pr === a.number) || (x.done_when.type === "pr_merged" && x.done_when.repo === a.repo && x.done_when.pr === a.number) || (x.handle?.repo === a.repo && typeof x.handle?.issue === "number" && (pr.closes ?? []).includes(`${a.repo}#${x.handle.issue}`)));
+            const implKind = steps.map((x) => (typeof x.handle?.worker === "string" ? records.find((r) => r.name === x.handle!.worker)?.kind : undefined)).find(Boolean);
+            const cross = crossProvider(prov, implKind ? { kind: implKind } : undefined);
+            if (!cross.ok && !a.why) {
+              throw new Error(`refused: ${cross.why}. The verdict's "Reviewed by:" line is the program's record (worker, kind, CLI, provider, model); a review by the implementing provider is not a cross-provider review. Ask for a review by another provider, or pass "why" when the owner has accepted it.`);
+            }
+          }
+        }
+      }
       if (rejectedAtHead && !a.why) {
         throw new Error(`refused: ${a.repo}#${a.number} carries a ${rejectedAtHead.kind} verdict at its current head (${pr.headSha.slice(0, 8)}, by ${rejectedAtHead.by}); a verdict that is not APPROVE keeps the merge closed whatever the repository's check says. A new head needs a new verdict.`);
       }
@@ -1075,6 +1104,10 @@ const reviewCarry = (ctx: LeadContext) =>
         tries.push(`${r}: ${c.why}`);
       }
       if (!rule) throw new Error(`refused: the change from ${a.from.slice(0, 8)} to ${pr.headSha.slice(0, 8)} cannot be carried: ${tries.join("; ")}. Ask for a review at the new head.`);
+      // #238: a carried verdict keeps the producer of the original approval, and says the carry was the lead's check: the
+      // merge gate reads this line, so a carry cannot launder a same-provider review into a different one.
+      const original = provenanceOf(comments.find((c) => verdictKind(c.body) === "approve" && sameHead(verdictHead(c.body) ?? "", a.from))?.body);
+      const carriedProvenance = original ? formatProvenance({ ...original, worker: original.worker, job: original.job }) : undefined;
       const body = [
         `Verdict: APPROVE ${pr.headSha}`,
         `Head reviewed: ${pr.headSha}`,
@@ -1083,6 +1116,8 @@ const reviewCarry = (ctx: LeadContext) =>
         ...(rule === "diff-checked" ? [`Diff checked by: ${checkedBy}`] : []),
         "",
         `Carried from the verdict at ${a.from.slice(0, 8)}: ${evidence}. The earlier verdict stands only at its own head; this one carries it to ${pr.headSha.slice(0, 8)}.`,
+        ...(carriedProvenance ? [carriedProvenance] : []),
+        `Carried by: ${ctx.actor}`,
       ].join("\n");
       await ctx.gh.comment(a.repo, a.number, body);
       // The labels follow the verdict as they do for a review: the request is answered, and this head is approved.

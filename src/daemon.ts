@@ -38,6 +38,39 @@ import { Clock, dateOf, sleep, systemClock } from "./util.js";
 import { trustedVerdictAuthors } from "./verdicts.js";
 import { mergeAuditReader } from "./merge-audit.js";
 
+/**
+ * #237: when Matrix writes fail (the 2026-12-22 full disk left Tuwunel refusing every write for eight hours), the program
+ * must stop spending runs on answers that cannot be sent. This wrapper counts consecutive send failures; the daemon
+ * suppresses new dispatch wakes while the writes are broken, and says so once.
+ */
+export class SendBreaker {
+  failures = 0;
+  lastFailure = 0;
+  private announced = false;
+  constructor(private readonly port: MatrixPort, private readonly o: { now: () => Date; log?: (m: string) => void; threshold?: number; cooldownMs?: number }) {}
+  /** Wrapped port: every send goes through here, so one success clears the count. */
+  get matrix(): MatrixPort {
+    const send = async (r: Parameters<MatrixPort["send"]>[0]) => {
+      try { const out = await this.port.send(r); this.failures = 0; this.announced = false; return out; }
+      catch (e) {
+        this.failures++;
+        this.lastFailure = this.o.now().getTime();
+        if (this.broken() && !this.announced) {
+          this.announced = true;
+          this.o.log?.(`Matrix writes are failing (${this.failures} in a row, last: ${String((e as Error).message).slice(0, 160)}): dispatch runs are suppressed for ${Math.round(this.cooldownMs / 60_000)} minutes. The homeserver may need a restart (a full disk leaves RocksDB refusing writes); see the watchdog.`);
+        }
+        throw e;
+      }
+    };
+    return new Proxy(this.port, { get: (t, k) => (k === "send" ? send : (t as any)[k]) }) as MatrixPort;
+  }
+  private get cooldownMs(): number { return this.o.cooldownMs ?? 30 * 60_000; }
+  /** True while the last failures are recent enough to stop spending runs on sends that cannot work. */
+  broken(): boolean {
+    return this.failures >= (this.o.threshold ?? 3) && this.o.now().getTime() - this.lastFailure < this.cooldownMs;
+  }
+}
+
 export interface DaemonOptions {
   configDir: string;
   memoryDir: string;
@@ -150,6 +183,8 @@ export class Daemon {
   private stopTicks?: () => void;
   private ticking = false;
   private log: (m: string) => void;
+  /** #237: counts consecutive Matrix write failures; dispatch wakes stop while writes are broken. */
+  readonly breaker: SendBreaker;
   private lastStallText = new Map<string, string>();
   readonly requests: RequestBook;
   /** A dispatch wake was handed to the lane and its run has not answered it yet: another wake adds nothing. */
@@ -160,6 +195,9 @@ export class Daemon {
   constructor(private o: DaemonOptions) {
     this.clock = o.clock ?? systemClock;
     this.log = o.log ?? ((m) => console.error(`[superagent] ${m}`));
+    // #237: one wrapper around the Matrix port, so every send (and every tool that posts) feeds the breaker.
+    this.breaker = new SendBreaker(o.matrix, { now: () => this.clock(), log: (m) => this.log(m) });
+    this.o.matrix = this.breaker.matrix;
     this.cfg = loadConfig(o.configDir);
     this.memory = new Memory(o.memoryDir, this.clock);
     this.memory.init();
@@ -607,6 +645,9 @@ export class Daemon {
 
   wakeDispatch(reason: string): Dispatch | "coalesced" | "idle" {
     if (!this.requests.pending().length) return "idle";
+    // #237: Matrix writes are failing (a full disk leaves Tuwunel refusing every write until it is restarted). A run now
+    // would spend a model run to fail at the same send: wait for the writes to work again.
+    if (this.breaker.broken()) { this.log(`dispatch wake skipped (${reason}): Matrix writes are failing; ${this.requests.pending().length} request(s) stay queued`); return "idle"; }
     // A run that has been holding the lane while a request waits is not a reason to stay silent: the oldest unanswered
     // request forces a wake, which lands in the lane's inbox and is read between its steps. Otherwise a lane that is
     // busy for a long time makes every wake "coalesced" and the queue looks stuck (issue #26).

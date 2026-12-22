@@ -651,3 +651,30 @@ describe("a replacing owner instruction withdraws the steps it replaces (#216)",
     f.reg.unregister();
   });
 });
+
+describe("Matrix writes that keep failing stop the dispatch runs (#237)", () => {
+  it("three consecutive send failures suppress a dispatch wake until writes work again", async () => {
+    const f = faux();
+    const { d, matrix } = boot(f);
+    const logs: string[] = [];
+    (d as any).log = (m: string) => logs.push(m);
+    // a queue with one pending request
+    d.requests.add({ id: "$r1", lead: "lead-a", kind: "claude", repo: "org/repo", step: "p1.1", priority: 5, brief: "b", sender: "@lead-a:x", room: "!work:x", at: new Date().toISOString() } as any);
+    const fail = async () => { throw new Error("matrix 500 M_UNKNOWN: database insert error: No space left on device"); };
+    matrix.send = fail as any;
+    expect(d.wakeDispatch("test")).toBe("started");
+    for (let i = 0; i < 3; i++) await expect(matrix.send({ roomId: "!x", body: "b", mentions: [] })).rejects.toThrow(/No space left/);
+    // through the breaker, the counts are the daemon's, not the fake's: drive them through the wrapped port
+    for (let i = 0; i < 3; i++) await expect((d as any).o.matrix.send({ roomId: "!x", body: "b", mentions: [] })).rejects.toThrow(/No space left/);
+    expect(d.breaker.broken()).toBe(true);
+    (d as any).dispatchWake = false;
+    expect(d.wakeDispatch("another request")).toBe("idle");
+    expect(logs.some((l) => l.includes("Matrix writes are failing"))).toBe(true);
+    // a successful send clears the breaker
+    matrix.send = async () => ({ eventId: "$ok" });
+    await (d as any).o.matrix.send({ roomId: "!x", body: "b", mentions: [] });
+    expect(d.breaker.broken()).toBe(false);
+    expect(d.wakeDispatch("after recovery")).toBe("started");
+    f.reg.unregister();
+  });
+});
