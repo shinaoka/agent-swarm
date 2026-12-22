@@ -348,3 +348,44 @@ describe("protection read failures (#212)", () => {
     expect(p.error).toBeUndefined();
   });
 });
+
+
+describe("contributor_class names which failure it hit (#233)", () => {
+  const withError = (msg: string, search: any = { total_count: 0 }) => new GhCli(1000, async (args) => {
+    const a = String(args[1] ?? "");
+    if (a.startsWith("orgs/")) throw new Error(msg);
+    if (a.startsWith("search/")) {
+      if (search instanceof Error) throw search;
+      return JSON.stringify(search);
+    }
+    return "{}";
+  });
+
+  it("a 403 rate limit is named as such and is unreadable, never outside", async () => {
+    const r = await withError("Command failed: gh api orgs/org/members/x — HTTP 403: API rate limit exceeded for 1.2.3.4").contributorClass("org/repo", "bschindler37");
+    expect(r.class).toBe("unreadable");
+    expect(r.evidence).toMatch(/rate-limited/);
+    expect(r.evidence).toMatch(/not "not a member"/);
+  });
+
+  it("a 401, a 5xx and a plain 403 read differently", async () => {
+    const token = await withError("Command failed: gh api orgs/org/members/x — HTTP 401: Bad credentials").contributorClass("org/repo", "u");
+    expect(token.class).toBe("unreadable");
+    expect(token.evidence).toMatch(/the token was rejected \(401\)/);
+    const server = await withError("Command failed: gh api orgs/org/members/x — HTTP 502: Bad Gateway").contributorClass("org/repo", "u");
+    expect(server.evidence).toMatch(/could not be reached \(5xx\/network\)/);
+    const forbidden = await withError("Command failed: gh api orgs/org/members/x — HTTP 403: Resource not accessible by integration").contributorClass("org/repo", "u");
+    expect(forbidden.evidence).toMatch(/forbidden \(403/);
+  });
+
+  it("a not-a-member 404 whose merged-PR search failed is unreadable, not outside", async () => {
+    const r = await withError("Command failed: gh api orgs/org/members/x — HTTP 404: Not Found", new Error("HTTP 403: API rate limit exceeded")).contributorClass("org/repo", "hz-xiaxz");
+    expect(r.class).toBe("unreadable");
+    expect(r.evidence).toMatch(/not a member of org, but the merged-PR search failed/);
+    expect(r.evidence).toMatch(/retry after the quota resets/);
+  });
+
+  it("a 404 with a readable search that found nothing is still outside", async () => {
+    expect((await withError("Command failed: gh api orgs/org/members/x — HTTP 404: Not Found").contributorClass("org/repo", "u")).class).toBe("outside");
+  });
+});

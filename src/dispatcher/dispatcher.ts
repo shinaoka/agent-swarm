@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { DispatchConfig } from "./config.js";
 import { AgentdPort, PrepareReport } from "./agentd.js";
 import { OwnerPort, OwnerSurfaceError } from "./koushi-owner.js";
-import { LedgerView } from "../ledger/ledger.js";
+import { LedgerView, stepKey as stepKeyOf } from "../ledger/ledger.js";
 import type { Step } from "../ledger/types.js";
 import { issueRefs } from "../ai-ready.js";
 import { kindFamily } from "../worker-kinds.js";
@@ -335,6 +335,16 @@ export class Dispatcher {
       } catch { /* a ledger that cannot be read does not lift the rule */ }
       if (closed) {
         return asVerdict(refuse("step_closed", `step ${step} of lead ${lead} is ${closed}: no worker starts for a step that is closed. If the work is still wanted, the lead plans it again (a new step, a new request).`));
+      }
+      // #235: the owner's hold on an issue is not one step's private state: a `waiting` step until a future time, or a
+      // `needs_owner` question, on the same issue refuses a worker for any of its steps until the hold ends.
+      if (st) {
+        const lv = mem ? new LedgerView(mem, `lead:${lead}`) : undefined;
+        const hold = lv?.issueHold(stepKeyOf(st), this.clock(), step);
+        if (hold) {
+          const when = hold.state === "waiting" ? `until ${hold.waiting?.until}${hold.waiting?.on ? ` (${hold.waiting.on})` : ""}` : "on the owner's decision";
+          return asVerdict(refuse("issue_held", `${step} is about ${stepKeyOf(st)}, which step ${hold.id} (${lead}) holds ${when}: the owner's hold covers the issue, not one step. Wait for it, or drop ${hold.id} first.`));
+        }
       }
       if (publishes && !approved && !confirmedByOwner) {
         return asVerdict(refuse("publish_needs_owner", `${lead} ${step} ends when a crate is published, and publishing needs the owner's approval: a done owner_confirms step for the same crate and version in its after, or an approval token. For a token run superagent --dispatcher --config <config dir> --state <state dir> --approve ${kind}:${slot} and pass the printed token as approval. A publish step started without either is how tlinalg 0.16.0 and t4a-cuda-runtime 0.1.2 were released on 2026-12-12.`));

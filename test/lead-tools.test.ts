@@ -1623,3 +1623,15 @@ describe("a needs_owner question is posted to the owner by the program (#231)", 
     expect(ctx.ledger.step("p1.1")!.question_event).toBeUndefined();
   });
 });
+
+describe("an unexpected crate_publish error names itself and its inputs (#234)", () => {
+  it("a program error is reported as a framework failure with crate, version, tag and step", async () => {
+    const ctx = leadCtx();
+    ctx.ledger.createPlan({ title: "publish", steps: [{ title: "owner agrees", done_when: { type: "owner_confirms" } }] }, "lead:demo");
+    ctx.ledger.setState("p1.1", "done", { actor: "program", evidence: "owner confirmed in $ev" } as any);
+    // an unexpected program error anywhere in the body (the class the lead saw) is reported with its inputs
+    (ctx.ledger as any).doneEvidence = () => { throw new TypeError("Cannot convert object to primitive value"); };
+    await expect(callTool(ctx, "crate_publish", { repo: "org/repo-a", crate: "tcontract-core", version: "0.18.1", commit: "abcdef1", tag: "v0.18.1", step: "p1.1", workdir: tmp() }))
+      .rejects.toThrow(/refused: crate_publish failed on tcontract-core 0\.18\.1 \(step p1\.1, tag v0\.18\.1, repo org\/repo-a\) with a program error, not a precondition: Cannot convert object to primitive value/);
+  });
+});

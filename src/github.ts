@@ -571,13 +571,24 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
     } catch (e) {
       const msg = (e as Error).message ?? "";
       // 404 is "not a member, or a private membership this token cannot see". Everything else — a 403, a rate limit, a
-      // network error — is *unreadable*, and must never be reported as `outside` (#138).
+      // network error — is *unreadable*, and must never be reported as `outside` (#138). #233: name **which** failure it
+      // was, because they call for different reactions: a rate limit is "retry after the quota", a 401 is "the token",
+      // a 5xx is "GitHub", and a bare 403 is "this app may not read memberships (read:org)".
       member = /HTTP 404|Not Found/.test(msg) ? "no" : "unknown";
-      if (member === "unknown" && /rate limit|HTTP 403|forbidden/i.test(msg)) membership = `the membership could not be read: ${msg.split("\n")[0].slice(0, 120)}`;
+      if (member === "unknown") {
+        const first = msg.split("\n")[0].replace(/^Command failed:\s*/, "").slice(0, 160);
+        const kind = /rate limit|secondary rate|API rate limit exceeded|abuse detection/i.test(msg) ? "rate-limited"
+          : /HTTP 401|bad credentials/i.test(msg) ? "the token was rejected (401)"
+          : /HTTP 5\d\d|Bad Gateway|Service Unavailable|timed out|ECONN|network/i.test(msg) ? "the API could not be reached (5xx/network)"
+          : /HTTP 403|forbidden|Resource not accessible/i.test(msg) ? "forbidden (403: the token may lack read:org, or the app is not allowed to read memberships)"
+          : "unreadable";
+        membership = `the membership of ${login} in ${org} could not be read: ${kind} — ${first}. This is not "not a member": retry after the quota resets, or ask the owner`;
+      }
     }
     if (member === "yes") return { class: "member", login, repo, evidence: `orgs/${org}/members/${login} answered 204` };
     // Merged PRs across the organisation (`is:pr`, not `type:pr`: the search API ignores the latter, which is why it
     // reported "no merged PR" for an account with hundreds, #77).
+    let searchFailed = "";
     try {
       // In **this repository** first: `org:` matches organisations only, so a user-owned account (`shinaoka/koushi-matrix`)
       // found nothing and a login with three merged PRs there was called outside (issue #92). `repo:` has no such limit.
@@ -585,13 +596,17 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
       let merged = 0;
       let where = "";
       for (const scope of [`repo:${org}/${name}`, `org:${org}`, `user:${org}`]) {
-        const r = await this.ghJson(["api", q(scope)]).catch(() => undefined);
+        // #233: a scope that could not be searched is remembered: "no merged PR" is an answer only when all scopes were read.
+        const r = await this.ghJson(["api", q(scope)]).catch((e) => { searchFailed = String((e as Error).message ?? e).split("\n")[0].slice(0, 120); return undefined; });
         const n = Number((r as any)?.total_count ?? 0);
         if (n > 0) { merged = n; where = scope; break; }
       }
       if (merged > 0) return { class: "prior-contributor", login, repo, evidence: `${merged} merged PR(s) matched ${where}` };
-    } catch { /* the search failed too: say what is unknown rather than guessing "outside" */ }
-    if (member === "no") return { class: "outside", login, repo, evidence: `not a member of ${org} and no merged PR there` };
+    } catch (e) { searchFailed = (e as Error).message.split("\n")[0].slice(0, 120); }
+    // #233: a search that failed is not "no merged PR": the answer is still unreadable when the membership said no but the
+    // contribution search could not be read (a rate limit hits both).
+    if (member === "no" && !searchFailed) return { class: "outside", login, repo, evidence: `not a member of ${org} and no merged PR there` };
+    if (member === "no" && searchFailed) return { class: "unreadable", login, repo, evidence: `${login} is not a member of ${org}, but the merged-PR search failed (${searchFailed}): a prior contributor cannot be ruled out — retry after the quota resets` };
     // Unreadable is its own answer: the caller must treat it as "ask, do not assume" (#138).
     return { class: "unreadable", login, repo, evidence: `${membership || `the membership of ${login} in ${org} could not be read`}, and no merged PR was found; this is not an answer, ask the owner or retry later` };
   }

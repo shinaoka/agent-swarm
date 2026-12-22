@@ -616,3 +616,23 @@ describe("a step's own open PR and a branch the brief names (#222)", () => {
     expect(opened[0]).toMatch(/push to that branch and do not open a second PR/);
   });
 });
+
+
+describe("an owner hold on an issue refuses a spawn for any of its steps (#235)", () => {
+  it("a waiting step until a future time covers the issue, not one step", async () => {
+    const mem = join(stateDir, "mem-lead-hold");
+    mkdirSync(join(mem, "tasks"), { recursive: true });
+    const l = new Ledger(mem, () => new Date("2026-12-22T06:58:00Z"), { scope: "lead:a" });
+    const { steps } = l.createPlan({ title: "triage #249", steps: [{ title: "owner decides", kind: "decision", handle: { repo: "org/repo-a", issue: 249 }, done_when: { type: "owner_confirms" } }] }, "lead:a");
+    l.setState(steps[0].id, "waiting", { actor: "lead:a", waiting_on: "owner: do not dispatch before 2026-12-23 15:00 JST", until: "2026-12-23T06:00:00Z" });
+    // a ledger that already holds such a pair (written before this fix): append the step directly, past the duplicate check
+    (l as any).emit({ type: "step_added", actor: "lead:a", step: { id: "p1.2", plan: "p1", title: "repo-a #249: implement it", notes: "", owner: "lead:a", after: [], artifacts: [], done_when: { type: "pr_merged", repo: "org/repo-a" }, state: "todo", created: "2026-12-22T08:42:00.000Z", updated: "2026-12-22T08:42:00.000Z", kind: "pr", handle: { repo: "org/repo-a" } } });
+    const d2 = new Dispatcher({ cfg: parseDispatch(`${BASE}\n[lead.lead-a]\nrepos = ["org/repo-a"]\nmemory = "${mem}"\n`, { home: HOME }), owner, agentd, book: new WorkerBook(stateDir), approvals, home: HOME, clock: () => new Date("2026-12-22T08:43:00Z") });
+    const no = await d2.handle("superagent", "worker_spawn", { kind: "claude", slot: "w1", lead: "lead-a", step: "p1.2", repos: ["org/repo-a"], brief: "implement #249" });
+    expect(no).toMatchObject({ outcome: "refused", reason: "issue_held" });
+    expect((no as any).message).toMatch(/holds until 2026-12-23T06:00:00Z/);
+    // after the hold the same spawn is granted
+    const d3 = new Dispatcher({ cfg: parseDispatch(`${BASE}\n[lead.lead-a]\nrepos = ["org/repo-a"]\nmemory = "${mem}"\n`, { home: HOME }), owner, agentd, book: new WorkerBook(stateDir), approvals, home: HOME, clock: () => new Date("2026-12-23T07:00:00Z") });
+    expect(await d3.handle("superagent", "worker_spawn", { kind: "claude", slot: "w1", lead: "lead-a", step: "p1.2", repos: ["org/repo-a"], brief: "implement #249" })).toMatchObject({ outcome: "granted" });
+  });
+});

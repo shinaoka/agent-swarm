@@ -8,6 +8,7 @@ import { DISPATCH_LANE } from "../session.js";
 import { workRoomFor } from "../config.js";
 import { dateOf, ensureDir } from "../util.js";
 import { DoneWhen, Step } from "../ledger/types.js";
+import { stepKey as keyOfStep } from "../ledger/ledger.js";
 import { GithubApi, checkTag } from "../github.js";
 import { LedgerError, LedgerView } from "../ledger/ledger.js";
 import { closingReferenceMissing } from "../ledger/stall.js";
@@ -750,6 +751,16 @@ const workerRequest = (ctx: LeadContext) =>
       // stood for one job. Ask for one step and name the others in the brief (one worker serves the step its report
       // settles; a bundle of issues is one step whose PR closes them).
       if (stepKeys.length > 1) throw new Error(`refused: worker_request takes one step, not ${stepKeys.length} (${stepKeys.join(", ")}): a worker serves the step its report settles. Ask for ${stepKeys[0]} and name the other step(s) in the brief, or plan the work as one step`);
+      // #235: an issue the owner put on hold (a `waiting` step with a future `until`, or a `needs_owner` question) takes no
+      // worker for any of its steps until the hold ends: a second step must not go around the owner's hold.
+      for (const k of stepKeys) {
+        const st = ctx.ledger.step(k)!;
+        const hold = ctx.ledger.issueHold(keyOfStep(st), ctx.clock(), k);
+        if (hold) {
+          const when = hold.state === "waiting" ? `until ${hold.waiting?.until}${hold.waiting?.on ? ` (${hold.waiting.on})` : ""}` : `on the owner's decision${hold.question ? ` (${hold.question})` : ""}`;
+          throw new Error(`refused: ${k} is about ${keyOfStep(st)}, which step ${hold.id} "${hold.title}" holds ${when}: no worker is requested for an issue the owner has held. Wait for the hold, ask the owner, or drop ${hold.id} first.`);
+        }
+      }
       // #216: work from an owner instruction that a later owner message replaced is not started.
       for (const k of stepKeys) {
         const st = ctx.ledger.step(k)!;
@@ -1878,6 +1889,8 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
         workdir: Type.String({ description: "a clean checkout of the tag on this machine" }),
       }),
       async (a) => {
+        // #234: an unexpected exception names itself and the inputs that caused it; a refusal the tool wrote passes through.
+        try {
         const st = ledger.step(a.step);
         if (!st) throw new Error(`no such step: ${a.step}`);
         if (st.done_when.type !== "owner_confirms") throw new Error(`refused: ${a.step} is done when ${st.done_when.type}, not when the owner confirms — publishing needs the owner in the path (#114)`);
@@ -1909,6 +1922,12 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
         const out = cargoPublish({ crate: a.crate, version: a.version, commit: a.commit, workdir });
         const check = await verifyPublished({ crate: a.crate, version: a.version, commit: a.commit });
         return text(`published ${a.crate} ${a.version}${out ? ` (${out.split("\n").slice(-1)[0].slice(0, 120)})` : ""}\narchived commit: ${check.ok ? `matches ${a.commit.slice(0, 8)}` : `NOT VERIFIED: ${check.why}`}`);
+        } catch (e) {
+          const said = String((e as Error)?.message ?? e);
+          if (/^refused:/.test(said)) throw e;
+          ctx.log?.(`crate_publish ${a.crate} ${a.version} (step ${a.step}, tag ${a.tag ?? "v" + a.version}): ${(e as Error)?.stack ?? said}`);
+          throw new Error(`refused: crate_publish failed on ${a.crate} ${a.version} (step ${a.step}, tag ${a.tag ?? "v" + a.version}, repo ${a.repo}) with a program error, not a precondition: ${said}. The run log has the stack; report this verbatim (it is a framework bug)`);
+        }
       }),
     mk("task_update", "Change the ledger. Step: `step` with `to` (active | waiting | parked | needs_owner | dropped; todo steps start with active), or with handle, artifact, link, pr, notes, lane, parent, owner, extra. `done` is never yours: the program sets it after checking the world, or (owner_confirm) after the owner said so. `kind` gives a step that has none its kind, once. Plan: `plan` with clear_flag and owner_event.",
       Type.Object({

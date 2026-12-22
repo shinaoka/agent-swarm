@@ -238,3 +238,35 @@ describe("a bare から is not a range, and an explicit crate list wins (#220, #
     expect(r).toMatch(/matched "cbrng から tenferro-linalg まで"/);
   });
 });
+
+
+describe("a null-prototype TOML table is never coerced to a string (#234)", () => {
+  it("resolves the crate set when members inherit version and publish, and never throws", async () => {
+    // smol-toml hands tables as null-prototype objects; `String()` on one throws "Cannot convert object to primitive value"
+    const files: Record<string, string> = {
+      "Cargo.toml": `[workspace]\nmembers = ["a/core", "b/runtime"]\n[workspace.package]\nversion = "0.18.1"\n`,
+      "a/core/Cargo.toml": `[package]\nname = "tcontract-core"\nversion.workspace = true\npublish.workspace = true\n`,
+      "b/runtime/Cargo.toml": `[package]\nname = "tcontract-runtime"\nversion = "0.18.1"\n`,
+    };
+    const readFile = async (p: string) => files[p];
+    const said = "tcontract-rs 0.18.1 の 2 crate を publish してよい";
+    expect(await approvalRefusal({ said, crate: "tcontract-core", version: "0.18.1", tag: "v0.18.1", repo: "tensor4all/tcontract-rs", readFile })).toBeUndefined();
+    expect(await approvalRefusal({ said, crate: "tcontract-runtime", version: "0.18.1", tag: "v0.18.1", repo: "tensor4all/tcontract-rs", readFile })).toBeUndefined();
+    // a crate that is not in the set is refused (not an exception)
+    expect(await approvalRefusal({ said, crate: "tcontract-other", version: "0.18.1", tag: "v0.18.1", repo: "tensor4all/tcontract-rs", readFile }))
+      .toMatch(/is not one of them|does not name tcontract-other/);
+  });
+
+  it("a member whose publish table is inherited counts as published, and a literal publish = false does not", async () => {
+    const files: Record<string, string> = {
+      "Cargo.toml": `[workspace]\nmembers = ["a/one", "a/two", "a/three"]\n`,
+      "a/one/Cargo.toml": `[package]\nname = "one"\nversion = "0.2.0"\npublish.workspace = true\n`,
+      "a/two/Cargo.toml": `[package]\nname = "two"\nversion = "0.2.0"\npublish = false\n`,
+      "a/three/Cargo.toml": `[package]\nname = "three"\nversion = "0.2.0"\n`,
+    };
+    const readFile = async (p: string) => files[p];
+    const said = "0.2.0 の crate を publish してよい（2 crate）";
+    expect(await approvalRefusal({ said, crate: "one", version: "0.2.0", tag: "v0.2.0", repo: "org/repo", readFile })).toBeUndefined();
+    expect(await approvalRefusal({ said, crate: "two", version: "0.2.0", tag: "v0.2.0", repo: "org/repo", readFile })).toMatch(/not one of them|does not name two/);
+  });
+});

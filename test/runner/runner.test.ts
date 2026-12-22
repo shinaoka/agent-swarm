@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mkdtempSync, readFileSync, readdirSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -31,8 +31,18 @@ function start(over: Partial<RunnerConfig> = {}, o: Partial<RunnerOptions> = {})
 const until = async (f: () => boolean) => { for (let i = 0; i < 600 && !f(); i++) await new Promise((r) => setTimeout(r, 5)); };
 const posted = () => hs.sent.map((c) => ({ body: c.body, to: c["m.mentions"].user_ids }));
 
-beforeEach(async () => { hs = new FakeHomeserver(ROOM, "tok"); await hs.start(); ac = new AbortController(); logs = []; code = undefined; });
-afterEach(async () => { ac.abort(); if (code) await code; await hs.stop(); });
+// The runner reads `<cwd>/.agent/state` to decide whether the previous process died mid-turn. Run every test in a fresh
+// directory: in the checkout that file is shared (and a test that aborts mid-turn leaves "running" behind, so the next test
+// sees a "host restarted" job that was never its own).
+let cwdBefore = process.cwd();
+beforeEach(async () => {
+  cwdBefore = process.cwd();
+  const d = mkdtempSync(join(tmpdir(), "runner-test-"));
+  mkdirSync(join(d, ".agent"), { recursive: true });
+  process.chdir(d);
+  hs = new FakeHomeserver(ROOM, "tok"); await hs.start(); ac = new AbortController(); logs = []; code = undefined;
+});
+afterEach(async () => { ac.abort(); if (code) await code; await hs.stop(); process.chdir(cwdBefore); });
 
 describe("a turn that hits its tool-call limit", () => {
   it("continues once instead of ending the worker, then carries on with the work", async () => {

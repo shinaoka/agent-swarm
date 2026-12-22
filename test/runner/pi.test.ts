@@ -23,8 +23,15 @@ const start = (o: Partial<RunnerOptions> = {}): Promise<number> => {
 const until = async (f: () => boolean) => { for (let i = 0; i < 600 && !f(); i++) await new Promise((r) => setTimeout(r, 5)); };
 const ready = () => until(() => hs.syncQueries.length >= 2);
 
-beforeEach(async () => { hs = new FakeHomeserver(ROOM, "tok"); await hs.start(); ac = new AbortController(); logs = []; code = undefined; dir = mkdtempSync(join(tmpdir(), "pi-adapter-")); });
-afterEach(async () => { ac.abort(); if (code) await code; await hs.stop(); rmSync(dir, { recursive: true, force: true }); });
+// same isolation as runner.test.ts: the runner reads `<cwd>/.agent/state`, which the checkout shares
+let cwdBefore = process.cwd();
+beforeEach(async () => {
+  cwdBefore = process.cwd();
+  dir = mkdtempSync(join(tmpdir(), "pi-adapter-"));
+  process.chdir(dir);
+  hs = new FakeHomeserver(ROOM, "tok"); await hs.start(); ac = new AbortController(); logs = []; code = undefined;
+});
+afterEach(async () => { ac.abort(); if (code) await code; await hs.stop(); process.chdir(cwdBefore); rmSync(dir, { recursive: true, force: true }); });
 
 describe("pi adapter through the runner", () => {
   it("one process and one session across turns; each turn's final answer is posted mentioning the lead", async () => {

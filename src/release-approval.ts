@@ -22,6 +22,12 @@ export interface ApprovalCheck {
 }
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/**
+ * #234: a value from `smol-toml` is a **null-prototype object** when it is a table, and `String()` on one throws
+ * "Cannot convert object to primitive value" (exactly the error #209 hit with `version.workspace = true`, and what the
+ * publish path must never do again). Only a real string is a string here; anything else is undefined.
+ */
+const textOf = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 const NAME = "[a-z][a-z0-9_-]{1,}";
 const FILE = "[\\w./-]+\\.(?:txt|toml|md|json|lock|py|sh|ya?ml|rs)";
 
@@ -179,10 +185,12 @@ async function workspaceSet(a: ApprovalCheck): Promise<WorkspaceSet> {
   }
   const members = Array.isArray(root?.workspace?.members) ? (root.workspace.members as unknown[]).filter((x): x is string => typeof x === "string") : undefined;
   const names: string[] = [];
+  // `publish = { workspace = true }` is an inherited table, not "unpublished": a null-prototype object compared with
+  // `=== false` is false and `Array.isArray` is false, so the table form falls through as published (what it means).
   const unpublished = (p: any) => p?.publish === false || (Array.isArray(p?.publish) && p.publish.length === 0);
   // A member may inherit its version (`version.workspace = true`), which the TOML parser gives as an object (#209: coercing
   // that object to a string threw "Cannot convert object to primitive value").
-  const inherited = typeof root?.workspace?.package?.version === "string" ? root.workspace.package.version : undefined;
+  const inherited = textOf(root?.workspace?.package?.version);
   const versionOf = (p: any): string | undefined => {
     if (typeof p?.version === "string") return p.version;
     if (p?.version && typeof p.version === "object" && (p.version as any).workspace === true) return inherited;
@@ -199,7 +207,8 @@ async function workspaceSet(a: ApprovalCheck): Promise<WorkspaceSet> {
       } catch { continue; }
       if (!pkg || unpublished(pkg)) continue;
       const v = versionOf(pkg);
-      if (typeof v === "string" && v.replace(/^v/, "") === version && typeof pkg.name === "string") names.push(pkg.name);
+      const name = textOf(pkg.name);
+      if (typeof v === "string" && v.replace(/^v/, "") === version && name) names.push(name);
     }
     return { names };
   }

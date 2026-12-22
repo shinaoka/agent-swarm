@@ -84,8 +84,24 @@ export function stepKey(s: { handle?: { repo?: string; issue?: number; pr?: numb
     const n = d.type === "issue_closed" ? d.issue : d.pr;
     if (typeof n === "number") return `${d.repo}#${n}`;
   }
-  const m = /([A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9][A-Za-z0-9_.-]*)#(\d+)/.exec(s.title ?? "");
+  // #235: the title may write `repo #249` with a space, or the repository name without its owner (the step that bypassed
+  // an owner hold was titled "tenferro-sci-rs #249: …"). A bare name counts when it looks like a repository name (a
+  // hyphen), so "issue #249" does not become an artifact.
+  const m = /([A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9][A-Za-z0-9_.-]*|[A-Za-z0-9][A-Za-z0-9_.-]*-[A-Za-z0-9_.-]+)\s*#(\d+)/.exec(s.title ?? "");
   return m ? `${m[1]}#${m[2]}` : undefined;
+}
+
+/**
+ * Whether two step keys name the same artifact: the same `owner/name#N`, or a key written without its owner on one side
+ * (`tenferro-sci-rs#249` vs `tensor4all/tenferro-sci-rs#249`). The issue number must match (#235).
+ */
+export function sameArtifact(a: string | undefined, b: string | undefined): boolean {
+  if (!a || !b) return false;
+  const pa = /^(.*)#(\d+)$/.exec(a);
+  const pb = /^(.*)#(\d+)$/.exec(b);
+  if (!pa || !pb || pa[2] !== pb[2]) return false;
+  const na = pa[1], nb = pb[1];
+  return na === nb || na.endsWith(`/${nb}`) || nb.endsWith(`/${na}`) || na.endsWith(nb) || nb.endsWith(na);
 }
 
 /** The advice a duplicate is refused with: what to do instead of a copy. */
@@ -180,6 +196,16 @@ export class LedgerView {
       // A step that is not being worked now does not hold a machine: a wait releases the lease, as a park did (#90, #116).
       .filter((s) => s.exclusive_machine && s.state !== "done" && s.state !== "dropped" && s.state !== "parked" && s.state !== "waiting")
       .map((s) => ({ machine: s.exclusive_machine!, step: s.id, title: s.title, owner: s.owner, state: s.state }));
+  }
+  /**
+   * #235: an **owner hold** on an artifact: an open step about `key` that is `waiting` for a time that has not come, or
+   * `needs_owner`. Another step for the same issue, or a worker request for it, must not go around it until then (the
+   * owner's "do not dispatch #249 before 2026-12-23 15:00" lived only in one step's `waiting` state and was bypassed).
+   */
+  issueHold(key: string | undefined, now: Date, except?: string): Step | undefined {
+    if (!key) return undefined;
+    return this.steps().find((s) => s.id !== except && s.state !== "done" && s.state !== "dropped" && sameArtifact(stepKey(s), key)
+      && (s.state === "needs_owner" || (s.state === "waiting" && !!s.waiting?.until && Date.parse(s.waiting.until) > now.getTime())));
   }
   steps(filter: { plan?: string; state?: StepState } = {}): Step[] {
     return [...this.stepsM.values()].filter((s) => (!filter.plan || s.plan === filter.plan) && (!filter.state || s.state === filter.state));
@@ -814,8 +840,14 @@ export class Ledger extends LedgerView {
   private checkOneStepPerKey(s: StepInput): void {
     const key = stepKey(s);
     if (!key) return;
-    const held = this.steps().find((x) => x.state !== "done" && x.state !== "dropped" && stepKey(x) === key);
-    if (held) throw new LedgerError(`refused: ${key} already has an open step, ${held.id} "${held.title}" (${held.state}). ${STEP_KEY_ADVICE}`);
+    const held = this.steps().find((x) => x.state !== "done" && x.state !== "dropped" && sameArtifact(stepKey(x), key));
+    if (held) {
+      // #235: when the open step is an **owner hold** (waiting for a time, or waiting on the owner), say so: a second step
+      // is not a way around it.
+      const hold = held.state === "needs_owner" ? `it waits on the owner's decision${held.question ? ` (${held.question})` : ""}`
+        : held.state === "waiting" && held.waiting?.until ? `it is held until ${held.waiting.until}${held.waiting.on ? ` (${held.waiting.on})` : ""}` : "";
+      throw new LedgerError(`refused: ${key} already has an open step, ${held.id} "${held.title}" (${held.state})${hold ? `: ${hold}` : ""}. ${hold ? "That hold is the owner's; a second step does not go around it — wait for it, or drop ${held.id} first. ".replace("${held.id}", held.id) : ""}${STEP_KEY_ADVICE}`);
+    }
   }
 
   /** A `parent` that cannot exist is refused: a step in this ledger must be there, one in a ledger this one can read must be there too. */
