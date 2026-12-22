@@ -1396,13 +1396,22 @@ async function checkOwnerAsk(ctx: { gh: Partial<GithubApi>; cfg: ToolContext["cf
   const publishAsk = (asks && /\b(publish|publishes|publishing|release|tag|tagging|approve|approval)\b|公開|タグ|リリース|承認/i.test(body))
     || /(publish|公開|タグ|リリース)[^\n]{0,40}(お願い|おねがい|してください|して下さい|いただけ|ますか|できますか)/i.test(body);
   if (publishAsk && ctx.packages?.versions) {
-    const pairs = [...String(body).matchAll(/\b([a-z][a-z0-9_-]{1,63})\s+v?(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)\b/g)].map((m) => ({ name: m[1], version: m[2] })).slice(0, 4);
+    // #229: a label next to a version ("latest 0.1.0") is not a crate name. Reading `latest` as a package returned an
+    // unrelated 2015 crate and refused an ask about a version that is not published (t4a-hip-runtime 0.1.1). Only a name
+    // that is not a field word is looked up, and the refusal names the crate and version that were read.
+    const NOT_A_NAME = new Set(["latest", "newest", "current", "previous", "version", "versions", "published", "publish", "crate", "crates", "release", "released", "tag", "tags", "yanked", "unpublished", "max", "min", "major", "minor", "patch", "from", "to", "and", "the", "only", "still", "already"]);
+    const pairs = [...String(body).matchAll(/\b([a-z][a-z0-9_-]{1,63})\s+v?(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)\b/g)]
+      .map((m) => ({ name: m[1], version: m[2] }))
+      .filter((p) => !NOT_A_NAME.has(p.name) && (/[-_]/.test(p.name) || p.name.length >= 3))
+      .slice(0, 4);
     for (const { name, version } of pairs) {
       try {
         const r = await ctx.packages.versions("crates", name);
         const hit = r.versions.find((v) => v.version === version);
         if (hit && !hit.yanked) {
-          return { refuse: `${name} ${version} is already published on crates.io${hit.publishedAt ? ` (published ${hit.publishedAt})` : ""}${r.maxVersion ? `; the latest version is ${r.maxVersion}` : ""}: do not ask the owner to approve publishing it. Record the publish as done (a package_published step settles from the registry), or ask about what actually remains.` };
+          // #229: the read itself is quoted (the crate and version looked up, the registry's latest), so a disagreement
+          // with `package_status` is visible instead of being silently replaced by another package's data.
+          return { refuse: `crates.io has ${name} ${version} (published ${hit.publishedAt ?? "at an unrecorded time"}; the registry's latest is ${r.maxVersion ?? "unknown"}): do not ask the owner to approve publishing it. Record the publish as done (a package_published step settles from the registry), or ask about what actually remains.` };
         }
       } catch { /* the registry could not be read: do not refuse on a guess */ }
     }

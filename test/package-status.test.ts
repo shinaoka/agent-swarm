@@ -81,7 +81,8 @@ describe("the owner-message check refuses a publish approval that already happen
   it("refuses 'can you approve publishing t4a-gemm 0.21.0?' with the publish date, even without a PR number", async () => {
     const c = ctx({ packages: reg });
     const out = await send(c, "Can you approve publishing t4a-gemm 0.21.0? The tag v0.21.0 is ready.");
-    expect(out).toMatch(/^not sent: t4a-gemm 0\.21\.0 is already published on crates\.io \(published 2026-12-16T00:00:00Z\)/);
+    // #229: the refusal quotes the registry read that produced it (crate, version, latest)
+    expect(out).toMatch(/^not sent: crates\.io has t4a-gemm 0\.21\.0 \(published 2026-12-16T00:00:00Z; the registry's latest is 0\.21\.0\)/);
     expect((c.matrix as FakeMatrix).sent).toHaveLength(0);
   });
   it("lets a report about the published version through, and an ask about an unpublished version", async () => {
@@ -123,5 +124,21 @@ describe("a publish approval needs its package_published step and settles at onc
     expect(out.text).not.toContain("settled at once");
     expect(c.ledger.step("p1.1")!.state).not.toBe("done");
     expect(c.ledger.step("p1.2")!.state).not.toBe("done");
+  });
+});
+
+
+describe("a label next to a version is not a crate name (#229)", () => {
+  const reg = registry([{ version: "0.1.0", publishedAt: "2026-12-21T07:02:21Z" }], "0.1.0");
+  const send = (c: LeadContext, body: string) => tool(c, "matrix_send").execute("id", { room: "owner", body, mentions: [] }).then((r: any) => r.content[0].text);
+  it("an ask that quotes package_status ('latest 0.1.0 … 0.1.1 not published') is sent, not refused", async () => {
+    const c = ctx({ packages: reg });
+    const body = "t4a-hip-runtime 0.1.1 の公開承認をお願いします。package_status では latest 0.1.0（公開済み）、0.1.1 は未公開です。";
+    expect(await send(c, body)).toMatch(/^sent /);
+  });
+  it("the same ask about a published pair is still refused, naming the crate and version that were read", async () => {
+    const c = ctx({ packages: reg });
+    const out = await send(c, "Can you approve publishing t4a-hip-runtime 0.1.0? latest 0.1.0 is on the registry.");
+    expect(out).toMatch(/^not sent: crates\.io has t4a-hip-runtime 0\.1\.0/);
   });
 });

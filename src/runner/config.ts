@@ -22,18 +22,26 @@ export function parseRunnerConfig(text: string): RunnerConfig {
  */
 export function loadRunnerConfig(path: string, env: NodeJS.ProcessEnv = process.env): RunnerConfig {
   const text = readFileSync(path, "utf8");
-  const raw = JSON.parse(text) as Record<string, unknown>;
-  if (typeof raw.access_token !== "string" || !raw.access_token) {
+  try {
+    return parseRunnerConfig(text);
+  } catch (e) {
+    // #227: the slot's runner.json holds the runtime data only; the token is a 0600 file outside the slot, named by agentd
+    // in RUNNER_TOKEN_FILE. Only that one missing field is filled from it: any other config error is reported as it is.
+    if (!String((e as Error).message).includes('"access_token"')) throw e;
     const tokenFile = env.RUNNER_TOKEN_FILE;
+    const raw = JSON.parse(text) as Record<string, unknown>;
+    let token: string | undefined;
     if (tokenFile) {
       try {
         const secret = JSON.parse(readFileSync(tokenFile, "utf8")) as { access_token?: unknown };
-        if (typeof secret.access_token === "string" && secret.access_token) raw.access_token = secret.access_token;
-      } catch { /* the runner reports the missing token below, naming no secret material */ }
+        if (typeof secret.access_token === "string" && secret.access_token) token = secret.access_token;
+      } catch { /* reported below, naming no secret material */ }
     }
+    // removed from this process's environment, so the CLI the runner starts (the agent) never sees it
     delete env.RUNNER_TOKEN_FILE;
     delete process.env.RUNNER_TOKEN_FILE;
-    if (typeof raw.access_token !== "string" || !raw.access_token) throw new Error(`channel config: "access_token" must be a non-empty string (not in ${path}, and RUNNER_TOKEN_FILE gave no token either)`);
+    if (!token) throw new Error(`channel config: "access_token" must be a non-empty string (it is not in ${path}, and RUNNER_TOKEN_FILE names no readable token file)`);
+    raw.access_token = token;
+    return parseRunnerConfig(JSON.stringify(raw));
   }
-  return parseRunnerConfig(JSON.stringify(raw));
 }
