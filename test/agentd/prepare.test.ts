@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { renameSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { main } from "../../src/agentd/main.js";
-import { execGit, prepareSlot, PrepareRefused, type Git, stripBuildDirs, GH_WRAPPER, GIT_CREDENTIAL, KILLER_WRAPPER, stripCredentialSections } from "../../src/agentd/prepare.js";
+import { execGit, prepareSlot, PrepareRefused, type Git, stripBuildDirs, GH_WRAPPER, GIT_CREDENTIAL, KILLER_WRAPPER, stripCredentialSections, STEP_PR_HIT_JQ } from "../../src/agentd/prepare.js";
 import { parseWorkers } from "../../src/agentd/workers.js";
 import { FakeTmux } from "./fake-tmux.js";
 
@@ -912,6 +912,31 @@ describe("the slot refuses a second PR for the same step (#224)", () => {
     expect(wrapper).toContain(".agent/job.json");
     expect(wrapper).toContain("tr '.' '-'");
     expect(wrapper).toContain("step $step_id already has an open PR");
+    // #225: the emitted script must parse as sh (a quote broken by the filter made every gh call fall through), and the
+    // filter must emit nothing when no PR matches (the `// empty` half).
+    expect(spawnSync("sh", ["-n", join(root, "s1", ".agent", "bin", "gh")]).status).toBe(0);
+    expect(wrapper).toContain(".[0] // empty");
     expect(r.dir).toBeTruthy();
+  });
+});
+
+
+describe("the step-PR guard's jq filter (#225)", () => {
+  const jq = (json: unknown, id: string) => {
+    const r = spawnSync("jq", ["-r", "--arg", "id", id, "--arg", "slug", id.replace(/\./g, "-"), STEP_PR_HIT_JQ], { input: JSON.stringify(json), encoding: "utf8" });
+    expect(r.status, r.stderr).toBe(0);
+    return r.stdout.trim();
+  };
+
+  it("prints nothing when no open PR carries the step (the created PR is allowed)", () => {
+    expect(jq([], "p838.1")).toBe("");
+    expect(jq([{ number: 12, title: "other work", headRefName: "fix/other", body: "unrelated" }], "p838.1")).toBe("");
+    // a step id that is a prefix of another step's must not match
+    expect(jq([{ number: 12, title: "p838.10 work", headRefName: "ci/p838-10-x", body: "p838.10" }], "p838.1")).toBe("");
+  });
+
+  it("names the PR whose branch slug or body names the step", () => {
+    expect(jq([{ number: 3306, title: "t", headRefName: "ci/p833-4-ref-aware-gpu-crates", body: "" }], "p833.4")).toBe("#3306 (ci/p833-4-ref-aware-gpu-crates)");
+    expect(jq([{ number: 3307, title: "p833.4 GPU fix", headRefName: "other", body: "Step p833.4" }], "p833.4")).toBe("#3307 (other)");
   });
 });

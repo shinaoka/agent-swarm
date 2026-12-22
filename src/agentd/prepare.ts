@@ -104,6 +104,13 @@ echo "posted $verdict at $short on $repo#$pr"
  * of it on tensor4all/docker-images#1 and #2, 2026-12-15) and approving a review (`.agent/bin/review-post` is the one path
  * that keeps the one-verdict-per-head rule). The real `gh` is the first one after this directory on PATH.
  */
+/**
+ * #225: the jq filter that names the open PR a step already has (a branch slug `p833-4` or the step id `p833.4`). It must
+ * print **nothing** when no PR matches: `.[0]` alone is `null`, and `null | "#\(.number) …"` is the literal `#null (null)`,
+ * which made every `gh pr create` look like a duplicate.
+ */
+export const STEP_PR_HIT_JQ = `[.[] | select(((.headRefName // "") | test("(^|[^a-z0-9])" + $slug + "([^0-9]|$)"; "i")) or (((.body // "") + " " + (.title // "")) | test("(^|[^A-Za-z0-9_.-])" + $id + "([^A-Za-z0-9_-]|$)")))] | .[0] // empty | "#\\(.number) (\\(.headRefName))"`;
+
 export const GH_WRAPPER = `#!/bin/sh
 set -eu
 case "$0" in
@@ -251,7 +258,7 @@ case "$1 $2" in
       if [ -n "$step_id" ]; then
         step_slug=$(printf '%s' "$step_id" | tr '.' '-')
         json=$("$real" pr list -R "$repo" --state open --json number,title,headRefName,body 2>/dev/null || true)
-        hit=$(printf '%s' "$json" | jq -r --arg id "$step_id" --arg slug "$step_slug" '[.[] | select(((.headRefName // "") | test("(^|[^a-z0-9])" + $slug + "([^0-9]|$)"; "i")) or (((.body // "") + " " + (.title // "")) | test("(^|[^A-Za-z0-9_.-])" + $id + "([^A-Za-z0-9_-]|$)")))] | .[0] | "#\(.number) (\(.headRefName))"' 2>/dev/null | head -1 || true)
+        hit=$(printf '%s' "$json" | jq -r --arg id "$step_id" --arg slug "$step_slug" '${STEP_PR_HIT_JQ}' 2>/dev/null | head -1 || true)
         if [ -n "$hit" ]; then
           echo "refused: step $step_id already has an open PR $hit: push to that PR's branch and report the new head — do not open a second PR. If that branch cannot be reused, stop and tell the lead (a duplicate PR is closed unmerged) (#224)." >&2
           exit 1
