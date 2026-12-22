@@ -290,13 +290,18 @@ user = "${LEAD}"
       const file = join(home, "projects", "workers", "here-w1", ".agent", "runner.json");
       const j = JSON.parse(readFileSync(file, "utf8"));
       const root = (await owner.messages(WORK)).find((m) => /Job here-w1/.test(m.body))!.event_id;
-      expect(statSync(file).mode & 0o777).toBe(0o600);
-      expect({ ...j, access_token: "(token)" }).toEqual({ homeserver: tw.url, user_id: SLOT1, access_token: "(token)", room_id: WORK, thread_root: root, lead: LEAD, allowed_senders: [LEAD, SA], wake_budget: { max: 5, window_seconds: 600 } });
-      const whoami = await (await fetch(`${tw.url}/_matrix/client/v3/account/whoami`, { headers: { authorization: `Bearer ${j.access_token}` } })).json();
+      // #227: runner.json is runtime data the agent may read; the Matrix token is a 0600 file outside the slot.
+      expect(statSync(file).mode & 0o777).toBe(0o644);
+      expect(j.access_token).toBeUndefined();
+      expect(j).toEqual({ homeserver: tw.url, user_id: SLOT1, room_id: WORK, thread_root: root, lead: LEAD, allowed_senders: [LEAD, SA], wake_budget: { max: 5, window_seconds: 600 } });
+      const secretFile = join(home, "state", "secrets", "here-w1.json");
+      const secret = JSON.parse(readFileSync(secretFile, "utf8")) as { access_token: string };
+      expect(statSync(secretFile).mode & 0o777).toBe(0o600);
+      const whoami = await (await fetch(`${tw.url}/_matrix/client/v3/account/whoami`, { headers: { authorization: `Bearer ${secret.access_token}` } })).json();
       expect(whoami.user_id).toBe(SLOT1);
       expect(existsSync(join(home, "projects", "workers", "here-w1", "repo", "flaky.txt"))).toBe(true);
       const jsonl = readFileSync(join(dispatcherDir, "dispatch.jsonl"), "utf8");
-      expect(jsonl).not.toContain(j.access_token);
+      expect(jsonl).not.toContain(secret.access_token);
       expect(jsonl).not.toContain("answer with what you changed");
       expect(readJsonl<any>(join(dispatcherDir, "dispatch.jsonl")).filter((l) => l.request === "worker_spawn").slice(0, 1).map((l) => [l.request, l.outcome])).toEqual([["worker_spawn", "granted"]]);
     });
