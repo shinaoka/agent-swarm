@@ -1754,3 +1754,46 @@ describe("a refused owner-room send re-joins and retries (#244)", () => {
     expect(ctx.ledger.step("p1.1")!.question_event).toBeTruthy();
   });
 });
+
+describe("an outside verdict at the head stops a second review (#246)", () => {
+  it("refuses a review worker for a head a collaborator already reviewed, and for a withdrawn request", async () => {
+    const ctx = leadCtx();
+    const HEAD = "a1b2".repeat(10);
+    const gh = ctx.gh as any;
+    gh.prs.set(31, { number: 31, author: "lingrui96", labels: ["xreview:requested"], headSha: HEAD, reviewHeads: [], base: "main", state: "open", reviews: [] } as any);
+    gh.comments.set(31, [{ author: "lingrui96", at: "2026-12-23T17:13:57Z", body: `VERDICT: CHANGES_REQUESTED ${HEAD}\n\nblocking: the docs link` }]);
+    const w = { spawn: async () => "granted", list: async () => "", tail: async () => "", send: async () => "", kill: async () => "" } as any;
+    const tools = workerTools(w, undefined, gh);
+    const spawn = tools.find((t) => t.name === "worker_spawn")!;
+    await expect(spawn.execute("id", { kind: "agy", slot: "evo-w1", repos: ["org/repo-a"], pr: 31, brief: "review it" }))
+      .rejects.toThrow(/already has a verdict at head .*lingrui96/);
+    // the request withdrawn: no xreview:requested, no verdict
+    gh.comments.set(31, []);
+    gh.prs.get(31).labels = [];
+    await expect(spawn.execute("id", { kind: "agy", slot: "evo-w1", repos: ["org/repo-a"], pr: 31, brief: "review it" }))
+      .rejects.toThrow(/no longer carries xreview:requested/);
+  });
+});
+
+describe("a queued merge in a repository without a verdict-status producer names the real blocker (#247)", () => {
+  it("does not warn about 'verdict at head' and names the failing required check", async () => {
+    const ctx = leadCtx({ merges: { merge: async () => "queued o/r#1 for auto-merge (squash): the branch policy refuses the merge now" } } as any);
+    const HEAD = "b2c3".repeat(10);
+    const gh = ctx.gh as any;
+    gh.prs.set(41, { number: 41, author: "agent-swarm-shinaoka[bot]", labels: ["ci-override"], headSha: HEAD, reviewHeads: [HEAD], base: "main", state: "open", body: "ci-override: the workspace job is a known scheduling flake" } as any);
+    gh.comments.set(41, [
+      { author: "agent-swarm-shinaoka[bot]", at: "2026-12-24T01:00:00Z", body: `Verdict: APPROVE ${HEAD}\nHead reviewed: ${HEAD}\n\nReviewed by: evo-w9 (claude-sonnet-evo): claude/anthropic/sonnet` },
+      { author: "lead-demo", at: "2026-12-24T01:10:00Z", body: "ci-override: the required check Rust (workspace) is a known scheduling flake because the runner was preempted" },
+    ]);
+    gh.statusesByRef.set(HEAD, []); // no verdict at head status, ever
+    gh.repoFile = async () => { throw new Error("404"); }; // and no workflow file
+    gh.prChecks = async () => [{ name: "Rust (workspace)", state: "FAILURE", bucket: "fail", link: "" }];
+    // the real case: the protection read is not available (403), so the program cannot pre-refuse; GitHub queues the merge
+    gh.protection = async () => ({ branch: "main", requiredChecks: [], requiredApprovals: 0, conversationResolution: false, enforceAdmins: false, linearHistory: false, rules: [], error: "protection read failed: HTTP 403" });
+    const out = String((await callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 41 })).content[0].text);
+    expect(out).toMatch(/queued/);
+    expect(out).toMatch(/does not produce a "verdict at head" status/);
+    expect(out).toMatch(/Rust \(workspace\) fail/);
+    expect(out).not.toMatch(/verdict at head" status is still/);
+  });
+});

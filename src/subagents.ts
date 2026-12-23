@@ -4,7 +4,7 @@ import { LoadedConfig, SubagentRole } from "./config.js";
 import { GithubApi, GithubReader } from "./github.js";
 import { Ledger } from "./ledger/ledger.js";
 import { gateVerdictBody, trustedVerdictAuthors, verdictAtHead, verdictKind, verdictKindWord, verdictProvisional } from "./verdicts.js";
-import { ensureVerdictStatus } from "./verdict-status.js";
+import { ensureVerdictStatus, verdictStatusProduced } from "./verdict-status.js";
 import { formatProvenance, providerFamily } from "./verdict-provenance.js";
 import { hasOwnerToken } from "./github.js";
 import { Memory } from "./memory.js";
@@ -170,6 +170,12 @@ export class SubagentRunner implements SubagentStarter {
             // The shared predicate: a comment counts only with both lines (Verdict + Head reviewed), so a status report
             // that mentions the head and the word "approve" no longer blocks the real verdict (#72).
             const at = verdictAtHead(head, { comments, reviews: (pr?.reviews ?? []) as any, recorded: verdicts as any, trusted: trustedVerdictAuthors(this.d.cfg.project.github, hasOwnerToken(a.repo.split("/")[0])) });
+            // #246: a verdict from outside the swarm answers the same request. A second full review of that head is not
+            // posted; the reviewer is told to report only the points the first one does not have.
+            const outside = verdictAtHead(head, { comments, reviews: (pr?.reviews ?? []) as any });
+            if (outside && !at) {
+              throw new Error(`refused: ${a.repo}#${a.pr} already has a verdict at this head (${head.slice(0, 8)}) from ${outside.by} (${outside.source}, ${outside.kind}), posted outside the swarm: a second full review of the same head is not posted. Put only the blocking findings the first review does not have in a short comment (gh is not available here; give them to your lead), or review the new head if one exists.`);
+            }
             // A comment is not a review: it moves no label, so `pr_merge` still refuses the head for `xreview:requested`. Refusing
             // here as well leaves the head with no agent-reachable merge path at all (#139), so a comment is superseded and only
             // a review or a recorded verdict blocks the second one.
@@ -189,6 +195,7 @@ export class SubagentRunner implements SubagentStarter {
           const statusNote = async (): Promise<string> => {
             if (!head || provisional) return "";
             try {
+              if (!(await verdictStatusProduced({ gh: this.d.gh as any, repo: a.repo!, head }))) return "";
               const st = await ensureVerdictStatus({
                 gh: this.d.gh as any, repo: a.repo!, pr: a.pr!, head,
                 trusted: trustedVerdictAuthors(this.d.cfg.project.github, hasOwnerToken(a.repo!.split("/")[0])),

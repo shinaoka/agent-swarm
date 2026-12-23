@@ -64,6 +64,27 @@ export function refreshAlreadySent(comments: VerdictCommentLike[] | undefined, a
   return (comments ?? []).some((c) => isVerdictRefresh(c.body) && (!after || !c.at || Date.parse(c.at) > Date.parse(after)));
 }
 
+/**
+ * #247: does this repository produce the `verdict at head` status at all? A repository without the shared
+ * `xreview-labels.yml` has no such context: warning about it, refreshing it and queueing auto-merge "until it turns green"
+ * sends the lead after a requirement it can never meet (koushi-matrix#2669).
+ */
+export async function verdictStatusProduced(o: { gh: VerdictStatusGh & { repoFile?: (repo: string, path: string, ref: string) => Promise<string> }; repo: string; head: string }): Promise<boolean> {
+  // A status or check of that name at the head proves a producer exists.
+  const [statuses, runs] = await Promise.all([
+    o.gh.commitStatuses ? o.gh.commitStatuses(o.repo, o.head).catch(() => []) : Promise.resolve([]),
+    (o.gh as any).prChecks ? (o.gh as any).prChecks(o.repo, o.head).catch(() => []) : Promise.resolve([]),
+  ]);
+  if ([...(statuses ?? []), ...(runs ?? [])].some((x: any) => VERDICT_CHECK.test(String(x.name ?? x.context ?? "")))) return true;
+  // Else: the workflow file is the producer's source.
+  if (!o.gh.repoFile) return false;
+  for (const ref of [o.head, "main", "master"]) {
+    const t = await o.gh.repoFile(o.repo, ".github/workflows/xreview-labels.yml", ref).catch(() => undefined);
+    if (typeof t === "string" && t.length > 0) return true;
+  }
+  return false;
+}
+
 export interface VerdictStatusGh {
   issueComments?(repo: string, n: number): Promise<Array<{ author: string; at: string; body: string }>>;
   commitStatuses?(repo: string, ref: string): Promise<Array<{ name: string; state: string; bucket: string }>>;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ensureVerdictStatus, refreshAlreadySent, verdictStatusMismatch } from "../src/verdict-status.js";
+import { ensureVerdictStatus, refreshAlreadySent, verdictStatusMismatch, verdictStatusProduced } from "../src/verdict-status.js";
 
 const HEAD = "ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12";
 const verdict = { author: "agent-swarm-shinaoka[bot]", body: `Verdict: APPROVE ${HEAD}\nHead reviewed: ${HEAD}`, at: "2026-12-21T22:03:47Z" };
@@ -57,5 +57,19 @@ describe("an APPROVE verdict and the repository's verdict at head status (#223)"
     const ok = await ensureVerdictStatus({ gh, repo: "org/repo", pr: 3305, head: HEAD, wait: async () => {} });
     expect(ok).toMatchObject({ refreshed: false, still: false, state: "success" });
     expect(posted).toBe(0);
+  });
+});
+
+describe("a repository without a verdict-status producer is not asked for one (#247)", () => {
+  it("is produced when a status of that name exists, or the workflow file is there", async () => {
+    const noRuns = { commitStatuses: async () => [{ name: "verdict at head", state: "SUCCESS", bucket: "pass" }] };
+    expect(await verdictStatusProduced({ gh: noRuns as any, repo: "o/r", head: "abc" })).toBe(true);
+    const fileOnly = { commitStatuses: async () => [], repoFile: async (_r: string, p: string, ref: string) => (p.includes("xreview-labels.yml") && ref === "main" ? "name: xreview labels" : undefined) };
+    expect(await verdictStatusProduced({ gh: fileOnly as any, repo: "o/r", head: "abc" })).toBe(true);
+  });
+
+  it("is not produced for a repository with no status and no workflow (koushi-matrix)", async () => {
+    const none = { commitStatuses: async () => [], repoFile: async () => { throw new Error("no such file"); } };
+    expect(await verdictStatusProduced({ gh: none as any, repo: "o/r", head: "abc" })).toBe(false);
   });
 });

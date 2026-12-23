@@ -24,7 +24,7 @@ import { RELAY_PREFIX } from "../matrix/relay.js";
 import { cargoPublish, verifyPublished } from "../release.js";
 import { approvalExcepts, approvalRefusal, approvalTextFor } from "../release-approval.js";
 import { findDuplicateOpenIssue, type OpenIssueLike } from "../issue-duplicate.js";
-import { ensureVerdictStatus } from "../verdict-status.js";
+import { ensureVerdictStatus, verdictStatusProduced } from "../verdict-status.js";
 import { crossProvider, formatProvenance, kindProvider, provenanceOf } from "../verdict-provenance.js";
 import { instructionOfStep } from "../instruction-supersede.js";
 import { hasOwnerToken } from "../github.js";
@@ -1085,9 +1085,22 @@ const prMerge = (ctx: LeadContext) =>
       // status that is still not green instead of leaving the PR waiting silently.
       if (/^queued\b/.test(String(merged)) && pr?.headSha) {
         try {
-          const st = await ensureVerdictStatus({ gh: ctx.gh as any, repo: a.repo, pr: a.number, head: pr.headSha, trusted: vTrusted, pollMs: 2000, graceAttempts: 2, attempts: 3 });
-          if (st.still) return `${merged}\n\nWARNING: the APPROVE verdict is at head ${pr.headSha.slice(0, 8)}, but the repository's "verdict at head" status is still ${st.state} after one /xreview-refresh: auto-merge cannot complete until the check turns green. Report this in #sir; do not report the PR as waiting for auto-merge only.`;
-          if (st.refreshed) return `${merged}\n\nthe repository's "verdict at head" status was not green when the merge was queued; /xreview-refresh was posted once and the status is now ${st.state}.`;
+          // #247: ask whether this repository produces the `verdict at head` status at all; without a producer, a warning
+          // about it and an /xreview-refresh send the lead after a requirement it can never meet.
+          const produced = await verdictStatusProduced({ gh: ctx.gh as any, repo: a.repo, head: pr.headSha });
+          if (produced) {
+            const st = await ensureVerdictStatus({ gh: ctx.gh as any, repo: a.repo, pr: a.number, head: pr.headSha, trusted: vTrusted, pollMs: 2000, graceAttempts: 2, attempts: 3 });
+            if (st.still) return `${merged}\n\nWARNING: the APPROVE verdict is at head ${pr.headSha.slice(0, 8)}, but the repository's "verdict at head" status is still ${st.state} after one /xreview-refresh: auto-merge cannot complete until the check turns green. Report this in #sir; do not report the PR as waiting for auto-merge only.`;
+            if (st.refreshed) return `${merged}\n\nthe repository's "verdict at head" status was not green when the merge was queued; /xreview-refresh was posted once and the status is now ${st.state}.`;
+          } else {
+            // Name what the branch policy actually waits for: the failing or absent required checks, not a status this
+            // repository does not produce.
+            const unmet = (await ctx.gh.prChecks?.(a.repo, pr.headSha).catch(() => []) ?? []).filter((x) => x.bucket !== "pass").map((x) => `${x.name} ${x.bucket}`);
+            const prot = await (ctx.gh as any).protection?.(a.repo).catch(() => undefined);
+            const required = (prot?.requiredChecks ?? []) as string[];
+            const absent = required.filter((c) => !unmet.some((u) => u.startsWith(`${c} `)));
+            return `${merged}\n\nnote: this repository does not produce a "verdict at head" status (no xreview-labels workflow), so nothing is waiting for one${unmet.length ? `; the branch policy's unmet check(s): ${unmet.join(", ")}` : ""}${absent.length ? `; required context(s) with no run at this head: ${absent.join(", ")}` : ""}. The auto-merge entry completes when those pass — if any of them has no producer, ask the owner to correct the branch policy instead of waiting.`;
+          }
         } catch { /* the stall patrol watches the same discrepancy */ }
       }
       return merged;
@@ -1160,6 +1173,9 @@ const reviewCarry = (ctx: LeadContext) =>
       // or missing status gets one /xreview-refresh, and a status still not green is reported by the lead.
       let verdictStatus: string | undefined;
       try {
+        if (!(await verdictStatusProduced({ gh: ctx.gh as any, repo: a.repo, head: pr.headSha }))) {
+          return text({ carried: rule, from: a.from, to: pr.headSha, evidence, note: "this repository does not produce a verdict at head status (no xreview-labels workflow): nothing to refresh" });
+        }
         const st = await ensureVerdictStatus({ gh: ctx.gh as any, repo: a.repo, pr: a.number, head: pr.headSha, trusted: vTrusted, pollMs: 2000, graceAttempts: 2, attempts: 3 });
         if (st.still) verdictStatus = `the APPROVE verdict is at head ${pr.headSha.slice(0, 8)}, but the repository's "verdict at head" status is still ${st.state} after one /xreview-refresh: the merge stays blocked — report it in #sir (do not report the PR as waiting for auto-merge only)`;
         else if (st.refreshed) verdictStatus = `the repository's "verdict at head" status was not green; /xreview-refresh was posted once and the status is now ${st.state}`;
@@ -2287,8 +2303,15 @@ export function workerTools(w: WorkerPort & { ledger?: { workerRequests(): Array
           const pr = await gh.pr(a.repos[0], a.pr).catch(() => undefined);
           if (pr) {
             const comments: Array<{ author: string; body: string }> = await gh.issueComments?.(a.repos[0], a.pr).catch(() => []) ?? [];
-            const at = verdictAtHead(pr.headSha, { comments, reviews: (pr.reviews ?? []) as any, trusted: trustedForRepo?.(a.repos[0]) });
-            if (at) throw new Error(`refused: ${a.repos[0]}#${a.pr} already has a verdict at head ${pr.headSha.slice(0, 8)}: ${at.by} (${at.source}, ${at.kind}). Do not start another review worker; read it with gh action=comments.`);
+            // #246: "is this head already reviewed?" is asked of **every** author, not only the swarm's own posts: a
+            // collaborator's review answers the request just as well, and a second full review of the same head is the
+            // duplicate the rule forbids. (The merge gate keeps the stricter trusted-author rule.)
+            const any = verdictAtHead(pr.headSha, { comments, reviews: (pr.reviews ?? []) as any });
+            if (any) throw new Error(`refused: ${a.repos[0]}#${a.pr} already has a verdict at head ${pr.headSha.slice(0, 8)}: ${any.by} (${any.source}, ${any.kind}). Do not start another review worker; read it with gh action=comments. If the first review left a point open, post only that point as a short addition instead of a second full review.`);
+            // Also: a review request that was withdrawn while the worker waited (#246: the label was removed at 17:14).
+            if (!pr.labels.some((l) => String(l).toLowerCase() === "xreview:requested")) {
+              throw new Error(`refused: ${a.repos[0]}#${a.pr} no longer carries xreview:requested: the review request was answered or withdrawn, so a review worker is not started. Read the PR's comments and verdicts before spending a turn.`);
+            }
           }
         }
         // The long instructions travel file → dispatcher, not through the model: the request message carried the path
