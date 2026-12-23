@@ -46,6 +46,8 @@ export interface Step {
   question_event?: string;
   /** #231: when the question was posted, so the patrol can age it. */
   question_at?: string;
+  /** #240: an owner hold on this step's work (`merge は owner が diff を読むまでしない`), released by the owner's later word. */
+  hold?: { text: string; by: string; at: string; event?: string };
   /** The step this one serves: an id of this ledger, or `<scope>:<id>` for another agent's ledger (`sa:p1.2`). */
   parent?: string;
   /** The resource it ties up; two steps on one lane are not active at once. */
@@ -127,6 +129,8 @@ export type LedgerEvent = Base &
     | { type: "handle_set"; step: string; handle: Handle }
     /** #231: the question of a `needs_owner` step was posted to #sir (or could not be). */
     | { type: "question_asked"; step: string; event?: string; at: string; error?: string }
+    /** #240: an owner hold was set (`hold` present) or released (`hold` omitted). */
+    | { type: "hold_set"; step: string; hold?: { text: string; by: string; at: string; event?: string } }
     /** A migrated (kind-less) step is given its kind, once. */
     | { type: "kind_set"; step: string; kind: string }
     | { type: "artifact_added"; step: string; artifact: Artifact }

@@ -11,6 +11,8 @@ export interface RequestFields {
   step?: string;
   /** 1 is the most urgent. */
   priority: number;
+  /** The model the requester needs (`gpt`, `deepseek`, `sonnet`, `opus`, `gemini`), when the kind alone is not enough (#242). */
+  model?: string;
   /** One line and the few points the superagent must judge: the details live in a file (see `details`). */
   brief: string;
   /** Where the full instructions are, as a path on this machine (the lead writes them, the program moves them). */
@@ -33,7 +35,7 @@ export const withoutMentionPrefix = (body: string): string => body.replace(/^(?:
 export function formatRequest(r: RequestFields): string {
   return [
     REQUEST_HEADER,
-    `lead: ${r.lead}`, `kind: ${r.kind}`, `repo: ${r.repo}`, ...(r.step ? [`step: ${r.step}`] : []), `priority: ${r.priority}`, ...(r.details ? [`details: ${r.details}`] : []),
+    `lead: ${r.lead}`, `kind: ${r.kind}`, ...(r.model ? [`model: ${r.model}`] : []), `repo: ${r.repo}`, ...(r.step ? [`step: ${r.step}`] : []), `priority: ${r.priority}`, ...(r.details ? [`details: ${r.details}`] : []),
     "", r.brief,
   ].join("\n");
 }
@@ -51,7 +53,7 @@ export function parseRequest(body: string): RequestFields | undefined {
   const priority = Number(head.get("priority") ?? DEFAULT_PRIORITY);
   const { lead, kind, repo } = { lead: head.get("lead"), kind: head.get("kind"), repo: head.get("repo") };
   if (!lead || !kind || !repo || !Number.isInteger(priority) || priority < 1) return undefined;
-  return { lead, kind, repo, ...(head.get("step") ? { step: head.get("step") } : {}), priority, ...(head.get("details") ? { details: head.get("details") } : {}), brief: blank < 0 ? "" : lines.slice(blank + 1).join("\n").trim() };
+  return { lead, kind, ...(head.get("model") ? { model: head.get("model") } : {}), repo, ...(head.get("step") ? { step: head.get("step") } : {}), priority, ...(head.get("details") ? { details: head.get("details") } : {}), brief: blank < 0 ? "" : lines.slice(blank + 1).join("\n").trim() };
 }
 
 /** A lead withdraws a request it posted: the step was dropped, or another carrier took the work. */
@@ -115,10 +117,12 @@ export class RequestBook {
     this.s = new JsonState<RequestData>(join(stateDir, "worker-requests.json"), { requests: [] });
   }
 
-  /** Workers the dispatcher granted in this process: `dispatch_answer started` may name only these. */
-  private granted = new Set<string>();
-  grant(worker: string): void { this.granted.add(worker); }
+  /** Workers the dispatcher granted in this process: `dispatch_answer started` may name only these (with the kind). */
+  private granted = new Map<string, string>();
+  grant(worker: string, kind?: string): void { this.granted.set(worker, kind ?? ""); }
   wasGranted(worker: string): boolean { return this.granted.has(worker); }
+  /** #242: the kind a granted worker was started with, so the answer can name the model that actually ran. */
+  grantedKind(worker: string): string | undefined { return this.granted.get(worker) || undefined; }
 
   add(r: QueuedRequest): boolean {
     if (this.s.value.requests.some((x) => x.id === r.id)) return false;

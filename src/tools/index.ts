@@ -28,7 +28,7 @@ import { ensureVerdictStatus } from "../verdict-status.js";
 import { crossProvider, formatProvenance, kindProvider, provenanceOf } from "../verdict-provenance.js";
 import { instructionOfStep } from "../instruction-supersede.js";
 import { hasOwnerToken } from "../github.js";
-import { kindFamily } from "../worker-kinds.js";
+import { kindFamily, modelFamily, modelFamilyOfHint } from "../worker-kinds.js";
 
 function mk<T extends TSchema>(name: string, description: string, parameters: T, run: (a: Static<T>) => Promise<string> | string): AgentTool<T> {
   return {
@@ -729,7 +729,7 @@ const leadCiLogs = (ctx: LeadContext) =>
  */
 const workerRequest = (ctx: LeadContext) =>
   mk("worker_request", "Ask the superagent for a worker: kind, repository (one of yours), the step it serves (one of your ledger's), its priority (1 is most urgent, default 5), a short brief and, when the instructions are long, `details` with the full text. The program writes `details` to a file and the message carries the path: the superagent judges the brief and never reads the whole thing, while the worker gets all of it. Posted in your work room; the answer comes there in the request's thread.",
-    Type.Object({ kind: Type.String(), repo: Type.String(), step: opt(Type.String({ description: "the one step this worker serves" })), steps: opt(Type.Array(Type.String(), { description: "one step (same as step); more than one is refused — a request serves one step, name the others in the brief" })), priority: opt(Type.Integer({ minimum: 1, maximum: 9 })), why: opt(Type.String({ description: "the owner's reason, when a rule would otherwise refuse (an issue assigned to someone else)" })), brief: Type.String({ description: "one line of purpose and at most three points: what the superagent must judge" }), details: opt(Type.String({ description: "the full instructions when they are long (steps, prohibitions, acceptance); written to a file, never into the message" })) }),
+    Type.Object({ kind: Type.String(), model: opt(Type.String({ description: "the model family this request needs (gpt, deepseek, sonnet, opus, gemini) when the kind alone is ambiguous: a request for a GPT reviewer is not filled by a DeepSeek slot" })), repo: Type.String(), step: opt(Type.String({ description: "the one step this worker serves" })), steps: opt(Type.Array(Type.String(), { description: "one step (same as step); more than one is refused — a request serves one step, name the others in the brief" })), priority: opt(Type.Integer({ minimum: 1, maximum: 9 })), why: opt(Type.String({ description: "the owner's reason, when a rule would otherwise refuse (an issue assigned to someone else)" })), brief: Type.String({ description: "one line of purpose and at most three points: what the superagent must judge" }), details: opt(Type.String({ description: "the full instructions when they are long (steps, prohibitions, acceptance); written to a file, never into the message" })) }),
     async (a) => {
       leadRepo(ctx, a.repo, "write");
       const stepKeys = a.steps?.length ? a.steps : a.step ? [a.step] : [];
@@ -836,11 +836,30 @@ const workerRequest = (ctx: LeadContext) =>
         details = join(dir, `${stepKey ?? a.repo.replace(/\//g, "_")}-${stamp}.md`);
         writeFileSync(details, a.details.endsWith("\n") ? a.details : a.details + "\n");
       }
-      const { eventId } = await ctx.matrix.send({
-        roomId: ctx.workRoom ?? ctx.cfg.project.matrix.ownerRoom, mentions: [superagent],
-        body: formatRequest({ lead: ctx.actor.replace(/^lead:/, ""), kind: a.kind, repo: a.repo, step: stepKey, priority, brief: a.brief, ...(details ? { details } : {}) }),
-      });
-      ctx.ledger.recordWorkerRequest({ id: eventId, kind: a.kind, repo: a.repo, step: stepKey, priority, brief: a.brief, ...(details ? { details } : {}) }, ctx.actor);
+      // #239: the request body is fixed here; the message is sent with a backoff, because Matrix answers 500 M_UNKNOWN for a
+      // moment (Tuwunel after a full disk) and losing the request means the step cannot move. The ledger record is written
+      // **after** the send on success, and with a local id when every attempt failed, so the queue still holds the work.
+      const requestBody = formatRequest({ lead: ctx.actor.replace(/^lead:/, ""), kind: a.kind, ...(a.model ? { model: a.model } : {}), repo: a.repo, step: stepKey, priority, brief: a.brief, ...(details ? { details } : {}) });
+      let eventId: string | undefined;
+      let lastError = "";
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          eventId = (await ctx.matrix.send({ roomId: ctx.workRoom ?? ctx.cfg.project.matrix.ownerRoom, mentions: [superagent], body: requestBody })).eventId;
+          break;
+        } catch (e) {
+          lastError = String((e as Error).message ?? e);
+          // Only a transient failure is retried: a 5xx (or a network error) may clear in seconds; a 4xx will not.
+          const transient = /\b5\d\d\b|M_UNKNOWN|ECONN|ETIMEDOUT|socket|network/i.test(lastError);
+          if (!transient || attempt === 3) break;
+          await new Promise((r) => setTimeout(r, attempt * 2000));
+        }
+      }
+      if (!eventId) {
+        const local = `local:${a.step ?? a.repo.replace(/\//g, "_")}:${Date.now()}`;
+        ctx.ledger.recordWorkerRequest({ id: local, kind: a.kind, ...(a.model ? { model: a.model } : {}), repo: a.repo, step: stepKey, priority, brief: a.brief, ...(details ? { details } : {}) } as any, ctx.actor);
+        throw new Error(`the request was not delivered (${lastError.slice(0, 200)}): it is recorded in your ledger as ${local}, but the superagent has not seen it. This is a Matrix write failure, not a refusal; retry worker_request once the homeserver writes again (the dispatch lane answers requests it can read), or hand the work over another way.`);
+      }
+      ctx.ledger.recordWorkerRequest({ id: eventId, kind: a.kind, ...(a.model ? { model: a.model } : {}), repo: a.repo, step: stepKey, priority, brief: a.brief, ...(details ? { details } : {}) } as any, ctx.actor);
       return text({ requested: eventId, priority, note: "posted in your work room; the answer comes there, in this request's thread" });
     });
 
@@ -1004,6 +1023,17 @@ const prMerge = (ctx: LeadContext) =>
       // A label is not a verdict — the merge gate is the verdict comment at the head, and only that (#36: the label was
       // fresh and self-applied, the review landed four minutes after the merge and asked for changes). The label stays as
       // a hint; `labelStanding` is still computed for the message below.
+      // #240: the owner's hold on this PR's work, as a structured record on the step (the notes' prose is not read). It
+      // blocks the merge whatever the verdict says; only the owner's later message releases it (`task_update release_hold`).
+      {
+        const held = ctx.ledger.steps().filter((x) => x.hold && ((x.handle?.repo === a.repo && x.handle?.pr === a.number)
+          || (x.done_when.type === "pr_merged" && x.done_when.repo === a.repo && x.done_when.pr === a.number)
+          || (x.handle?.repo === a.repo && typeof x.handle?.issue === "number" && (pr.closes ?? []).includes(`${a.repo}#${x.handle.issue}`))));
+        if (held.length && !a.why) {
+          const h = held[0];
+          throw new Error(`refused: ${a.repo}#${a.number} is on an owner hold set on ${h.id} (${h.hold!.at}${h.hold!.event ? `, the owner's ${h.hold!.event}` : ""}): "${h.hold!.text}". The merge waits for the owner's later word about this PR; when it comes, task_update ${h.id} release_hold=true with that message's id, then merge. "why" is not the release.`);
+        }
+      }
       // #238: who produced the verdict the gate accepts? The program writes that line; prose in the body ("gpt adversarial
       // review") is ignored. A verdict posted without the line on or after PROVENANCE_SINCE is refused, and a recorded
       // producer from the implementation's own provider does not satisfy a cross-provider review.
@@ -1977,6 +2007,9 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
         artifact: opt(Type.Record(Type.String(), Type.Unknown(), { description: "an intermediate PR or output, e.g. {pr: 'org/repo#5', role: 'pin'}; it never completes a step" })),
         notes: opt(Type.String()), lane: opt(Type.String()), parent: opt(Type.String()), owner: opt(Type.String()), extra: opt(Type.Record(Type.String(), Type.Unknown())),
         plan: opt(Type.String()), clear_flag: opt(Type.Boolean()), owner_event: opt(Type.String()),
+        hold: opt(Type.String({ description: "put an owner hold on this step: the owner's words (e.g. 'merge は owner が diff を読むまでしない'). pr_merge refuses while it is set; only the owner's later message about the same PR releases it (release_hold)" })),
+        hold_event: opt(Type.String({ description: "the owner's message event id that set or releases the hold" })),
+        release_hold: opt(Type.Boolean({ description: "release the step's hold (the owner said so; give hold_event)" })),
       }),
       async (a) => {
         const out: string[] = [];
@@ -1993,6 +2026,20 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
           }
         }
         if (a.step) {
+          // #240: an owner hold is structured, not prose in the notes: pr_merge reads it.
+          if (a.hold || a.release_hold) {
+            const st = ledger.step(a.step);
+            if (!st) throw new LedgerError(`no such step: ${a.step}`);
+            if (a.release_hold) {
+              // the text is read before the release: `st` is the ledger's own object, which the event mutates
+              const was = st.hold?.text;
+              if (!was) out.push("no hold to release");
+              else { ledger.setHold(a.step, undefined, actor); out.push(`hold released (was: ${was.slice(0, 80)})`); }
+            } else {
+              ledger.setHold(a.step, { text: String(a.hold).slice(0, 300), by: "owner", at: ctx.clock().toISOString(), ...(a.hold_event ? { event: a.hold_event } : {}) }, actor);
+              out.push(`hold set: ${String(a.hold).slice(0, 80)}${a.hold_event ? ` (owner's ${a.hold_event})` : ""}`);
+            }
+          }
           if (a.link) { ledger.addLink(a.step, a.link, actor); out.push("link added"); }
           if (a.pr !== undefined) { ledger.fillCondition(a.step, { pr: a.pr }, actor); out.push("pr filled in"); }
           if (a.done_when) { await checkDoneWhenKind(ctx.gh, a.done_when as DoneWhen, (m) => ctx.log?.(m)); ledger.replaceCondition(a.step, a.done_when as DoneWhen, actor); out.push("condition replaced"); }
@@ -2322,8 +2369,18 @@ export function dispatchTools(ctx: Pick<ToolContext, "cfg" | "matrix" | "threadL
         if (a.outcome === "started") {
           if (!a.worker) throw new Error("started needs the worker's name");
           if (!book.wasGranted(a.worker)) throw new Error(`${a.worker} is not a worker the dispatcher started for you: call worker_spawn and give the name it returned`);
+          // #242: the request's kind is authoritative for the **model**. A GPT request (`pi-mac`) may move to another
+          // machine's GPT slot (`pi-evo`), never to a DeepSeek slot; an opus request is not a sonnet slot. The kind the
+          // worker actually started with is named in the answer, so the lead never believes a different model ran.
+          const startedKind = book.grantedKind(a.worker) ?? "";
+          const wanted = modelFamilyOfHint(r.model) ?? modelFamily(r.kind);
+          const got = startedKind ? modelFamily(startedKind) : wanted;
+          if (startedKind && wanted && got !== wanted) {
+            throw new Error(`refused: request ${r.id} asked for a ${r.kind} worker (${wanted}), and ${a.worker} is a ${startedKind} slot (${got}): the model is not interchangeable. Say "waiting" until a ${wanted} slot is free, or refuse; do not start a different model for this request.`);
+          }
+          const kindNote = startedKind ? ` (kind ${startedKind}, model ${modelFamily(startedKind)})` : "";
           // The thread's id goes in the answer: without it the lead has no address for the thread the dispatcher opened (#53).
-          msg = `Request ${r.id} (${what}): worker ${a.worker} started. Its job thread is ${a.thread ? a.thread : "open in your work room"} with your brief: follow it there${a.thread ? ` (post into it with thread=${a.thread})` : ""}.`;
+          msg = `Request ${r.id} (${what}): worker ${a.worker}${kindNote} started. Its job thread is ${a.thread ? a.thread : "open in your work room"} with your brief: follow it there${a.thread ? ` (post into it with thread=${a.thread})` : ""}.`;
         } else if (a.outcome === "waiting") {
           if (!a.reason || !a.look_again_minutes) throw new Error("waiting needs a reason and look_again_minutes: no request waits without a time");
           const until = new Date(now.getTime() + a.look_again_minutes * 60_000);

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { renameSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { main } from "../../src/agentd/main.js";
-import { execGit, prepareSlot, PrepareRefused, type Git, stripBuildDirs, GH_WRAPPER, GIT_CREDENTIAL, KILLER_WRAPPER, stripCredentialSections, STEP_PR_HIT_JQ } from "../../src/agentd/prepare.js";
+import { execGit, prepareSlot, PrepareRefused, type Git, stripBuildDirs, GH_WRAPPER, GIT_CREDENTIAL, KILLER_WRAPPER, REVIEW_POST, stripCredentialSections, STEP_PR_HIT_JQ } from "../../src/agentd/prepare.js";
 import { parseWorkers } from "../../src/agentd/workers.js";
 import { FakeTmux } from "./fake-tmux.js";
 
@@ -496,7 +496,9 @@ describe("the slot's review-post command (#103)", () => {
     prep();
     const script = readFileSync(join(root, "s1", ".agent", "bin", "review-post"), "utf8");
     // the TS template turns the \n into real newlines inside the single-quoted printf format (valid sh)
-    expect(script).toContain(`printf 'Verdict: %s %s\nHead reviewed: %s\n\n' "$verdict" "$head" "$head"`);
+    expect(script).toContain(`[ -n "$prov" ] && printf '%s\n\n' "$prov"`);
+    // the posting path is still there after the guards (the provenance work once dropped it)
+    expect(script).toContain('gh pr comment "$pr" -R "$repo" --body-file "$tmp"');
     expect(script).toContain("--body \"Verdict: $verdict at $head (see the comment above)\"");
   });
 });
@@ -1069,5 +1071,32 @@ describe("a rejected App token is named at the shim (#232)", () => {
     const copy = join(root, "s1", ".agent", "home", ".config", "agent-swarm", "gh-app-token-org");
     const age = (Date.now() - statSync(copy).mtimeMs) / 60_000;
     expect(age).toBeGreaterThan(45); // the copy carries the mint's age, not "now"
+  });
+});
+
+
+describe("the slot's review-post writes an expanded provenance line (#241)", () => {
+  it("the jq in the script expands the worker, kind, CLI, provider and model", () => {
+    // run the script's own jq program against a provenance file, with the real jq
+    const m = /prov=\$\{\}|prov=\$\(jq -r '([\s\S]*?)' \.agent\/verdict-provenance\.json/.exec(REVIEW_POST);
+    const prog = m?.[1] ?? REVIEW_POST.slice(REVIEW_POST.indexOf("(.worker //"), REVIEW_POST.indexOf("' .agent/verdict-provenance.json"));
+    expect(prog).toContain("(.worker //");
+    const fixture = JSON.stringify({ worker: "mac-w9", kind: "pi-deepseek-mac", cli: "pi", provider: "deepseek", model: "deepseek-v4.1-flash" });
+    const r = spawnSync("jq", ["-r", prog], { input: fixture, encoding: "utf8" });
+    expect(r.status, r.stderr).toBe(0);
+    const line = r.stdout.trim();
+    expect(line).toBe("Reviewed by: mac-w9 (pi-deepseek-mac): pi/deepseek/deepseek-v4.1-flash");
+    expect(line).not.toMatch(/\(\$[wkcpm]\)/); // no unexpanded placeholder
+    // and the template emits jq's interpolation backslashes (a TS template once ate them, posting the raw placeholders)
+    expect(REVIEW_POST).toContain('"Reviewed by: \\($w)"');
+  });
+
+  it("refuses to post when the provenance line still holds a placeholder, and refuses a duplicate kind at a head", () => {
+    expect(REVIEW_POST).toMatch(/did not expand/);
+    expect(REVIEW_POST).toMatch(/one verdict per head and kind/);
+    // the script as emitted parses
+    const f = join(mkdtempSync(join(tmpdir(), "rp-")), "review-post");
+    writeFileSync(f, REVIEW_POST, { mode: 0o755 });
+    expect(spawnSync("sh", ["-n", f]).status).toBe(0);
   });
 });

@@ -1667,3 +1667,52 @@ describe("the merge gate reads the verdict's program-written provenance (#238)",
       .rejects.toThrow(/carries no "Reviewed by:" line/);
   });
 });
+
+
+describe("an owner hold on the step blocks the merge (#240)", () => {
+  const HEAD = "d".repeat(40);
+  const setup = () => {
+    const ctx = leadCtx({ merges: { merge: async () => "merged" } } as any);
+    const gh = ctx.gh as any;
+    gh.prs.set(11, { number: 11, author: "agent-swarm-shinaoka[bot]", labels: [], headSha: HEAD, reviewHeads: [HEAD], base: "main", state: "open" } as any);
+    gh.comments.set(11, [{ author: "agent-swarm-shinaoka[bot]", at: "2026-12-23T01:00:00Z", body: `Verdict: APPROVE ${HEAD}\nHead reviewed: ${HEAD}\n\nReviewed by: evo-w9 (claude-sonnet-evo): claude/anthropic/sonnet` }]);
+    ctx.ledger.createPlan({ title: "work", steps: [{ title: "merge it", kind: "pr", handle: { repo: "org/repo-a", pr: 11 }, done_when: { type: "pr_merged", repo: "org/repo-a", pr: 11 } }] }, "lead:demo");
+    return ctx;
+  };
+  it("is refused while set, and goes through after the owner's release", async () => {
+    const ctx = setup();
+    const set = await callTool(ctx, "task_update", { step: "p1.1", hold: "merge は owner が diff を読むまでしない", hold_event: "$ev1" }).then((r: any) => r.content[0].text, (e: Error) => `THREW set: ${e.message}\n${e.stack?.split("\n").slice(0, 4).join("\n")}`);
+    expect(String(set)).toMatch(/hold set/);
+    await expect(callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 11 }))
+      .rejects.toThrow(/is on an owner hold set on p1\.1 .*"merge は owner が diff を読むまでしない"/);
+    const rel = String((await callTool(ctx, "task_update", { step: "p1.1", release_hold: true, hold_event: "$ev2" })).content?.[0]?.text ?? "");
+    expect(rel).toMatch(/hold released/);
+    const after = await callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 11 }).then((r: any) => r.content[0].text, (e: Error) => `THREW: ${e.message}`);
+    expect(after).toBe("merged");
+  });
+});
+
+describe("a worker request survives a transient Matrix failure (#239)", () => {
+  it("retries a 500 and posts once the write works", async () => {
+    const ctx = leadCtx();
+    ctx.ledger.createPlan({ title: "p", steps: [{ title: "w", done_when: { type: "pr_merged", repo: "org/repo-a", pr: 1 } }] }, "lead:demo");
+    let calls = 0;
+    const real = (ctx.matrix as any).send.bind(ctx.matrix);
+    (ctx.matrix as any).send = async (m: any) => { calls++; if (calls < 3) throw new Error("matrix 500 M_UNKNOWN"); return real(m); };
+    const out = String((await callTool(ctx, "worker_request", { kind: "claude", repo: "org/repo-a", step: "p1.1", brief: "b" })).content?.[0]?.text ?? "");
+    expect(out).toMatch(/worker-request|\$sent/);
+    expect(calls).toBe(3);
+    expect(ctx.ledger.workerRequests()).toHaveLength(1);
+  }, 20_000);
+
+  it("keeps the request in the ledger and says it was not delivered when every attempt fails", async () => {
+    const ctx = leadCtx();
+    ctx.ledger.createPlan({ title: "p", steps: [{ title: "w", done_when: { type: "pr_merged", repo: "org/repo-a", pr: 1 } }] }, "lead:demo");
+    (ctx.matrix as any).send = async () => { throw new Error("matrix 500 M_UNKNOWN"); };
+    const err = await callTool(ctx, "worker_request", { kind: "claude", repo: "org/repo-a", step: "p1.1", brief: "b" }).then(() => "", (e: Error) => e.message);
+    expect(err).toMatch(/the request was not delivered \(matrix 500 M_UNKNOWN/);
+    expect(err).toMatch(/recorded in your ledger as local:p1\.1:/);
+    expect(ctx.ledger.workerRequests()).toHaveLength(1);
+    expect(ctx.ledger.workerRequests()[0].step).toBe("p1.1");
+  }, 20_000);
+});

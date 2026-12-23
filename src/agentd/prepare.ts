@@ -77,11 +77,30 @@ trap 'rm -f "$tmp"' EXIT
 # not the worker's prose. .agent/verdict-provenance.json is written by worker-runner at startup.
 prov=""
 if [ -f .agent/verdict-provenance.json ]; then
+  # #241: the jq string uses \( ... ) interpolation; the template must emit the backslashes (a TS template eats a lone \\()
   prov=$(jq -r '
     (.worker // "worker") as $w | (.kind // "") as $k | (.cli // "?") as $c | (.provider // "?") as $p | (.model // "?") as $m |
-    "Reviewed by: \($w)" + (if $k == "" then "" else " (\($k))" end) + ": \($c)/\($p)/\($m)"
+    "Reviewed by: \\($w)" + (if $k == "" then "" else " (\\($k))" end) + ": \\($c)/\\($p)/\\($m)"
   ' .agent/verdict-provenance.json 2>/dev/null || true)
 fi
+# #241: a provenance line that still holds placeholders is a broken template, and pr_merge would rightly refuse the
+# verdict. Post nothing and say why, instead of writing a line the gate cannot read.
+case "$prov" in
+  *'(\$'*|*'($w)'*|*'($k)'*|*'($c)'*|*'($p)'*|*'($m)'*)
+    echo "refused: the provenance template did not expand ($prov): the slot's review-post is out of date (agentd prepare writes it); report this to your lead — the verdict was not posted" >&2
+    exit 3 ;;
+esac
+# One verdict per head and kind: a second verdict of the same kind is refused, but a *different* kind at the same head
+# supersedes it (a reviewer that changes its mind must reach the PR: #240 — a CHANGES_REQUESTED that never got posted left
+# the APPROVE as the newest verdict).
+seen_head=$(gh api "repos/$repo/issues/$pr/comments?per_page=100" --jq "[.[] | select((.body // \"\") | test(\"Verdict: \" + \"$verdict\")) | select(.body | test(\"Head reviewed: $short|Head: $short\"))] | length" 2>/dev/null || echo 0)
+case "$seen_head" in ''|*[!0-9]*) seen_head=0 ;; esac
+if [ "$seen_head" -gt 0 ]; then
+  echo "refused: $repo#$pr already has a $verdict verdict at $short: one verdict per head and kind. A different verdict (a reviewer that changed its mind) supersedes it and is accepted; this one is a duplicate." >&2
+  exit 2
+fi
+tmp=$(mktemp)
+trap 'rm -f "$tmp"' EXIT
 { printf 'Verdict: %s %s\nHead reviewed: %s\n\n' "$verdict" "$head" "$head"; [ -n "$prov" ] && printf '%s\n\n' "$prov"; cat "$body"; } > "$tmp"
 if [ "\${DRY:-0}" = 1 ]; then echo "would post $verdict at $short on $repo#$pr"; exit 0; fi
 gh pr comment "$pr" -R "$repo" --body-file "$tmp" >/dev/null
@@ -108,6 +127,7 @@ if [ "$verdict" = APPROVE ]; then
   fi
 fi
 echo "posted $verdict at $short on $repo#$pr"
+
 `;
 
 /**

@@ -99,10 +99,11 @@ export interface DaemonOptions {
  * live on the prototype and are not copied by a spread (the first real run found `worker_list`, `worker_tail`, `worker_send` and
  * `worker_kill` failing with "w.list is not a function").
  */
-export function withGrants(w: WorkerPort, onSpawn: (slot: string) => void): WorkerPort {
+export function withGrants(w: WorkerPort, onSpawn: (slot: string, kind: string) => void): WorkerPort {
   return {
-    // The dispatcher may choose the slot (#134): the answer names it, and that is what the grant records.
-    spawn: async (a) => { const r = await w.spawn(a); const m = /\b([a-z0-9-]+-w\d+)\b/i.exec(String(r)); onSpawn(a.slot ?? m?.[1] ?? ""); return r; },
+    // The dispatcher may choose the slot (#134): the answer names it, and that is what the grant records. The kind comes
+    // from the caller (#242: the answer names the model that actually ran).
+    spawn: async (a) => { const r = await w.spawn(a); const m = /\b([a-z0-9-]+-w\d+)\b/i.exec(String(r)); onSpawn(a.slot ?? m?.[1] ?? "", a.kind); return r; },
     list: () => w.list(), tail: (a) => w.tail(a), send: (a) => w.send(a), kill: (a) => w.kill(a),
   };
 }
@@ -674,7 +675,7 @@ export class Daemon {
 
   /** A spawn the dispatcher granted is remembered: only such a worker may be reported to a lead as started. */
   private recordGrants(w: WorkerPort): WorkerPort {
-    return withGrants(w, (slot) => this.requests.grant(slot));
+    return withGrants(w, (slot, kind) => this.requests.grant(slot, kind));
   }
 
   private settleWake(items: InboundItem[]): void {

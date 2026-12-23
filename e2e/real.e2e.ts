@@ -275,7 +275,7 @@ user = "${LEAD}"
       expect(shape(handoff)).toEqual({ from: SA, to: [LEAD], thread: undefined, body: `${LEAD} Lead a: please take the flaky test in org/repo (step sa:p1.1).` });
       expect(shape(request)).toEqual({ from: LEAD, to: [SA], thread: undefined, body: `${SA} dispatch-input: worker-request\nlead: a\nkind: claude\nrepo: org/repo\nstep: p1.1\npriority: 3\n\n${BRIEF1}` });
       expect(shape(answerAck)).toEqual({ from: LEAD, to: [], thread: handoff.event_id, body: "Asked for a worker." });
-      expect(shape(answer)).toEqual({ from: SA, to: [LEAD], thread: request.event_id, body: `${LEAD} lead-input: worker-answer ${request.event_id} started\nRequest ${request.event_id} (claude for org/repo, step p1.1): worker here-w1 started. Its job thread is open in your work room with your brief: follow it there.` });
+      expect(shape(answer)).toEqual({ from: SA, to: [LEAD], thread: request.event_id, body: `${LEAD} lead-input: worker-answer ${request.event_id} started\nRequest ${request.event_id} (claude for org/repo, step p1.1): worker here-w1 (kind claude, model claude) started. Its job thread is open in your work room with your brief: follow it there.` });
       expect(shape(report)).toEqual({ from: LEAD, to: [SA], thread: undefined, body: `${SA} Report: here-w1 finished step p1.1 in org/repo.` });
       expect(shape(root)).toEqual({ from: SA, to: [SLOT1], thread: undefined, body: `${SLOT1} Job here-w1 for a (step p1.1).\n\n${BRIEF1}` });
       expect(shape(workerAnswer)).toEqual({ from: SLOT1, to: [LEAD], thread: root.event_id, body: `done 1: [message from ${SA}, event ${root.event_id}]\n${root.body}` });

@@ -7,7 +7,7 @@ import { OwnerPort, OwnerSurfaceError } from "./koushi-owner.js";
 import { LedgerView, stepKey as stepKeyOf } from "../ledger/ledger.js";
 import type { Step } from "../ledger/types.js";
 import { issueRefs } from "../ai-ready.js";
-import { kindFamily } from "../worker-kinds.js";
+import { kindFamily, modelFamily, modelFamilyOfHint } from "../worker-kinds.js";
 import { checkOwnership, checkSpawn, leadOf, refuse, Refusal, WorkerRecord } from "./rules.js";
 import { Verdict } from "./server.js";
 import { Approvals, WorkerBook } from "./state.js";
@@ -55,6 +55,8 @@ export interface DispatcherDeps {
   onEnded?: (w: WorkerRecord) => void;
   /** The owner's message with that id, when this process can read the lead's threads: what the confirmation actually said. */
   ownerMessage?: (lead: string, eventId: string) => string | undefined;
+  /** #242: the queued request a spawn is answering, so its model family can be enforced. Absent: the rule cannot run. */
+  requestOf?(id: string): { kind: string; model?: string } | undefined;
   /** The open PRs of a repository, for the one-open-PR-per-issue rule (#165); `pr` reads the step's own PR (#222). Absent: the check cannot run. */
   gh?: {
     listOpen(repo: string): Promise<{ prs: Array<{ number: number; title: string; closes?: string[]; headRef?: string; headSha?: string }> }>;
@@ -206,6 +208,20 @@ export class Dispatcher {
     // The lead's full instructions, when the spawn carries only its one-line brief: the details file is in the lead's memory
     // and this program runs where it is. A brief that already quotes the file is left alone (2026-12-07, #49).
     brief = withLeadDetails(brief, leadOf(this.d.cfg, lead)?.memory, step);
+    // #243/#242: the *model* is not interchangeable. When the lane spawns for a queued request (it passes `request`), the
+    // request's kind fixes the model family: a GPT request (`pi-mac`) may move to another machine's GPT slot, never to a
+    // DeepSeek slot, and an opus request is not a sonnet slot. The lane cannot substitute a different model to keep busy.
+    {
+      const reqId = str(a.request);
+      const req = reqId ? this.d.requestOf?.(reqId) : undefined;
+      if (req) {
+        const wanted = modelFamilyOfHint((req as any).model) ?? modelFamily(req.kind);
+        const got = modelFamily(kind);
+        if (wanted && got !== wanted) {
+          return asVerdict(refuse("model_family", `the request ${reqId} asks for a ${req.kind} worker (${wanted}) and ${kind} is ${got}: the model is not interchangeable, and a verdict by another model is not the review the request needs. Answer "waiting" until a ${wanted} slot is free (or refuse), and do not start a different model for it.`));
+        }
+      }
+    }
     const approved = approval !== undefined && this.d.approvals.valid(approval, kind, slot);
     const check = () => checkSpawn(this.d.cfg, caller, { kind, slot, lead, repos, approved }, this.d.book.list());
     // A refusal by rule must not touch Koushi (prepare() lists, and may revoke, there). Only a verdict that depends on

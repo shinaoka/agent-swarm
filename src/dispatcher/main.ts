@@ -83,6 +83,16 @@ export async function dispatcherMain(o: { configDir: string; stateDir?: string; 
     // A worker that vanished is written to the audit with its lead and step: the lead reads it in its stall check (`worker_gone`)
     // and the superagent's dispatch run sees it in `dispatch.jsonl`, so neither has to poll the table to find out (#123).
     onEnded: (w) => console.error(`[dispatcher] worker ${w.name} (${w.lead ?? "no lead"} ${w.step ?? ""}) ended without a finish: its session was gone`),
+    // #242/#243: the request a spawn answers, so the model family it asks for is enforced (the request book is the
+    // superagent's, in this state dir; the lane passes the request's id to worker_spawn).
+    requestOf: (id) => {
+      try {
+        const book = JSON.parse(readFileSync(join(stateDir, "worker-requests.json"), "utf8")) as { requests?: Array<{ id: string; kind: string; model?: string }> } | Array<{ id: string; kind: string; model?: string }>;
+        const list = Array.isArray(book) ? book : book.requests ?? [];
+        const r = list.find((x) => x.id === id);
+        return r ? { kind: r.kind, ...(r.model ? { model: r.model } : {}) } : undefined;
+      } catch { return undefined; }
+    },
   });
   const server = new DispatcherServer({ dir: stateDir, callers: Object.keys(cfg.callers), handler: d.handle, audit: new DispatchAudit(join(stateDir, "dispatch.jsonl")) });
   await server.start();

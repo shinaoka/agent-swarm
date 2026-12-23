@@ -71,12 +71,13 @@ describe("worker_request", () => {
     expect(matrix.sent).toHaveLength(3);
   });
 
-  it("a failed post records nothing, so it can be asked again", async () => {
+  it("a failed post keeps the request in the ledger under a local id (#239), and can be asked again", async () => {
     const { matrix, ledger, call } = leadCtx();
-    matrix.send = async () => { throw new Error("offline"); };
-    await expect(call("worker_request", { kind: "claude", repo: "org/repo", brief: "b" })).rejects.toThrow("offline");
-    expect(ledger.workerRequests()).toEqual([]);
-  });
+    matrix.send = async () => { throw new Error("matrix 500 M_UNKNOWN"); };
+    await expect(call("worker_request", { kind: "claude", repo: "org/repo", brief: "b" })).rejects.toThrow(/not delivered/);
+    expect(ledger.workerRequests()).toHaveLength(1);
+    expect(ledger.workerRequests()[0].id).toMatch(/^local:/);
+  }, 20_000);
 
   it("the superagent's answer reaches the lead's program, which records it before the lead reads it", async () => {
     const f = faux();
@@ -578,5 +579,39 @@ describe("a closed step takes its work with it (#224)", () => {
     expect(cancel).toMatchObject({ mentions: ["ACC"] });
     expect(cancel!.body).toContain("step p1.1 is dropped");
     expect(ledger.step("p1.1")!.handle?.worker).toBeUndefined();
+  });
+});
+
+describe("a request is answered by the same model, never a substitute (#242/#243)", () => {
+  it("refuses a DeepSeek slot for a GPT request and names what to wait for", async () => {
+    const f = faux();
+    const { d, matrix } = boot(f);
+    d.requests.grant("mac-w9", "pi-deepseek-mac");
+    router(f, { parent: [
+      f.call("dispatch_pending", {}),
+      f.call("dispatch_answer", { id: "$r1", outcome: "started", worker: "mac-w9", thread: "$t" }),
+      f.say("done"),
+    ] });
+    await d.handleMention(arrive(matrix, "$r1", 1000, 5, "review PR #33", "p1.1", "@lead-a:x", "pi-mac"));
+    await d.lanes.idle();
+    // the request is still open and no answer was posted
+    expect(d.requests.get("$r1")!.closed).toBeUndefined();
+    expect(matrix.sent.some((m) => m.body.includes("worker mac-w9"))).toBe(false);
+  });
+
+  it("accepts another machine's GPT slot and names its kind and model in the answer", async () => {
+    const f = faux();
+    const { d, matrix } = boot(f);
+    d.requests.grant("evo-w4", "pi-evo");
+    router(f, { parent: [
+      f.call("dispatch_pending", {}),
+      f.call("dispatch_answer", { id: "$r2", outcome: "started", worker: "evo-w4", thread: "$t" }),
+      f.say("done"),
+    ] });
+    await d.handleMention(arrive(matrix, "$r2", 1000, 5, "review PR #35", "p1.1", "@lead-a:x", "pi-mac"));
+    await d.lanes.idle();
+    const answer = matrix.sent.find((m) => m.body.includes("worker evo-w4"));
+    expect(answer?.body).toContain("kind pi-evo");
+    expect(answer?.body).toContain("model pi-gpt");
   });
 });
