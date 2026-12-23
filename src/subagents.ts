@@ -319,6 +319,7 @@ export class SubagentRunner implements SubagentStarter {
       // `review_post` is the reviewer's whole output: a refusal at that call loses the verdict (#141), so it is exempt like
       // `submit_result`. Both are the subagent's way of answering, not a tool it happens to use.
       budget: { toolCalls: role.budget.toolCalls, toolMs: 10 * 60_000 }, budgetExempt: ["submit_result", "review_post"],
+      ...(this.d.cfg.project.custom?.sessionHeader ? { sessionId: a.thread ?? id, sessionHeader: this.d.cfg.project.custom.sessionHeader } : {}),
       maxTurns: this.d.cfg.project.budget.turnsPerRun, onCost: (c) => this.d.spend.add(c), halt: () => this.haltReason(),
       handoverFraction: 0.9, transcriptPath: this.d.memory.path(this.d.memory.transcriptPath(id)),
     });

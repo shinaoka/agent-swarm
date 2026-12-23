@@ -167,3 +167,17 @@ describe("the thinking level reaches the transport (#213)", () => {
     f.reg.unregister();
   });
 });
+
+describe("a conversation id reaches the transport (#Command Code session header)", () => {
+  it("passes sessionId and the configured session header on every request", async () => {
+    const f = faux();
+    const { o } = opts(f, { requireAck: false, sessionId: "$thread-1", sessionHeader: "CommandCode-Session-Id" });
+    const seen: any[] = [];
+    f.reg.setResponses([f.say("done")]);
+    await executeRun({ ...o, streamFn: (model: any, context: any, options: any) => { seen.push(options); return streamSimple(model, context, options); } });
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen[0].sessionId).toBe("$thread-1");
+    expect(seen[0].headers).toEqual({ "CommandCode-Session-Id": "$thread-1" });
+    f.reg.unregister();
+  });
+});

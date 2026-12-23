@@ -1000,6 +1000,7 @@ export class LeadDaemon {
       acked: () => true,
       handoverFraction: cfg.project.handoverFraction,
       ...(cfg.project.custom?.reasoningEffort ? { reasoningEffort: cfg.project.custom.reasoningEffort } : {}),
+      ...(cfg.project.custom?.sessionHeader ? { sessionId: thread ?? id, sessionHeader: cfg.project.custom.sessionHeader } : {}),
       ...(cfg.project.handoffNudge ? { handoffStale: () => { const m = this.memory.mtime("handoff.md"); return m > 0 && m < started.getTime(); } } : {}),
       maxTurns: cfg.project.budget.turnsPerRun,
       onTool: () => { toolCalls++; },

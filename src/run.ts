@@ -70,6 +70,13 @@ export interface RunOptions {
   /** Passed to the transport as the model's thinking effort ("low", "high", "max"); absent: the endpoint's default. */
   reasoningEffort?: string;
   /**
+   * The conversation's id: sent as `options.sessionId` (pi-ai's affinity headers) and in `sessionHeader` when the model
+   * configures one (`CommandCode-Session-Id`): one id per thread, reused across its turns so the provider can cache.
+   */
+  sessionId?: string;
+  /** The header the session id goes into (the model's `session_header`); absent: only pi-ai's own affinity headers. */
+  sessionHeader?: string;
+  /**
    * True when this run moved something but its handoff is older than the run: one nudge tells the model to write the
    * state it will need next time, so the next run does not spend turns searching for it (2026-12-05).
    */
@@ -226,6 +233,10 @@ export async function executeRun(o: RunOptions): Promise<RunOutcome> {
     // `reasoning` (ThinkingLevel); `reasoningEffort` is kept for a custom stream function that read it before (#213:
     // only reasoningEffort was set, so the default transport ignored it and the agents never thought at all).
     ...(o.reasoningEffort ? { reasoning: o.reasoningEffort, reasoningEffort: o.reasoningEffort } : {}),
+    // #Command Code 2026-12-23: a chat request without a session id is refused (400 session_id_required). One id per
+    // conversation: the thread the run belongs to, so a follow-up in the same thread is served from the same session.
+    ...(o.sessionId ? { sessionId: o.sessionId } : {}),
+    ...(o.sessionId && o.sessionHeader ? { headers: { [o.sessionHeader]: o.sessionId } } : {}),
     getApiKey: (provider: string) => customApiKey(o.model) ?? getEnvApiKey(provider),
     convertToLlm: (ms: AgentMessage[]) => ms.filter((m: any) => ["user", "assistant", "toolResult"].includes(m.role)) as Message[],
     toolExecution: "sequential" as const,

@@ -259,6 +259,8 @@ export function makeRunFn(d: SessionDeps): (lane: string, first: InboundItem[], 
       acked: () => acked,
       handoverFraction: cfg.project.handoverFraction,
       ...(cfg.project.custom?.reasoningEffort ? { reasoningEffort: cfg.project.custom.reasoningEffort } : {}),
+      // The conversation id: the thread the run answers (a DM or a work-room thread), so its turns share one session.
+      ...(cfg.project.custom?.sessionHeader ? { sessionId: thread ?? id, sessionHeader: cfg.project.custom.sessionHeader } : {}),
       maxTurns: cfg.project.budget.turnsPerRun,
       onCost: (c) => d.spend.add(c), costOf: costFnFor(cfg.project.custom),
       halt: () => undefined, // the cost ceiling does not halt a run

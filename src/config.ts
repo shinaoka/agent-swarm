@@ -30,6 +30,12 @@ export interface CustomModel {
   /** Extra request headers the endpoint requires (a gateway's routing header, say). */
   headers?: Record<string, string>;
   /**
+   * A header the endpoint wants a **conversation id** in (`CommandCode-Session-Id`, from 2026-12-23: a request without one
+   * fails with 400 `session_id_required`). The run sets it per conversation — the thread's id — so a retry or a follow-up
+   * in the same conversation reuses it and the provider can serve it from cache.
+   */
+  sessionHeader?: string;
+  /**
    * How the endpoint switches thinking off: pi-ai's `thinkingFormat` for the wire format ("deepseek" sends
    * `thinking: {type: "disabled"}`). With it set and no reasoning effort, a model that reasons by default stops doing so —
    * measured 2026-12-05, reasoning was 4 of every 5 output tokens the agents paid for.
@@ -251,6 +257,7 @@ function parseCustom(c: any): CustomModel {
     cost: { input: num(cost.input, "cost.input", 0), output: num(cost.output, "cost.output", 0), cacheRead: num(cost.cache_read, "cost.cache_read", 0), cacheWrite: num(cost.cache_write, "cost.cache_write", 0) },
     ...(cost.windows !== undefined ? { costWindows: parseCostWindows(cost.windows) } : {}),
     ...(c.headers !== undefined ? { headers: parseHeaders(c.headers) } : {}),
+    ...(typeof c.session_header === "string" && c.session_header ? { sessionHeader: c.session_header } : {}),
     ...(typeof c.thinking_format === "string" && c.thinking_format ? { thinkingFormat: c.thinking_format } : {}),
     ...(typeof c.reasoning_effort === "string" && c.reasoning_effort ? { reasoningEffort: c.reasoning_effort } : {}),
     ...(c.peak_utc !== undefined ? { peakUtc: parsePeak(c.peak_utc) } : {}),
