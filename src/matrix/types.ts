@@ -41,6 +41,8 @@ export interface MatrixPort {
   send(req: SendRequest): Promise<{ eventId: string }>;
   /** Show "… is typing" in a room while a run works: an ephemeral EDU, not a message (2026-12-09). */
   typing?(roomId: string, typing: boolean, timeoutMs?: number): Promise<void>;
+  /** Re-join a room as this agent's account (#244: a sender whose membership is `leave` gets 403 on send). */
+  rejoin?(roomId: string): Promise<void>;
   /** Bring the transport up before the first `waitForMentions` (the appservice starts listening); absent for the others. */
   start?(): Promise<void>;
   stop?(): Promise<void>;

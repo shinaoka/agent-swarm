@@ -1716,3 +1716,41 @@ describe("a worker request survives a transient Matrix failure (#239)", () => {
     expect(ctx.ledger.workerRequests()[0].step).toBe("p1.1");
   }, 20_000);
 });
+
+describe("a later APPROVE at the same head clears the earlier CHANGES_REQUESTED (#245)", () => {
+  it("merges, while a lone CHANGES_REQUESTED still refuses", async () => {
+    const HEAD = "f".repeat(40);
+    const ctx = leadCtx({ merges: { merge: async () => "merged" } } as any);
+    const gh = ctx.gh as any;
+    gh.prs.set(21, { number: 21, author: "agent-swarm-shinaoka[bot]", labels: [], headSha: HEAD, reviewHeads: [HEAD], base: "main", state: "open" } as any);
+    const v = (kind: string, at: string, prov?: string) => ({ author: "agent-swarm-shinaoka[bot]", at, body: `Verdict: ${kind} ${HEAD}\nHead reviewed: ${HEAD}${prov ? `\n\n${prov}` : ""}` });
+    gh.comments.set(21, [
+      v("CHANGES_REQUESTED", "2026-12-23T01:00:00Z", "Reviewed by: evo-w1 (agy-evo): agy/google/Gemini Neon (High)"),
+      v("APPROVE", "2026-12-23T02:00:00Z", "Reviewed by: evo-w9 (claude-sonnet-evo): claude/anthropic/sonnet"),
+    ]);
+    expect((await callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 21 })).content[0].text).toBe("merged");
+    // the same PR with only the rejection still refuses
+    gh.comments.set(21, [v("CHANGES_REQUESTED", "2026-12-23T01:00:00Z")]);
+    await expect(callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 21 })).rejects.toThrow(/changes_requested verdict at its current head/);
+  });
+});
+
+describe("a refused owner-room send re-joins and retries (#244)", () => {
+  it("the question is delivered after the account re-joins the room", async () => {
+    const ctx = leadCtx();
+    ctx.ledger.createPlan({ title: "w", steps: [{ title: "q", kind: "decision", handle: { repo: "org/repo-a", issue: 3 }, done_when: { type: "owner_confirms" } }] }, "lead:demo");
+    let joined = 0;
+    let calls = 0;
+    const real = (ctx.matrix as any).send.bind(ctx.matrix);
+    (ctx.matrix as any).send = async (m: any) => {
+      calls++;
+      if (calls === 1) throw new Error("matrix 403 M_FORBIDDEN (M_FORBIDDEN: Auth check failed: sender's membership `leave` is not `join`)");
+      return real(m);
+    };
+    (ctx.matrix as any).rejoin = async () => { joined++; };
+    const out = String((await callTool(ctx, "task_update", { step: "p1.1", to: "needs_owner", question: "which scope?" })).content?.[0]?.text ?? "");
+    expect(joined).toBe(1);
+    expect(out).toMatch(/question posted to the owner/);
+    expect(ctx.ledger.step("p1.1")!.question_event).toBeTruthy();
+  });
+});

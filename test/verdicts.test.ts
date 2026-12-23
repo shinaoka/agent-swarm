@@ -134,3 +134,23 @@ describe("the Verdict line is written in the repository gate's form (#212)", () 
     expect(gateVerdictBody(`Verdict: APPROVE ${HEAD}\nVerdict: CHANGES_REQUESTED ${HEAD}`, HEAD).ok).toBe(false);
   });
 });
+
+describe("the newest verdict at a head decides (#245)", () => {
+  const HEAD = "e".repeat(40);
+  const comment = (kind: string, at: string, body = "") => ({ author: "agent-swarm-shinaoka[bot]", at, body: `Verdict: ${kind} ${HEAD}\nHead reviewed: ${HEAD}${body ? `\n\n${body}` : ""}` });
+
+  it("a later APPROVE at the same head supersedes an earlier CHANGES_REQUESTED from the same account", () => {
+    const at = verdictAtHead(HEAD, { comments: [comment("CHANGES_REQUESTED", "2026-12-23T01:00:00Z"), comment("APPROVE", "2026-12-23T02:00:00Z")] });
+    expect(at).toMatchObject({ kind: "approve" });
+  });
+
+  it("a later CHANGES_REQUESTED supersedes an earlier APPROVE", () => {
+    const at = verdictAtHead(HEAD, { comments: [comment("APPROVE", "2026-12-23T01:00:00Z"), comment("CHANGES_REQUESTED", "2026-12-23T02:00:00Z")] });
+    expect(at).toMatchObject({ kind: "changes_requested" });
+  });
+
+  it("without timestamps the last comment in order wins (GitHub returns oldest first)", () => {
+    const bare = (kind: string) => ({ author: "agent-swarm-shinaoka[bot]", body: `Verdict: ${kind} ${HEAD}\nHead reviewed: ${HEAD}` });
+    expect(verdictAtHead(HEAD, { comments: [bare("CHANGES_REQUESTED"), bare("APPROVE")] })).toMatchObject({ kind: "approve" });
+  });
+});

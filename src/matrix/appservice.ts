@@ -388,6 +388,11 @@ export class AppserviceMatrix implements MatrixPort {
     await this.request("POST", `/_matrix/client/v3/rooms/${enc(roomId)}/leave`, { as: userId, body: {} });
   }
 
+  /** Re-join a room as this agent's own account (#244: a sender whose membership is `leave` is refused with 403). */
+  async joinRoom(roomId: string): Promise<void> {
+    await this.join(roomId, this.o.userId);
+  }
+
   async join(roomId: string, userId: string): Promise<void> {
     await this.request("POST", `/_matrix/client/v3/rooms/${enc(roomId)}/join`, { as: userId, body: {} });
   }

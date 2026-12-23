@@ -58,3 +58,18 @@ describe("a needs_owner question is delivered and watched (#231)", () => {
     expect(hit?.detail).toContain("org/repo#3183");
   });
 });
+
+describe("an undelivered question is reported at once (#244)", () => {
+  it("a needs_owner step whose send failed is a finding within minutes, not after the hours threshold", async () => {
+    const root = tmp();
+    const ledger = new Ledger(root, () => new Date("2026-12-23T09:00:00Z"), { scope: "lead:a" });
+    const memory = new Memory(root); memory.init();
+    const { steps } = ledger.createPlan({ title: "w", steps: [{ title: "q", kind: "decision", handle: { repo: "o/r", issue: 3 }, done_when: { type: "owner_confirms" } }] }, "lead:a");
+    ledger.setState(steps[0].id, "needs_owner", { actor: "lead:a", question: "which scope?" });
+    ledger.recordQuestion(steps[0].id, { at: "2026-12-23T09:00:00.000Z", error: "matrix 403 M_FORBIDDEN: sender's membership `leave` is not `join`" }, "lead:a");
+    const rep = await stallCheck(ledger, { gh: new FakeGh() as any, packages: { published: async () => false } as any, gate: async () => 0 }, memory, STALL, new Date("2026-12-23T09:02:00Z"));
+    const hit = rep.stalled.find((x) => x.kind === "owner_question");
+    expect(hit?.detail).toMatch(/never delivered to #sir \(2m\)/);
+    expect(hit?.detail).toMatch(/which scope\?/);
+  });
+});

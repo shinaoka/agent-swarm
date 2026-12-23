@@ -2068,8 +2068,18 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
             if (s.state === "needs_owner" && s.question && ctx.matrix) {
               const room = ctx.cfg.project.matrix.ownerRoom;
               const body = `lead ${actor.replace(/^lead:/, "")} needs your decision on ${s.id} (${s.plan}): ${s.question}\n\nWhen you answer, the lead records it and moves the step on.`;
+              const say = async () => ctx.matrix.send({ roomId: room, body, mentions: [ctx.cfg.project.matrix.ownerId] });
               try {
-                const sent = await ctx.matrix.send({ roomId: room, body, mentions: [ctx.cfg.project.matrix.ownerId] });
+                let sent;
+                try {
+                  sent = await say();
+                } catch (e) {
+                  // #244: "sender's membership `leave` is not `join`" is the account having lapsed out of the room (403
+                  // M_FORBIDDEN). Re-join as ourselves and try once: the question is the point of the step, not the room.
+                  if (!/M_FORBIDDEN|membership .*leave|not `join`|not in the room/i.test(String((e as Error).message ?? "")) || !ctx.matrix.rejoin) throw e;
+                  await ctx.matrix.rejoin(room);
+                  sent = await say();
+                }
                 ledger.recordQuestion(s.id, { event: sent.eventId, at: ctx.clock().toISOString() }, actor);
                 out.push(`question posted to the owner (${sent.eventId})`);
               } catch (e) {

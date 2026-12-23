@@ -169,8 +169,8 @@ export interface VerdictAtHead {
 export function verdictAtHead(
   head: string,
   d: {
-    comments?: Array<{ author: string; body: string }>;
-    reviews?: Array<{ author: string; commit: string; state?: string; body?: string }>;
+    comments?: Array<{ author: string; body: string; at?: string }>;
+    reviews?: Array<{ author: string; commit: string; state?: string; body?: string; at?: string }>;
     recorded?: Array<{ head: string; by: string; verdict: string }>;
     /** #189: when given, only these logins' comments/reviews count (the ledger records are the program's own and always count). */
     trusted?: string[];
@@ -180,6 +180,15 @@ export function verdictAtHead(
   // A `Verdict: APPROVE` comment by the owner's personal account (the token a worker could reach) is not one; fail closed.
   const trusted = d.trusted?.map((x) => x.toLowerCase());
   const byTrusted = (a: string) => !trusted || trusted.includes(String(a ?? "").toLowerCase());
+  // #245: the **newest** verdict at the head decides. All agents share one posting account, so an earlier CHANGES_REQUESTED
+  // and a later APPROVE at the same head come from the same author; returning the first match kept the old rejection and a
+  // corrected verdict could never clear it without a new head. Comments arrive oldest first (GitHub's own order).
+  let bestAt = Number.NEGATIVE_INFINITY;
+  let bestV: VerdictAtHead | undefined;
+  const newer = (at: number | undefined, v: VerdictAtHead) => {
+    const t = at === undefined ? bestAt : at;
+    if (!bestV || t >= bestAt) { bestAt = t; bestV = v; }
+  };
   for (const c of d.comments ?? []) {
     if (!byTrusted(c.author)) continue;
     if (verdictProvisional(c.body)) continue; // #198: a provisional verdict is not the head's verdict
@@ -187,16 +196,18 @@ export function verdictAtHead(
     const named = verdictHead(c.body);
     if (kind && named && sameHead(named, head)) {
       const carry = verdictCarry(c.body);
-      return { kind, by: c.author, source: "comment", ...(carry ? { carry } : {}) };
+      newer((c as { at?: string }).at ? Date.parse((c as { at?: string }).at!) || 0 : undefined, { kind, by: c.author, source: "comment", ...(carry ? { carry } : {}) });
     }
   }
+  if (bestV) return bestV;
   for (const r of d.reviews ?? []) {
     if (!byTrusted(r.author)) continue;
     if (verdictProvisional(r.body ?? "")) continue; // #198
     if (!r.commit || !sameHead(r.commit.toLowerCase(), head)) continue;
     const kind = verdictKind(r.body ?? "") ?? (r.state === "APPROVED" ? "approve" : r.state === "CHANGES_REQUESTED" ? "changes_requested" : undefined);
-    if (kind) return { kind, by: r.author, source: "review" };
+    if (kind) newer((r as { at?: string }).at ? Date.parse((r as { at?: string }).at!) || 0 : undefined, { kind, by: r.author, source: "review" });
   }
+  if (bestV) return bestV;
   for (const v of d.recorded ?? []) if (v.head && sameHead(v.head.toLowerCase(), head)) return { kind: v.verdict as VerdictKind, by: v.by, source: "ledger" };
   return undefined;
 }

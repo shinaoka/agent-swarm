@@ -596,7 +596,9 @@ describe("a stored wait, park or question hides neither red CI, requested change
     m.createPlan({ title: "x", steps: [prStep({ owner: "lead:demo" })] }, "lead:demo");
     m.setState("p1.1", "needs_owner", { actor: "lead:demo", question: "which?" });
     gh.prs.set(1, pr({ checks: "failure" }));
-    expect(await stalledKinds(m, gh)).toEqual(["ci_red"]);
+    // #244: the question here was recorded by the ledger directly (no send was attempted), so it is undelivered and
+    // reported at once, next to the red CI.
+    expect(await stalledKinds(m, gh)).toEqual(["ci_red", "owner_question"]);
     expect(m.derive(m.step("p1.1")!)).toMatchObject({ state: "needs_owner", ball: "owner", why: expect.stringContaining("CI red") });
   });
 

@@ -40,7 +40,7 @@ export function makeMatrix(c: MatrixChoice): MatrixPort {
   const selfId = lead ? leadUserId(c.project, lead)! : a.userId;
   const ns = namespaceRegexes(server);
   const listen = lead?.listen ? (() => { const x = /^(.+):(\d{1,5})$/.exec(lead.listen!); if (!x) throw new Error(`lead ${lead.id}: listen must be host:port`); return { host: x[1], port: Number(x[2]) }; })() : a.listen;
-  return new AppserviceMatrix({
+  const asPort = new AppserviceMatrix({
     homeserverUrl: a.homeserverUrl, userId: selfId, asToken: token(a.asTokenEnv), hsToken: token(a.hsTokenEnv),
     namespaces: lead ? [reEscape(selfId)] : [reEscape(selfId), ns.workers],
     listen, stateDir: c.stateDir, log: c.log, ownerId: m.ownerId, ...(lead ? {} : { reportsIn: m.ownerRoom }),
@@ -49,4 +49,7 @@ export function makeMatrix(c: MatrixChoice): MatrixPort {
       askers: lead?.askers, budget: { max: a.wake.max, windowMs: a.wake.windowMinutes * 60_000 },
     }),
   });
+  // #244: a sender whose membership lapsed (`leave`) is refused on send; the port can re-join as itself.
+  (asPort as any).rejoin = (roomId: string) => asPort.joinRoom(roomId);
+  return asPort;
 }

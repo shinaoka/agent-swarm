@@ -157,18 +157,20 @@ export async function stallCheck(
     }
   }
 
-  // #231: a question that waits on the owner. An hour-based threshold keeps a fresh question quiet; the patrol says which
-  // kind of problem it is: never delivered (no #sir event), unanswered, or settled already (the label it asks for is there).
+  // #231/#244: a question that waits on the owner. An hour-based threshold keeps a fresh *delivered* question quiet — but a
+  // question that never reached #sir is reported at once, because the owner has seen nothing and waiting hides it (#244:
+  // a 403 "membership leave" left a question undelivered, and the patrol only said so hours later).
   for (const s of ledger.steps()) {
     if (s.state !== "needs_owner") continue;
     const since = Date.parse(s.question_at ?? s.updated) || 0;
     const age = t - since;
-    if (age < th.questionHours * HOUR) continue;
     const hours = Math.floor(age / HOUR);
     if (!s.question_event) {
-      stalled.push({ kind: "owner_question", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: needs the owner's answer and the question was never delivered to #sir (${hours}h): ${String(s.question ?? "").slice(0, 160)} — post it in #sir (matrix_send to the owner room) and record it, or move the step on` });
+      const minutes = Math.floor(age / MIN);
+      stalled.push({ kind: "owner_question", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: needs the owner's answer and the question was never delivered to #sir (${minutes}m${minutes >= 60 ? ` = ${hours}h` : ""}): ${String(s.question ?? "").slice(0, 160)} — post it in #sir (matrix_send to the owner room) and record it, or move the step on` });
       continue;
     }
+    if (age < th.questionHours * HOUR) continue;
     // The common case in the ledger: a question asking for a label that the issue already carries (ai-ready on
     // tenferro-rs#3183). Re-read the artifact before asking again; a met condition means the step is settled.
     const wantReady = /ai-ready/i.test(s.question ?? "");
