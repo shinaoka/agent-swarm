@@ -291,6 +291,7 @@ export class LedgerView {
           s.state = e.to;
           // Phase-1 `waiting_on`/`until` and v2 `waiting: {on, until}` mean the same.
           const w = e.waiting ?? (e.waiting_on && e.until ? { on: e.waiting_on, until: e.until } : undefined);
+          // #262: the structured link to the other agent's step travels with the wait.
           s.waiting = e.to === "waiting" ? w : undefined;
           s.parked = e.to === "parked" && e.review_at ? { reason: e.reason ?? "", review_at: e.review_at } : undefined;
           if (e.to === "dropped") s.dropped = { reason: e.reason ?? "" };
@@ -545,7 +546,7 @@ export class Ledger extends LedgerView {
    */
   setState(
     stepId: string, to: StepState,
-    a: { actor: Actor; reason?: string; waiting_on?: string; until?: string; review_at?: string; question?: string; evidence?: string },
+    a: { actor: Actor; reason?: string; waiting_on?: string; until?: string; review_at?: string; question?: string; evidence?: string; on_step?: { agent: string; step: string } },
   ): Step {
     const s = this.step(stepId);
     if (!s) throw new LedgerError(`no such step: ${stepId}`);
@@ -593,7 +594,7 @@ export class Ledger extends LedgerView {
     }
     this.emit({
       type: "state_changed", step: stepId, to, actor: a.actor, reason: a.reason, evidence: a.evidence, question: a.question,
-      ...(to === "waiting" ? { waiting: { on: a.waiting_on!, until: a.until! } } : {}),
+      ...(to === "waiting" ? { waiting: { on: a.waiting_on!, until: a.until!, ...(a.on_step ? { on_step: a.on_step } : {}) } } : {}),
     });
     if (to === "dropped") {
       const dependents = this.steps({ plan: s.plan }).filter((d) => d.after.includes(stepId) && d.state !== "done" && d.state !== "dropped");
@@ -769,6 +770,18 @@ export class Ledger extends LedgerView {
     if (!s) throw new LedgerError(`no such step: ${stepId}`);
     if (s.state !== "done") throw new LedgerError(`${stepId} is ${s.state}, not done: nothing to reopen`);
     this.emit({ type: "state_changed", step: stepId, to: "todo", actor, reason: `reopened: ${reason}`, evidence: `reopened by ${actor}: ${reason}` } as NewEvent);
+    return this.step(stepId)!;
+  }
+
+  /**
+   * #262: the step a cross-ledger wait names is done: the wait is over and the step is ready again (its owner is woken by
+   * the usual ready path). Program-only; the waiting step is never closed by it.
+   */
+  wakeFromWait(stepId: string, evidence: string): Step {
+    const s = this.step(stepId);
+    if (!s) throw new LedgerError(`no such step: ${stepId}`);
+    if (s.state !== "waiting") throw new LedgerError(`${stepId} is ${s.state}, not waiting`);
+    this.emit({ type: "state_changed", step: stepId, to: "todo", actor: "program", reason: "the wait is over", evidence } as NewEvent);
     return this.step(stepId)!;
   }
 

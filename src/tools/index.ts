@@ -11,6 +11,7 @@ import { DoneWhen, Step } from "../ledger/types.js";
 import { stepKey as keyOfStep } from "../ledger/ledger.js";
 import { GithubApi, checkTag } from "../github.js";
 import { LedgerError, LedgerView } from "../ledger/ledger.js";
+import { cycleThrough } from "../ledger/flows.js";
 import { closingReferenceMissing } from "../ledger/stall.js";
 import { upstreamRequestMessage } from "../ledger/request.js";
 import { DEFAULT_PRIORITY, describeRequest, formatAnswer, formatCancel, formatRequest } from "../worker-requests.js";
@@ -2033,6 +2034,7 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
       Type.Object({
         step: opt(Type.String()), to: opt(Type.String({ description: "active | waiting | parked | needs_owner | dropped" })),
         reason: opt(Type.String({ description: "required to park or drop" })), waiting_on: opt(Type.String()), until: opt(Type.String({ description: "ISO 8601 time to check again; required to wait" })),
+        on_step: opt(Type.String({ description: "the step in another agent's ledger this wait is about, `lead-<name>/<step>` (e.g. lead-tensor4all-core/p846.7). The program checks that it exists, wakes this step when that one is done or dropped, and refuses a wait that would close a cycle" })),
         review_at: opt(Type.String({ description: "ISO 8601 date the parked step is looked at again; required to park" })),
         question: opt(Type.String()), evidence: opt(Type.String()),
         kind: opt(Type.String({ description: "for a step without a kind (migrated): its kind, set once" })),
@@ -2097,7 +2099,23 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
           const fields = Object.fromEntries(["notes", "lane", "parent", "owner", "extra"].filter((k) => (a as any)[k] !== undefined).map((k) => [k, (a as any)[k]]));
           if (Object.keys(fields).length) { ledger.setFields(a.step, fields, actor); out.push(`${Object.keys(fields).join(", ")} set`); }
           if (a.to) {
-            const s = ledger.setState(a.step, a.to as any, { actor, reason: a.reason, waiting_on: a.waiting_on, until: a.until, review_at: a.review_at, question: a.question, evidence: a.evidence });
+            // #262: a structured wait. The step it names must exist in that agent's ledger, and the wait must not close a
+            // cycle (A waits for B while B waits for A): both are checked before anything is stored.
+            let onStep: { agent: string; step: string } | undefined;
+            if (a.on_step) {
+              if (a.to !== "waiting") throw new Error(`refused: on_step belongs to a waiting step, not ${a.to}`);
+              const m = /^\s*(lead-?)?([a-z0-9-]+)\s*[\/]\s*(p\d+(\.\d+)?)\s*$/i.exec(String(a.on_step));
+              if (!m) throw new Error(`refused: on_step must be <agent>/<step>, e.g. lead-tensor4all-core/p846.7, not ${JSON.stringify(a.on_step)}`);
+              const agent = `lead:${m[2].replace(/^lead-/, "")}`;
+              const stepId = m[3];
+              const peer = (ctx as any).ledger?.peers?.().find((v: any) => v.scope === agent);
+              if (!peer) throw new Error(`refused: on_step names ${agent}, which is not an agent this run can read (its ledger is not loaded here)`);
+              if (!peer.step(stepId)) throw new Error(`refused: ${agent} has no step ${stepId}: a wait names a step that exists (task_query view=flows lists the chains that touch you)`);
+              const circle = cycleThrough((ctx as any).ledger, ledger, String(actor).replace(/^lead:/, ""), a.step, agent, stepId);
+              if (circle) throw new Error(`refused: this wait would close a cycle — ${circle}. Two agents waiting for each other never move; report it to the superagent (#sir) and let it decide who goes first.`);
+              onStep = { agent, step: stepId };
+            }
+            const s = ledger.setState(a.step, a.to as any, { actor, reason: a.reason, waiting_on: a.waiting_on, until: a.until, review_at: a.review_at, question: a.question, evidence: a.evidence, ...(onStep ? { on_step: onStep } : {}) });
             out.push(`${s.id} is now ${s.state}`);
             // #231: a question the owner must answer is posted to the owner's room by the program, not left to a separate
             // message that may never be written. The event id is recorded on the step, and the patrol reports a question
@@ -2175,7 +2193,7 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
         const s = ledger.confirmByOwner(a.step, a.event_id);
         return `${s.id} is done (the owner confirmed in ${a.event_id})`;
       }),
-    mk("task_query", "Read the ledger. view: plans | steps | ball | needs_owner | history | instructions | leads. State and ball are derived by the program from the handles; `ball` lists who must act next on every open step. `leads` (superagent) lists the open steps of each lead's ledger, read-only. `graph` is the dependency graph as Mermaid (who waits for whom, and each step's state).",
+    mk("task_query", "Read the ledger. view: plans | steps | ball | needs_owner | history | instructions | leads. State and ball are derived by the program from the handles; `ball` lists who must act next on every open step. `leads` (superagent) lists the open steps of each lead's ledger, read-only. `flows` lists every wait that crosses two ledgers (who waits for whose step, who has the ball, how long). `graph` is the dependency graph as Mermaid (who waits for whom, and each step's state).",
       Type.Object({ view: Type.String(), plan: opt(Type.String()), state: opt(Type.String()), step: opt(Type.String()), lead: opt(Type.String()) }),
       (a) => {
         const shown = (l: LedgerView, s: Step) => { const d = l.derive(s); return { ...s, state: d.state, stored: s.state, ball: d.ball, why: d.why }; };
@@ -2238,6 +2256,32 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
               open: v.steps().filter(isOpen).map((s) => ({ s, d: v.derive(s) })).filter(({ d }) => want.includes(d.state))
                 .map(({ s, d }) => ({ step: s.id, state: d.state, title: s.title, owner: s.owner, ball: d.ball })),
             })).filter((x) => x.open.length));
+          }
+          case "flows": {
+            // #262: every chain that touches two or more agents: the waiting step, what it waits for, who has the ball, and how
+            // long that side has held it. The superagent owns the joints; a lead uses it to find the other side's step id.
+            const peers = (ledger as any).peers?.() ?? [];
+            const now = ctx.clock().getTime();
+            const lines: string[] = [];
+            const age = (iso?: string) => (iso ? Math.round((now - (Date.parse(iso) || now)) / 3600_000) : 0);
+            const see = (scope: string, id: string) => {
+              const v = scope === ledger.scope ? ledger : peers.find((p: LedgerView) => p.scope === scope);
+              const s = v?.step(id);
+              if (!v || !s) return undefined;
+              return { view: v, step: s, state: v.derive(s).state, ball: v.derive(s).ball };
+            };
+            const emit = (scope: string, s: Step) => {
+              const target = s.waiting?.on_step;
+              if (!target) return;
+              const other = see(target.agent, target.step);
+              const me = see(scope, s.id);
+              const d = me ? { state: me.state, ball: me.ball } : { state: s.state, ball: "?" };
+              const od = other ? `${other.state} (ball ${other.ball}, ${age(other.step.updated)}h)` : "not found";
+              lines.push(`${scope.replace(/^lead:/, "")}/${s.id} [${d.state}, ball ${d.ball}] waits for ${target.agent.replace(/^lead:/, "")}/${target.step} [${od}] since ${age(s.updated)}h — ${s.title.slice(0, 90)}${s.waiting?.until ? ` (until ${s.waiting.until})` : ""}`);
+            };
+            for (const s of ledger.steps()) if (s.waiting?.on_step && (s.state === "waiting" || isOpen(s))) emit(ledger.scope, s);
+            for (const v of peers) for (const s of v.steps()) if (s.waiting?.on_step && (s.state === "waiting" || isOpen(s))) emit(v.scope, s);
+            return text(lines.length ? lines.join("\n") : "no wait between agents: every open step names work inside one ledger");
           }
           default: throw new Error(`unknown view: ${a.view}`);
         }

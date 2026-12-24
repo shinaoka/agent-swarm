@@ -38,7 +38,12 @@ export interface Step {
   artifacts: Artifact[];
   /** The stored decision. `done` is only ever written by the program, with evidence. */
   state: StepState;
-  waiting?: { on: string; until: string };
+  waiting?: {
+    on: string;
+    until: string;
+    /** #262: the step in another agent's ledger this wait is about (`{agent: "lead-tensor4all-core", step: "p846.7"}`). */
+    on_step?: { agent: string; step: string };
+  };
   parked?: { reason: string; review_at: string };
   dropped?: { reason: string };
   question?: string;
@@ -125,7 +130,7 @@ export type LedgerEvent = Base &
     /** Phase-1 events carry `owner_of_step` and `detail` instead of `owner` and `notes`; the reducer reads both. */
     | { type: "step_added"; step: Partial<Step> & Pick<Step, "id" | "plan" | "title" | "after" | "done_when"> & { owner_of_step?: string; detail?: string } }
     /** Phase-1 `waiting` events carry `waiting_on` and `until`; the reducer reads both. */
-    | { type: "state_changed"; step: string; to: StepState; reason?: string; waiting?: { on: string; until: string }; waiting_on?: string; until?: string; review_at?: string; question?: string }
+    | { type: "state_changed"; step: string; to: StepState; reason?: string; waiting?: { on: string; until: string; on_step?: { agent: string; step: string } }; waiting_on?: string; until?: string; review_at?: string; question?: string }
     | { type: "handle_set"; step: string; handle: Handle }
     /** #231: the question of a `needs_owner` step was posted to #sir (or could not be). */
     | { type: "question_asked"; step: string; event?: string; at: string; error?: string }

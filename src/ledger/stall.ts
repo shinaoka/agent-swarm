@@ -8,6 +8,7 @@ import { Step } from "./types.js";
 
 export interface StallItem {
   kind:
+    | "joint_missing" | "joint_dropped" | "joint_late"
     | "until_passed" | "silent" | "pr_ready_not_merged" | "ci_red" | "ready_not_started" | "instruction_without_task"
     | "park_review_due" | "changes_requested" | "no_closing_reference" | "ready_unattended" | "worker_gone"
     /** The step's PR is merged and this ledger has no record of making the merge (#101). */
@@ -32,6 +33,48 @@ export interface StallReport {
 
 const HOUR = 3_600_000;
 const MIN = 60_000;
+
+/**
+ * #262: a wait that crosses two ledgers is ended by the program, not by a date. When the step it names is `done`, the waiting
+ * step is ready again (its owner is woken by the usual ready path); when that step is `dropped`, its date has passed, or it
+ * vanished, the owner is woken with the fact. The waiting step is never closed by this: the work is still the lead's.
+ */
+async function settleJoints(ledger: Ledger, now: Date): Promise<{ finished: Step[]; stalled: StallItem[] }> {
+  const finished: Step[] = [];
+  const stalled: StallItem[] = [];
+  const peers = ledger.peers();
+  for (const s of ledger.steps()) {
+    if (s.state !== "waiting" || !s.waiting?.on_step) continue;
+    const { agent, step: id } = s.waiting.on_step;
+    const peer = peers.find((v) => v.scope === agent);
+    const other = peer?.step(id);
+    const label = `${agent.replace(/^lead:/, "")}/${id}`;
+    if (!peer) {
+      stalled.push({ kind: "joint_missing", id: s.id, thread: ledger.plan(s.plan)?.thread, detail: `${s.id} ${s.title}: waits for ${label}, which this program cannot read (that agent's ledger is not loaded); name the step in the superagent's plan instead (#262)` });
+      continue;
+    }
+    if (!other) {
+      stalled.push({ kind: "joint_missing", id: s.id, thread: ledger.plan(s.plan)?.thread, detail: `${s.id} ${s.title}: waits for ${label}, which no longer exists in that ledger; move the step on or name the right one (#262)` });
+      continue;
+    }
+    if (other.state === "done") {
+      finished.push(ledger.wakeFromWait(s.id, `${label} is done (read at ${now.toISOString()}): the wait is over`));
+      continue;
+    }
+    if (other.state === "dropped") {
+      stalled.push({ kind: "joint_dropped", id: s.id, thread: ledger.plan(s.plan)?.thread, detail: `${s.id} ${s.title}: waits for ${label}, which was dropped${(other as unknown as { dropped?: { reason?: string } }).dropped?.reason ? ` (${(other as unknown as { dropped?: { reason?: string } }).dropped!.reason})` : ""}; the wait will not end by itself — move the step on, name another step, or report it (#262)` });
+      continue;
+    }
+    // The other side's date moving past this step's `until` is a fact the waiting owner should hear, once.
+    const until = s.waiting.until ? Date.parse(s.waiting.until) : NaN;
+    const notified = Boolean((s.extra as Record<string, unknown> | undefined)?.joint_late_notified);
+    if (Number.isFinite(until) && until <= now.getTime() && !notified) {
+      ledger.setFields(s.id, { extra: { ...(s.extra ?? {}), joint_late_notified: true } }, "program");
+      stalled.push({ kind: "joint_late", id: s.id, thread: ledger.plan(s.plan)?.thread, detail: `${s.id} ${s.title}: still waits for ${label}, now ${other.state} (ball ${peer.derive(other).ball}); its own until ${s.waiting.until} has passed — ask the other side or report it to the superagent (#262)` });
+    }
+  }
+  return { finished, stalled };
+}
 
 /**
  * #249: a superagent step that relays work which is already finished is settled before it is reported. The relay steps name
@@ -129,11 +172,14 @@ export async function stallCheck(
   if (!opts.readOnly) finished.push(...(await settleParked(ledger, world, now, th.parkMaxDays ?? 7)));
   // #249: a relay whose work is finished (the lead's step done, the crates published) is settled, not reported.
   if (!opts.readOnly) finished.push(...(await settleFinishedRelays(ledger, world, now)));
+  // #262: a cross-ledger wait ends when the step it names is done; dropped or missing stops it being silent.
+  const joints = opts.readOnly ? { finished: [], stalled: [] } : await settleJoints(ledger, now);
+  finished.push(...joints.finished);
   await observeSteps(ledger, world, ledger.kinds, now);
   const ready = ledger.readySteps();
   if (!opts.readOnly) for (const s of ready) ledger.markReady(s.id);
 
-  const stalled: StallItem[] = [];
+  const stalled: StallItem[] = [...joints.stalled];
   const t = now.getTime();
   const threadOf = (s: Step) => ledger.plan(s.plan)?.thread;
 
