@@ -1797,3 +1797,25 @@ describe("a queued merge in a repository without a verdict-status producer names
     expect(out).not.toMatch(/verdict at head" status is still/);
   });
 });
+
+describe("a finished owner instruction is not planned or published again (#249)", () => {
+  it("refuses a second task_plan for the same owner event, naming the first plan", async () => {
+    const ctx = leadCtx();
+    ctx.memory.appendJsonl("instructions.jsonl", { event_id: "$ev249", time: new Date().toISOString(), thread: "$t", body: "publish the release", status: "open" });
+    await callTool(ctx, "task_plan", { instruction: "$ev249", title: "publish", steps: [{ title: "publish", done_when: { type: "tag_exists", repo: "org/repo-a", tag: "v1" } }] });
+    const err = await callTool(ctx, "task_plan", { instruction: "$ev249", title: "publish again", steps: [{ title: "publish", done_when: { type: "tag_exists", repo: "org/repo-a", tag: "v1" } }] }).then(() => "", (e: Error) => e.message);
+    expect(err).toMatch(/refused: \$ev249 already has a plan p\d+ "publish"/);
+    expect(err).toMatch(/planning it again relays finished work as new/);
+    // an explicit re-plan is allowed
+    await callTool(ctx, "task_plan", { instruction: "$ev249", replan: true, title: "publish round 2", steps: [{ title: "publish", done_when: { type: "tag_exists", repo: "org/repo-a", tag: "v2" } }] });
+  });
+
+  it("refuses crate_publish for a version already on crates.io without spawning cargo", async () => {
+    const ctx = leadCtx();
+    (ctx as any).packages = { published: async () => true, versions: async () => ({ maxVersion: "0.15.1", versions: [{ version: "0.15.1", publishedAt: "2026-12-20T05:39:20Z" }] }) };
+    ctx.ledger.createPlan({ title: "publish tenferro-tensor-core 0.15.1", steps: [{ title: "owner agrees", done_when: { type: "owner_confirms" } }] }, "lead:demo");
+    ctx.ledger.setState("p1.1", "done", { actor: "program", evidence: "owner confirmed in $ev" } as any);
+    const err = await callTool(ctx, "crate_publish", { repo: "org/repo-a", crate: "tenferro-tensor-core", version: "0.15.1", commit: "abcdef1", tag: "v0.15.1", step: "p1.1", workdir: tmp() }).then(() => "", (e: Error) => e.message);
+    expect(err).toMatch(/is already on crates\.io \(published 2026-12-20T05:39:20Z\): there is nothing to publish/);
+  });
+});

@@ -34,6 +34,51 @@ const HOUR = 3_600_000;
 const MIN = 60_000;
 
 /**
+ * #249: a superagent step that relays work which is already finished is settled before it is reported. The relay steps name
+ * the lead and the step (`p900.9`), and the owner's message; when the lead's own step is done, or every crate version the
+ * step names is on the registry, the relay has nothing left to do. Reporting it as "never started" woke the superagent to
+ * re-plan and re-relay a release that had been published hours earlier.
+ */
+async function settleFinishedRelays(ledger: Ledger, world: World, now: Date): Promise<Step[]> {
+  if (!ledger.scope.startsWith("sa")) return [];
+  const settled: Step[] = [];
+  const peers = ledger.peerViews();
+  for (const s of ledger.steps()) {
+    if (s.state !== "todo" && s.state !== "active") continue;
+    const text = `${s.title}\n${s.notes ?? ""}`;
+
+    // 1. The lead's step this relay names. `p900.9` in the text, with a lead from the same text (`core lead:`, `lead-tensor4all-core`).
+    for (const m of text.matchAll(/\b(p\d+\.\d+)\b/g)) {
+      const stepId = m[1];
+      for (const v of peers) {
+        const target = v.step(stepId);
+        if (!target) continue;
+        if (target.state === "done" || target.state === "dropped") {
+          settled.push(ledger.setState(s.id, "done", { actor: "program", evidence: `the relay's step ${stepId} of ${v.scope} is ${target.state} (read at ${now.toISOString()})` }));
+        }
+        break;
+      }
+      if (settled.some((x) => x.id === s.id)) break;
+    }
+    if (settled.some((x) => x.id === s.id)) continue;
+
+    // 2. Every crate version the step names is on the registry: a release relay with nothing left to publish.
+    const pairs = [...text.matchAll(/\b([a-z][a-z0-9_-]{2,63})[ \t]+v?(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)\b/g)]
+      .filter(([, n]) => !["crate", "version", "tag", "release"].includes(n)).slice(0, 20);
+    if (pairs.length) {
+      let all = true;
+      for (const [, crate, version] of pairs) {
+        const r = world.packages?.versions ? await world.packages.versions("crates", crate).catch(() => undefined) : undefined;
+        const hit = r?.versions?.find((v) => v.version === version);
+        if (!hit || hit.yanked) { all = false; break; }
+      }
+      if (all) settled.push(ledger.setState(s.id, "done", { actor: "program", evidence: `${pairs.length} crate version(s) the step names are published on crates.io (read at ${now.toISOString()})` }));
+    }
+  }
+  return settled;
+}
+
+/**
  * A parked or waiting step that is finished in the world, or that has sat for a week, is settled here (#124). The first rule
  * reads the artifact the step is about; the second drops it with a note that says to re-plan from the issue if it is still
  * wanted. A step with no key and no age is left for its lead.
@@ -73,6 +118,8 @@ export async function stallCheck(
   // The parked steps are the mass (#124: 334 in core): most name an artifact that has since closed, and the rest have not moved
   // for a week. Both are settled by the program on this tick, with no model and no wake.
   if (!opts.readOnly) finished.push(...(await settleParked(ledger, world, now, th.parkMaxDays ?? 7)));
+  // #249: a relay whose work is finished (the lead's step done, the crates published) is settled, not reported.
+  if (!opts.readOnly) finished.push(...(await settleFinishedRelays(ledger, world, now)));
   await observeSteps(ledger, world, ledger.kinds, now);
   const ready = ledger.readySteps();
   if (!opts.readOnly) for (const s of ready) ledger.markReady(s.id);

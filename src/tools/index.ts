@@ -1851,10 +1851,20 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
         instruction: opt(Type.String({ description: "event id of the owner's message, or (a lead) of the superagent's hand-off that the program recorded" })),
         title: opt(Type.String()), steps: opt(Type.Array(StepSchema)),
         declined: opt(Type.String({ description: "reason, when the instruction is declined" })),
+        replan: opt(Type.Boolean({ description: "plan an instruction that already has a plan (the owner asked for a new round): without it the second plan is refused and the first is named" })),
         answered_only: opt(Type.Boolean({ description: "the message was a question, not an instruction" })),
       }),
       async (a) => {
         knownInstruction(a.instruction);
+        // #249: an owner message already planned is not planned again (the stall check woke the superagent, and it relayed a
+        // release order that had been carried out hours earlier). The first plan is named; a real re-plan says `replan`.
+        if (a.instruction && !(a as any).replan) {
+          const first = ledger.plans().find((p) => p.instruction === a.instruction);
+          if (first) {
+            const open = ledger.steps({ plan: first.id }).filter((s) => s.state !== "done" && s.state !== "dropped");
+            throw new LedgerError(`refused: ${a.instruction} already has a plan ${first.id} "${first.title}" (${open.length ? `open steps ${open.map((s) => s.id).join(", ")}` : "all its steps are finished"}): the instruction was planned once, and planning it again relays finished work as new. Read that plan, act on it (task_update/task_add), or pass replan=true when the owner really asked for a new round.`);
+          }
+        }
         if (a.declined || a.answered_only) {
           if (!a.instruction) throw new LedgerError("say which instruction");
           setInstruction(a.instruction, a.declined ? "declined" : "answered", { note: a.declined });
@@ -1983,6 +1993,15 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
           readFile: (path) => repoReadOf(ctx)?.(a.repo, path, a.commit) ?? Promise.resolve(undefined),
         });
         if (refusal) throw new Error(refusal);
+        // #249: a version already on the registry is not published again, and cargo is not spawned for it (the stall check
+        // relayed a release order whose 15 crates were all already published). The evidence names the publish date.
+        if (ctx.packages?.versions) {
+          const r = await ctx.packages.versions("crates", a.crate).catch(() => undefined);
+          const hit = r?.versions?.find((v) => v.version === a.version);
+          if (hit && !hit.yanked) {
+            throw new Error(`refused: ${a.crate} ${a.version} is already on crates.io${hit.publishedAt ? ` (published ${hit.publishedAt})` : ""}: there is nothing to publish. Settle the step from the registry (its package_published condition reads it), and do not relay the release again.`);
+          }
+        }
         const tag = a.tag ?? `v${a.version}`;
         if (!/^[\w.-]+\/[\w.-]+$/.test(a.repo)) throw new Error(`not a repository: ${a.repo}`);
         const r = a.repo;

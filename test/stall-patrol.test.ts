@@ -268,3 +268,23 @@ describe("a closed issue or merged PR is never reported as a stall (#236)", () =
     expect(await findStalls(gh, ["org/repo"], { now: NOW })).toEqual([]);
   });
 });
+
+describe("the patrol does not refresh a repository without the xreview-labels workflow (#248)", () => {
+  it("posts no /xreview-refresh and reports no verdict-status finding there", async () => {
+    const HEAD = "ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12";
+    const posted: string[] = [];
+    const gh = {
+      listOpen: async () => { throw new Error("listOpen must not be used when GraphQL is available"); },
+      graphqlJson: async (_q: string, vars: Record<string, string> = {}) => {
+        const q = vars.q ?? "";
+        if (q.startsWith("is:pr is:open")) return { data: { search: { nodes: [{ __typename: "PullRequest", state: "OPEN", repository: { nameWithOwner: "org/repo" }, number: 62, title: "t", isDraft: false, updatedAt: ago(2), mergeable: "MERGEABLE", reviewDecision: "", author: { login: "a" }, labels: { nodes: [{ name: "xreview:done" }] }, headRefOid: HEAD, comments: { nodes: [{ author: { login: "agent-swarm-shinaoka[bot]" }, body: `Verdict: APPROVE ${HEAD}\nHead reviewed: ${HEAD}`, createdAt: ago(3) }] }, reviews: { nodes: [] }, commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS", contexts: { nodes: [] } } } }] }, closingIssuesReferences: { nodes: [] } }] } } };
+        return { data: { search: { nodes: [] } } };
+      },
+      comment: async (_r: string, _n: number, b: string) => { posted.push(b); },
+      repoFile: async () => { throw new Error("404 no such file"); },
+    } as any;
+    const items = await findStalls(gh, ["org/repo"], { now: NOW });
+    expect(posted).toEqual([]);
+    expect(items.some((i) => i.kind === "verdict-status")).toBe(false);
+  });
+});

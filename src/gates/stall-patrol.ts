@@ -4,7 +4,8 @@ import { parse } from "smol-toml";
 import type { GithubApi } from "../github.js";
 import { reposArg } from "./ref.js";
 import { sameHead, verdictHead, verdictKind, verdictProvisional, type VerdictKind } from "../verdicts.js";
-import { refreshAlreadySent, verdictStatusMismatch, VERDICT_REFRESH } from "../verdict-status.js";
+import { refreshAlreadySent, verdictStatusMismatch, verdictStatusProduced, VERDICT_REFRESH } from "../verdict-status.js";
+import { VERDICT_CHECK as VERDICT_STATUS_NAME } from "../verdicts.js";
 
 /**
  * `stall-patrol --repos …`: work that has stopped moving, in the owner's own terms (#159).
@@ -94,6 +95,8 @@ type OpenGh = Pick<GithubApi, "listOpen"> & {
   issueComments?: (repo: string, n: number) => Promise<Array<{ author: string; at: string; body: string }>>;
   commitStatuses?: (repo: string, ref: string) => Promise<Array<{ name: string; state: string; bucket: string }>>;
   pr?: (repo: string, n: number) => Promise<{ reviews?: Array<{ author: string; state?: string; commit?: string; at?: string; body?: string }> }>;
+  /** #248: whether the repository produces the `verdict at head` status (a workflow file is the producer's source). */
+  repoFile?: (repo: string, path: string, ref: string) => Promise<string>;
   comment?: (repo: string, n: number, body: string) => Promise<void>;
 };
 
@@ -227,7 +230,14 @@ export async function findStalls(gh: OpenGh, repos: string[], o: StallOptions = 
           if (statuses === undefined && gh.commitStatuses) statuses = await gh.commitStatuses(repo, p.headSha).catch(() => []);
           if (reviews === undefined && gh.pr) reviews = (await gh.pr(repo, p.number).catch(() => undefined))?.reviews ?? [];
         }
-        if (comments !== undefined && statuses !== undefined) {
+        // #248: a repository without the xreview-labels workflow never produces the status, so a "mismatch" there is not a
+        // problem to refresh or report — it posted /xreview-refresh on tensor4all-agent-rules#62, where nothing listens.
+        // A status of that name at the head is proof enough that something produces it (the mismatch case this patrol is
+        // about); otherwise ask whether the repository has the workflow at all.
+        const namedStatus = ((statuses ?? []) as Array<{ name?: string }>).some((x) => VERDICT_STATUS_NAME.test(String(x?.name ?? "")));
+        const produced = comments !== undefined && statuses !== undefined
+          && (namedStatus || await verdictStatusProduced({ gh: gh as any, repo, head: String(p.headSha) }));
+        if (produced && comments !== undefined && statuses !== undefined) {
           const mm = verdictStatusMismatch({ head: String(p.headSha), comments, reviews, statuses, trusted: o.verdictAuthors?.(repo) });
           if (mm) {
             const tried = refreshAlreadySent(comments, mm.at);
