@@ -153,6 +153,7 @@ export async function executeRun(o: RunOptions): Promise<RunOutcome> {
   let calls = 0; // since the last message from the owner
   let toolMs = 0;
   let extra = 0; // calls allowed for the hand-over
+
   let handover = false;
   let nudges = 0;
   let wrappedUp = false;
@@ -231,6 +232,8 @@ export async function executeRun(o: RunOptions): Promise<RunOutcome> {
 
   // #260: the kinds this run has seen, for the per-wake reasoning level (a drained owner message raises the next request).
   const kindsSeen: string[] = (o.first ?? []).map((i) => i.kind);
+  // and the run's first line records the level, so the effect of a per-wake setting can be measured.
+  if (o.reasoningFor) appendFileSync(o.transcriptPath, JSON.stringify({ t: now(), header: `reasoning: ${o.reasoningFor(kindsSeen)}` }) + "\n");
   const started: Record<string, number> = {};
   const ctxMessages: AgentMessage[] = [];
 

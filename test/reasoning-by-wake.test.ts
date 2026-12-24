@@ -84,3 +84,25 @@ describe("a dispatch run thinks off, and a run of other kinds keeps the default 
     expect(ownerSeen[0]?.reasoningEffort).toBe("low");
   });
 });
+
+describe("the run records its reasoning level (#260)", () => {
+  it("the transcript's first line says reasoning: off for a dispatch run", async () => {
+    const { executeRun } = await import("../src/run.js");
+    const { Inbox } = await import("../src/util.js");
+    const { faux, tmp } = await import("./helpers.js");
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const f = faux();
+    const dir = tmp();
+    const path = join(dir, "runs", "r.jsonl");
+    f.reg.setResponses([f.say("done")]);
+    await executeRun({
+      id: "r", model: f.reg.getModel(), systemPrompt: "s", tools: [], context: "c", first: [{ kind: "dispatch", text: "x" }] as any,
+      inbox: new Inbox<any>(), idleMs: 0, budget: { toolCalls: 1, toolMs: 60_000 }, requireAck: false, acked: () => true, handoverFraction: 0.5,
+      transcriptPath: path, reasoningFor: (kinds: string[]) => levelForKinds(withTable(), kinds),
+    } as any);
+    const first = JSON.parse(readFileSync(path, "utf8").split("\n")[0]);
+    expect(first.header).toBe("reasoning: off");
+    f.reg.unregister();
+  });
+});
