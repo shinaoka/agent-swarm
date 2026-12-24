@@ -245,9 +245,17 @@ export class SubagentRunner implements SubagentStarter {
             if (!provisional) {
               // Called on the client, not detached: a class method read as `const f = gh.removeLabel` loses `this` and the
               // labels were silently never moved for the superagent's subagents (the same bug as #186).
-              await (this.d.gh as any).removeLabel?.(a.repo, a.pr, "xreview:requested");
-              if (p.event === "approve") await this.d.gh.addLabel(a.repo, a.pr, "xreview:done");
-              else if (p.event === "request_changes") await (this.d.gh as any).removeLabel?.(a.repo, a.pr, "xreview:done");
+              // #253: only an APPROVE answers the review request. A CHANGES_REQUESTED verdict leaves the work open, so the
+              // label stays: the next head needs a review, and a lead's follow-up request must not be refused for a label
+              // the program removed itself.
+              if (p.event === "approve") {
+                await (this.d.gh as any).removeLabel?.(a.repo, a.pr, "xreview:requested");
+                await this.d.gh.addLabel(a.repo, a.pr, "xreview:done");
+              } else if (p.event === "request_changes") {
+                await (this.d.gh as any).removeLabel?.(a.repo, a.pr, "xreview:done");
+              } else {
+                await (this.d.gh as any).removeLabel?.(a.repo, a.pr, "xreview:requested");
+              }
             }
           } catch { /* a label the token may not touch does not undo the review */ }
           return text(provisional ? "posted as a provisional verdict: it does not count as the head's verdict (#198); post the full verdict when the review is complete" : `posted${await statusNote()}`);

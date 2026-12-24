@@ -128,8 +128,10 @@ export async function stallCheck(
   const t = now.getTime();
   const threadOf = (s: Step) => ledger.plan(s.plan)?.thread;
 
-  for (const s of ledger.steps()) {
-    const open = s.state !== "done" && s.state !== "dropped";
+  // #255: a done or dropped step is not work any more; a finding about it (a red check from before the drop, a missing
+  // closing reference) sends the lead to re-argue a decision it already made. Closed steps are skipped outright.
+  for (const s of ledger.steps().filter((x) => x.state !== "done" && x.state !== "dropped")) {
+    const open = true;
     // #203/#206: a checkable condition whose handle lacks the PR/tag/version cannot settle by itself — but a step that is
     // declared early (dependencies still open), waits with a reason and a future `until`, is parked before its review date,
     // or is attended by a live worker/request is not a stall: the handle gets filled when the PR opens. Report it only

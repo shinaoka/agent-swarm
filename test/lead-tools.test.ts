@@ -1767,11 +1767,11 @@ describe("an outside verdict at the head stops a second review (#246)", () => {
     const spawn = tools.find((t) => t.name === "worker_spawn")!;
     await expect(spawn.execute("id", { kind: "agy", slot: "evo-w1", repos: ["org/repo-a"], pr: 31, brief: "review it" }))
       .rejects.toThrow(/already has a verdict at head .*lingrui96/);
-    // the request withdrawn: no xreview:requested, no verdict
+    // #254: no label and no verdict is not "answered": the review is accepted and the program sets the label itself
     gh.comments.set(31, []);
     gh.prs.get(31).labels = [];
-    await expect(spawn.execute("id", { kind: "agy", slot: "evo-w1", repos: ["org/repo-a"], pr: 31, brief: "review it" }))
-      .rejects.toThrow(/no longer carries xreview:requested/);
+    await spawn.execute("id", { kind: "agy", slot: "evo-w1", repos: ["org/repo-a"], pr: 31, brief: "review it" });
+    expect(gh.posted.some((x: string) => x.includes("label 31: xreview:requested"))).toBe(true);
   });
 });
 

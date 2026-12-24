@@ -156,3 +156,17 @@ describe("a publish that already happened makes its owner_confirms moot (#195)",
     expect(r.stalled.some((x) => x.kind === "until_passed" && x.id === "p1.1")).toBe(false);
   });
 });
+
+describe("a dropped step is never a stall finding (#255)", () => {
+  it("skips a dropped step whose PR is red and whose condition would otherwise be reported", async () => {
+    const root = tmp();
+    const ledger = new Ledger(root, () => new Date("2026-12-24T07:00:00Z"), { scope: "lead:a" });
+    const memory = new Memory(root); memory.init();
+    const { steps } = ledger.createPlan({ title: "w", steps: [{ title: "colmat-rs#455", kind: "issue", handle: { repo: "o/r", issue: 455 }, done_when: { type: "issue_closed", repo: "o/r", issue: 455 } }] }, "lead:a");
+    ledger.setState(steps[0].id, "dropped", { actor: "lead:a", reason: "not wanted" });
+    // the world still says the PR is red: the observation is there, but the step is closed
+    ledger.observed.set(steps[0].id, { pr: { state: "open", checks: "failure", requiredRed: ["Rust (workspace)"] } } as any);
+    const rep = await stallCheck(ledger, { gh: new FakeGh() as any, packages: { published: async () => false } as any, gate: async () => 0 }, memory, { activeSilentHours: 6, prReadyHours: 6, ciRedHours: 1, instructionMinutes: 10, questionHours: 3 }, new Date("2026-12-24T21:00:00Z"));
+    expect(rep.stalled.filter((x) => x.id === steps[0].id)).toEqual([]);
+  });
+});

@@ -83,7 +83,9 @@ describe("a provisional verdict is not the head's verdict (#198)", () => {
     ]);
     expect(gh.posted.filter((x) => x.startsWith("review ")).length).toBe(2);
     expect(ledger.verdicts("org/repo", 1).length).toBe(1);
-    // only the full verdict moved the labels (xreview:requested removed, xreview:done removed)
-    expect(gh.posted.filter((x) => x.startsWith("unlabel")).length).toBe(2);
+    // only the full verdict moved the labels: a CHANGES_REQUESTED keeps xreview:requested (the new head still needs a
+    // review, #253) and only removes xreview:done
+    expect(gh.posted.filter((x) => x.startsWith("unlabel")).length).toBe(1);
+    expect(gh.posted).toContain("unlabel org/repo#1: xreview:done");
   });
 });

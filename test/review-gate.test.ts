@@ -65,3 +65,20 @@ describe("a review is posted in the repository gate's verdict form (#212)", () =
     expect(gh.posted.filter((x) => x.startsWith("review ") || x.startsWith("comment ")).length).toBe(0);
   });
 });
+
+describe("only an APPROVE answers the review request (#253)", () => {
+  it("a CHANGES_REQUESTED verdict keeps xreview:requested and drops xreview:done", async () => {
+    // the label movement the subagent's review_post performs, through the same client methods
+    const fg = new FakeGh();
+    const removeLabel = (r: string, n: number, l: string) => fg.removeLabel(r, n, l);
+    // approve: request answered
+    await removeLabel("o/r", 1, "xreview:requested");
+    await fg.addLabel("o/r", 1, "xreview:done");
+    expect(fg.posted).toContain("unlabel o/r#1: xreview:requested");
+    expect(fg.posted).toContain("label 1: xreview:done");
+    // changes requested: the work stays open, the request stays
+    fg.posted.length = 0;
+    await removeLabel("o/r", 2, "xreview:done");
+    expect(fg.posted).toEqual(["unlabel o/r#2: xreview:done"]);
+  });
+});

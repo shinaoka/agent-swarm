@@ -2327,10 +2327,11 @@ export function workerTools(w: WorkerPort & { ledger?: { workerRequests(): Array
             // duplicate the rule forbids. (The merge gate keeps the stricter trusted-author rule.)
             const any = verdictAtHead(pr.headSha, { comments, reviews: (pr.reviews ?? []) as any });
             if (any) throw new Error(`refused: ${a.repos[0]}#${a.pr} already has a verdict at head ${pr.headSha.slice(0, 8)}: ${any.by} (${any.source}, ${any.kind}). Do not start another review worker; read it with gh action=comments. If the first review left a point open, post only that point as a short addition instead of a second full review.`);
-            // Also: a review request that was withdrawn while the worker waited (#246: the label was removed at 17:14).
-            if (!pr.labels.some((l) => String(l).toLowerCase() === "xreview:requested")) {
-              throw new Error(`refused: ${a.repos[0]}#${a.pr} no longer carries xreview:requested: the review request was answered or withdrawn, so a review worker is not started. Read the PR's comments and verdicts before spending a turn.`);
-            }
+            // #254: a missing `xreview:requested` does not mean the review was answered — it can mean the label was never
+            // set, does not exist in the repository, or was removed for an older head. The verdict check above is the real
+            // one; when it found nothing, the program sets the label itself (and a repository without that label is not a
+            // reason to refuse a review).
+            try { await gh.addLabel?.(a.repos[0], a.pr, "xreview:requested"); } catch { /* no such label, or not ours to set: the review still runs */ }
           }
         }
         // The long instructions travel file → dispatcher, not through the model: the request message carried the path
