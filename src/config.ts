@@ -43,6 +43,11 @@ export interface CustomModel {
   thinkingFormat?: string;
   /** How hard the model may think when it does: "low", "high" or "max" (the endpoint's own scale). */
   reasoningEffort?: string;
+  /**
+   * #260: the value this endpoint wants for "thinking off" (`reasoning_effort: none` on Ollama Cloud). Without it pi-ai
+   * sends nothing for the off level on the openai thinking format, and the endpoint then reasons by default.
+   */
+  thinkingOffValue?: string;
 }
 
 /** `[matrix.appservice]`: the project's own homeserver, which pushes events to this program. */
@@ -71,6 +76,12 @@ export interface LeadBudget {
   toolSecondsPerMessage?: number;
 }
 
+/** #260: the levels a per-wake setting may name (`off` means "do not think"). */
+export type ReasoningLevel = "off" | "low" | "high" | "max";
+export const REASONING_LEVELS: ReasoningLevel[] = ["off", "low", "high", "max"];
+/** Every wake kind a run can be started for; a per-wake entry must name one of these. */
+export const WAKE_KINDS = ["owner", "other", "gate", "subagent_result", "step_ready", "stall", "digest", "system", "ask", "debrief", "patrol_diff", "worker_event", "upstream_request", "dispatch"] as const;
+
 export interface ProjectConfig {
   name: string;
   /** IANA zone for every time the program writes; the agents write their times in it too. */
@@ -96,6 +107,11 @@ export interface ProjectConfig {
   custom?: CustomModel;
   /** More providers serving the same model: each carries `peak_utc`, and the run takes the one that is off-peak now. */
   alternates?: CustomModel[];
+  /**
+   * #260 (owner, 2026-12-24): the reasoning level per wake kind — `dispatch = "off"`, `stall = "off"`, everything else
+   * `low`. A kind that is not listed uses `reasoningEffort`; a run that holds several kinds takes the highest level.
+   */
+  reasoningByWake?: Record<string, ReasoningLevel>;
   /**
    * Providers that must not be used now, by provider id (`unavailable = ["opencode-go"]`): one whose quota is gone
    * answers 429 whatever the clock says. The owner flips it; a quota error is reported, not silently overridden (2026-12-10).
@@ -259,6 +275,7 @@ function parseCustom(c: any): CustomModel {
     ...(c.headers !== undefined ? { headers: parseHeaders(c.headers) } : {}),
     ...(typeof c.session_header === "string" && c.session_header ? { sessionHeader: c.session_header } : {}),
     ...(typeof c.thinking_format === "string" && c.thinking_format ? { thinkingFormat: c.thinking_format } : {}),
+    ...(typeof c.thinking_off_value === "string" && c.thinking_off_value ? { thinkingOffValue: c.thinking_off_value } : {}),
     ...(typeof c.reasoning_effort === "string" && c.reasoning_effort ? { reasoningEffort: c.reasoning_effort } : {}),
     ...(c.peak_utc !== undefined ? { peakUtc: parsePeak(c.peak_utc) } : {}),
   };
@@ -395,6 +412,19 @@ export function parseProject(text: string): ProjectConfig {
   // Alternate providers of the same model: the agents pick whichever is off-peak at the time of the run (2026-12-07).
   const alternates = Array.isArray(t.models?.alternate) ? t.models.alternate.map((a: any) => parseCustom(a)) : [];
   const unavailable = Array.isArray(t.models?.unavailable) ? t.models.unavailable.map((x: any) => { if (typeof x !== "string" || !x.trim()) throw new Error("config: models.unavailable must be provider ids"); return x.trim(); }) : [];
+  // #260: the reasoning level per wake kind. An unknown kind or level is refused at load, naming it.
+  const reasoningByWake = (() => {
+    const raw = t.models?.reasoning_by_wake;
+    if (raw === undefined) return undefined;
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new Error("config: models.reasoning_by_wake must be a table of kind = level");
+    const out: Record<string, ReasoningLevel> = {};
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      if (!(WAKE_KINDS as readonly string[]).includes(k)) throw new Error(`config: models.reasoning_by_wake names unknown wake kind ${JSON.stringify(k)} (known: ${WAKE_KINDS.join(", ")})`);
+      if (typeof v !== "string" || !(REASONING_LEVELS as readonly string[]).includes(v)) throw new Error(`config: models.reasoning_by_wake.${k} must be one of ${REASONING_LEVELS.join(", ")}, not ${JSON.stringify(v)}`);
+      out[k] = v as ReasoningLevel;
+    }
+    return Object.keys(out).length ? out : undefined;
+  })();
   return {
     name: req(t.name, "name"),
     purpose: t.purpose ?? "",
@@ -407,6 +437,7 @@ export function parseProject(text: string): ProjectConfig {
     ...(custom ? { custom } : {}),
     ...(alternates.length ? { alternates } : {}),
     ...(unavailable.length ? { unavailable } : {}),
+    ...(reasoningByWake ? { reasoningByWake } : {}),
     matrix: {
       backend,
       command: m.command ?? "koushi",

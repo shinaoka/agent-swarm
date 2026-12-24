@@ -9,6 +9,7 @@ import { Ledger } from "./ledger/ledger.js";
 import type { LedgerView } from "./ledger/ledger.js";
 import type { Step } from "./ledger/types.js";
 import { MatrixPort } from "./matrix/types.js";
+import { levelForKinds } from "./reasoning-by-wake.js";
 import { ThreadLog } from "./matrix/threadlog.js";
 import { Memory } from "./memory.js";
 import { writeCutOffHandoff } from "./handoff.js";
@@ -258,7 +259,11 @@ export function makeRunFn(d: SessionDeps): (lane: string, first: InboundItem[], 
       requireAck: first.some((i) => i.kind === "owner"),
       acked: () => acked,
       handoverFraction: cfg.project.handoverFraction,
-      ...(cfg.project.custom?.reasoningEffort ? { reasoningEffort: cfg.project.custom.reasoningEffort } : {}),
+      // #260: the level follows the wake kinds of this run (routine `dispatch`/`stall` runs think off); an owner message that
+      // joins the run raises the next request to its own level.
+      ...(cfg.project.reasoningByWake || cfg.project.custom?.reasoningEffort
+        ? { reasoningFor: (kinds: string[]) => levelForKinds(cfg.project, kinds) }
+        : {}),
       // The conversation id: the thread the run answers (a DM or a work-room thread), so its turns share one session.
       ...(cfg.project.custom?.sessionHeader ? { sessionId: thread ?? id, sessionHeader: cfg.project.custom.sessionHeader } : {}),
       maxTurns: cfg.project.budget.turnsPerRun,

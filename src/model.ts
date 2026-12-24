@@ -24,6 +24,9 @@ export function buildCustomModel(c: CustomModel, env: NodeJS.ProcessEnv = proces
     reasoning: c.thinkingFormat ? true : c.reasoning, input: c.input, cost: c.cost, contextWindow: c.contextWindow, maxTokens: c.maxTokens,
     ...(c.headers ? { headers: c.headers } : {}),
     ...(c.thinkingFormat ? { compat: { thinkingFormat: c.thinkingFormat as any } } : {}),
+    // #260: on the openai thinking format pi-ai sends nothing for the off level unless the model maps it; without the map
+    // a run that asks for "off" would leave the endpoint reasoning by default (Ollama Cloud: default level high).
+    ...(c.thinkingOffValue ? { thinkingLevelMap: { off: c.thinkingOffValue } } : {}),
   };
   keyEnv.set(m, c.apiKeyEnv);
   return m;

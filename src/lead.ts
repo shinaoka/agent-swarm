@@ -28,6 +28,7 @@ import { leadPrompt } from "./prompt.js";
 import { resolveWithPlan } from "./model.js";
 import { relayedFrom } from "./matrix/relay.js";
 import { RunGate, mayWake, stage, trickleAllowed, type WakeKind } from "./run-gate.js";
+import { levelForKinds } from "./reasoning-by-wake.js";
 import { InboundItem, executeRun, mentionToRun } from "./run.js";
 import { costFnFor } from "./cost.js";
 import { buildContext, memoryText } from "./session.js";
@@ -999,7 +1000,7 @@ export class LeadDaemon {
       requireAck: false, // the reply is the answer; the owner reads #sir, not an acknowledgement protocol
       acked: () => true,
       handoverFraction: cfg.project.handoverFraction,
-      ...(cfg.project.custom?.reasoningEffort ? { reasoningEffort: cfg.project.custom.reasoningEffort } : {}),
+      ...(cfg.project.reasoningByWake || cfg.project.custom?.reasoningEffort ? { reasoningFor: (kinds: string[]) => levelForKinds(cfg.project, kinds) } : {}),
       ...(cfg.project.custom?.sessionHeader ? { sessionId: thread ?? id, sessionHeader: cfg.project.custom.sessionHeader } : {}),
       ...(cfg.project.handoffNudge ? { handoffStale: () => { const m = this.memory.mtime("handoff.md"); return m > 0 && m < started.getTime(); } } : {}),
       maxTurns: cfg.project.budget.turnsPerRun,

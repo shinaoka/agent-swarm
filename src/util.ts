@@ -156,6 +156,10 @@ export class Inbox<T> {
   drain(): T[] {
     return [...this.urgent.splice(0), ...this.items.splice(0)];
   }
+  /** The items waiting, without taking them (#260: the run's reasoning level follows what has arrived). */
+  peek(): T[] {
+    return [...this.urgent, ...this.items];
+  }
   get size(): number {
     return this.urgent.length + this.items.length;
   }

@@ -77,6 +77,11 @@ export interface RunOptions {
   /** The header the session id goes into (the model's `session_header`); absent: only pi-ai's own affinity headers. */
   sessionHeader?: string;
   /**
+   * #260: the reasoning level from the wake kinds of this run, re-read on every request: a run started for a routine kind
+   * (`dispatch`) is `off`, and an owner message that joins it raises the next request. `reasoningEffort` is the fixed form.
+   */
+  reasoningFor?: (kinds: string[]) => string;
+  /**
    * True when this run moved something but its handoff is older than the run: one nudge tells the model to write the
    * state it will need next time, so the next run does not spend turns searching for it (2026-12-05).
    */
@@ -215,6 +220,7 @@ export async function executeRun(o: RunOptions): Promise<RunOutcome> {
 
   const drain = (): AgentMessage[] => {
     const items = o.inbox.drain();
+  for (const i of items) kindsSeen.push(i.kind);
     if (!items.length) return [];
     delivered.push(...items);
     if (items.some(needsAnswer)) answerNudged = false;
@@ -223,6 +229,8 @@ export async function executeRun(o: RunOptions): Promise<RunOutcome> {
     return items.map((i) => userMsg(formatItem(i), now()));
   };
 
+  // #260: the kinds this run has seen, for the per-wake reasoning level (a drained owner message raises the next request).
+  const kindsSeen: string[] = (o.first ?? []).map((i) => i.kind);
   const started: Record<string, number> = {};
   const ctxMessages: AgentMessage[] = [];
 
@@ -232,7 +240,19 @@ export async function executeRun(o: RunOptions): Promise<RunOutcome> {
     // output tokens of the default, which is what the agents pay most for. pi-ai's transport reads the level from
     // `reasoning` (ThinkingLevel); `reasoningEffort` is kept for a custom stream function that read it before (#213:
     // only reasoningEffort was set, so the default transport ignored it and the agents never thought at all).
-    ...(o.reasoningEffort ? { reasoning: o.reasoningEffort, reasoningEffort: o.reasoningEffort } : {}),
+    // #260: the level may be "off" (routine dispatch/stall runs). pi-ai reads the level from `reasoning`; "off" maps to the
+    // model's thinkingLevelMap.off, which is what actually switches thinking off on the openai format. With `reasoningLevel`
+    // the value is a getter, so the agent loop's per-request spread re-evaluates it and a new item can raise the level.
+    ...(o.reasoningFor
+      ? {
+          // The level follows the run's own kinds plus what is waiting in the inbox: an owner message that arrived during a
+          // turn raises the request that answers it, without draining the queue here.
+          get reasoning() { return o.reasoningFor!([...kindsSeen, ...(o.inbox?.peek?.() ?? []).map((i) => i.kind)]); },
+          get reasoningEffort() { const l = o.reasoningFor!([...kindsSeen, ...(o.inbox?.peek?.() ?? []).map((i) => i.kind)]); return l === "off" ? undefined : l; },
+        }
+      : o.reasoningEffort
+        ? { reasoning: o.reasoningEffort, ...(o.reasoningEffort === "off" ? {} : { reasoningEffort: o.reasoningEffort }) }
+        : {}),
     // #Command Code 2026-12-23: a chat request without a session id is refused (400 session_id_required). One id per
     // conversation: the thread the run belongs to, so a follow-up in the same thread is served from the same session.
     ...(o.sessionId ? { sessionId: o.sessionId } : {}),
