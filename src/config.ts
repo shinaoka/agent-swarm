@@ -640,10 +640,27 @@ export function loadLead(dir: string, id: string, project: ProjectConfig): LeadC
  * The work room the superagent writes job threads into. The project's `matrix.work_room`, if set; else the room of the
  * lead named, else the work room of the only lead that has one. With several leads and no project room, the lead must be named.
  */
+/**
+ * #258: the forms an agent names a lead by — the id (`tensor4all-core`), `lead:tensor4all-core`, the lead's own name
+ * (`lead-tensor4all-core`, its name in `leads/*.toml`), and its Matrix user (`@lead-tensor4all-core:server`). All four mean
+ * the same lead; a tool that takes a lead uses this and says which ids exist when it does not know the one it was given.
+ */
+export function leadIdOf(cfg: Pick<LoadedConfig, "leads">, name: string | undefined): string | undefined {
+  const raw = String(name ?? "").trim();
+  if (!raw) return undefined;
+  const bare = raw.startsWith("@") ? raw.slice(1).split(":")[0] : raw;
+  const candidates = [raw, bare, bare.replace(/^lead:/, ""), bare.replace(/^lead-/, "")];
+  for (const c of candidates) if (cfg.leads[c]) return c;
+  // The lead's `name` field (`lead-tensor4all-core`) as configured, in case the id and the name differ.
+  for (const [id, l] of Object.entries(cfg.leads)) if (l.name === bare) return id;
+  return undefined;
+}
+
 export function workRoomFor(cfg: Pick<LoadedConfig, "project" | "leads">, lead?: string): string {
   if (lead) {
-    const l = cfg.leads[lead.replace(/^lead:/, "")];
-    if (!l) throw new Error(`no such lead: ${lead}`);
+    const id = leadIdOf(cfg, lead);
+    const l = id ? cfg.leads[id] : undefined;
+    if (!l) throw new Error(`no such lead: ${lead} (known: ${Object.keys(cfg.leads).sort().join(", ")})`);
     const r = l.workRoom ?? cfg.project.matrix.workRoom;
     if (!r) throw new Error(`lead ${l.id} has no work room (work_room in leads/${l.id}.toml)`);
     return r;

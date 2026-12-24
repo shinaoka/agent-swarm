@@ -2,6 +2,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync,
 import { randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { dirname, join, resolve, sep } from "node:path";
+import { homedir } from "node:os";
 import { parseRunnerConfig } from "../runner/config.js";
 
 /** Refused (exit 2) with a reason that names what was wrong. Nothing has been deleted when this is thrown by a path check. */
@@ -879,7 +880,11 @@ export function stripCredentialSections(text: string): string {
 
 /** Copies a directory tree read-only. A missing or empty source makes no directory at all: there is nothing to point at. */
 function copyFacts(src: string | undefined, dest: string): string | null {
-  if (!src || !existsSync(src) || !lstatSync(src).isDirectory()) return null;
+  // #263: `~` in the configured path means the *target's* home, so it is expanded here (on the machine that prepares the slot),
+  // not on the dispatcher, whose home is another machine's.
+  const path = src && src.startsWith("~") ? join(homedir(), src.slice(1).replace(/^\/+/, "")) : src;
+  if (!path || !existsSync(path) || !lstatSync(path).isDirectory()) return null;
+  src = path;
   const files: string[] = [];
   const walk = (rel: string) => {
     for (const e of readdirSync(join(src, rel), { withFileTypes: true })) {

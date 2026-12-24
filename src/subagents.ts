@@ -5,6 +5,7 @@ import { GithubApi, GithubReader } from "./github.js";
 import { Ledger } from "./ledger/ledger.js";
 import { gateVerdictBody, trustedVerdictAuthors, verdictAtHead, verdictKind, verdictKindWord, verdictProvisional } from "./verdicts.js";
 import { ensureVerdictStatus, verdictStatusProduced } from "./verdict-status.js";
+import { leadIdOf } from "./config.js";
 import { formatProvenance, providerFamily } from "./verdict-provenance.js";
 import { hasOwnerToken } from "./github.js";
 import { Memory } from "./memory.js";
@@ -264,7 +265,7 @@ export class SubagentRunner implements SubagentStarter {
     // Errands: ask a lead in its work room, wait, read the answer, report one summary. The whole point is that the
     // superagent does not sit through the wait.
     const room = (lead: string): string => {
-      const l = this.d.cfg.leads[lead.replace(/^lead:/, "")];
+      const l = this.d.cfg.leads[leadIdOf(this.d.cfg, lead) ?? ""];
       if (!l?.workRoom) throw new Error(`no such lead, or it has no work room: ${lead}`);
       return l.workRoom;
     };

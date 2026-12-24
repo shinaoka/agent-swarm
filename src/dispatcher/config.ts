@@ -10,6 +10,11 @@ export interface MachineConfig {
   ssh?: string;
   /** Absolute path of the private key. Only the dispatcher process reads it. */
   key?: string;
+  /**
+   * #263: this machine's facts directory, overriding `[facts] dir` — the Mac's home is `/Users`, the Linux hosts' `/home`, so
+   * one absolute path cannot serve both. A leading `~` is expanded **on the target** by `agentd prepare`, never here.
+   */
+  factsDir?: string;
 }
 
 /** A kind of agent: where it runs and what Koushi sets up for it. Its name is also the `agentd` kind. */
@@ -158,14 +163,17 @@ export function parseDispatch(text: string, opts: { home?: string } = {}): Dispa
   for (const [name, raw] of Object.entries(table(t.machine ?? {}, "[machine]"))) {
     if (!NAME.test(name)) fail(`machine name "${name}" is not a lower-case name`);
     const m = table(raw, `[machine.${name}]`);
-    noExtra(`[machine.${name}]`, m, ["local", "ssh", "key"]);
+    // #263: this machine's facts directory (the Mac's home differs from the Linux hosts').
+    noExtra(`[machine.${name}]`, m, ["local", "ssh", "key", "facts_dir"]);
+    const mf = typeof m.facts_dir === "string" && m.facts_dir.trim() ? m.facts_dir.trim() : undefined;
+    if (mf !== undefined && !mf.startsWith("/") && !mf.startsWith("~")) fail(`machine.${name}.facts_dir must be an absolute path or start with ~, not ${JSON.stringify(mf)}`);
     if (m.local === true) {
       if (m.ssh !== undefined || m.key !== undefined) fail(`machine.${name}: a local machine has no ssh or key`);
-      machines[name] = { name, local: true };
+      machines[name] = { ...(mf ? { factsDir: mf } : {}), name, local: true };
       continue;
     }
     if (typeof m.ssh !== "string" || !SSH_HOST.test(m.ssh)) fail(`machine.${name}.ssh must be user@host (no leading "-"), or set local = true`);
-    machines[name] = { name, local: false, ssh: m.ssh, key: absolutePath(m.key, `machine.${name}.key`, home) };
+    machines[name] = { ...(mf ? { factsDir: mf } : {}), name, local: false, ssh: m.ssh, key: absolutePath(m.key, `machine.${name}.key`, home) };
   }
 
   const kinds: Record<string, KindConfig> = {};

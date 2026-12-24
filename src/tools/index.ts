@@ -239,11 +239,21 @@ const SUPERAGENT_MEMORY_KINDS = ["memory", "handoff", "log", "proposal", "decisi
  */
 const LEAD_MEMORY_KINDS = ["memory", "handoff", "log", "proposal", "thread_summary"];
 
-const memoryWrite = (ctx: Shared, kinds: string[]) =>
-  mk("memory_write",
-    `Write memory. kind: ${kinds.join(" | ")}. memory rewrites MEMORY.md, handoff rewrites handoff.md, log appends to this run's log, ` +
+/** #259: the kinds a run is offered; `thread_summary` only where a run has a thread. */
+export const memoryWriteKinds = (kinds: string[], thread?: string): string[] => (thread ? kinds : kinds.filter((k) => k !== "thread_summary"));
+
+/** #257: every `task_query` view, so the schema and the error name them. */
+export const TASK_QUERY_VIEWS = ["plans", "steps", "step", "ball", "needs_owner", "history", "instructions", "leads", "flows", "graph"] as const;
+
+const memoryWrite = (ctx: Shared, kinds: string[]) => {
+  // #259: a run woken by the dispatcher or the stall check has no thread; offering thread_summary there cost ~90 refusals a
+  // day, after the model had written the whole summary. The kind is left out of the schema, and a call that still names it
+  // puts the text in the run's log instead of failing.
+  const offered = memoryWriteKinds(kinds, ctx.thread);
+  return mk("memory_write",
+    `Write memory. kind: ${offered.join(" | ")}. memory rewrites MEMORY.md, handoff rewrites handoff.md, log appends to this run's log, ` +
     `${kinds.includes("proposal") ? "proposal is a new file (name required), decision and verdict append one JSON line, " : ""}thread_summary is a new summary of this thread.`,
-    Type.Object({ kind: Type.String(), content: Type.String(), name: opt(Type.String()) }),
+    Type.Object({ kind: Type.Union(offered.map((k) => Type.Literal(k))), content: Type.String(), name: opt(Type.String()) }),
     async (a) => {
       const { memory } = ctx;
       if (!kinds.includes(a.kind)) throw new Error(`unknown kind: ${a.kind} (allowed: ${kinds.join(", ")})`);
@@ -257,7 +267,7 @@ const memoryWrite = (ctx: Shared, kinds: string[]) =>
         case "decision": memory.appendJsonl(`ledger/decisions/${day}.jsonl`, { time: ctx.clock().toISOString(), run: ctx.runId, rules: ctx.cfg.rulesHash, text: a.content }); return "decision recorded";
         case "verdict": memory.appendJsonl(`ledger/verdicts/${day}.jsonl`, { time: ctx.clock().toISOString(), run: ctx.runId, text: a.content }); return "verdict recorded";
         case "thread_summary": {
-          if (!ctx.thread) throw new Error("this run has no thread");
+          if (!ctx.thread) { memory.append(memory.runLogPath(ctx.runId), `thread_summary (no thread in this run): ${a.content}\n`); return "saved to the run log (this run has no thread)"; }
           const rel = `threads/${ctx.thread.replace(/[^\w.!:$-]/g, "_")}.md`;
           // A thread summary is the one memory file that is replaced: each handover supersedes the last.
           writeFileSync(memory.path(rel), a.content);
@@ -267,6 +277,7 @@ const memoryWrite = (ctx: Shared, kinds: string[]) =>
         default: throw new Error(`unknown kind: ${a.kind}`);
       }
     });
+};
 
 // ---- the lead's own tools --------------------------------------------------------
 /**
@@ -2194,7 +2205,7 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
         return `${s.id} is done (the owner confirmed in ${a.event_id})`;
       }),
     mk("task_query", "Read the ledger. view: plans | steps | ball | needs_owner | history | instructions | leads. State and ball are derived by the program from the handles; `ball` lists who must act next on every open step. `leads` (superagent) lists the open steps of each lead's ledger, read-only. `flows` lists every wait that crosses two ledgers (who waits for whose step, who has the ball, how long). `graph` is the dependency graph as Mermaid (who waits for whom, and each step's state).",
-      Type.Object({ view: Type.String(), plan: opt(Type.String()), state: opt(Type.String()), step: opt(Type.String()), lead: opt(Type.String()) }),
+      Type.Object({ view: Type.Union(TASK_QUERY_VIEWS.map((v) => Type.Literal(v))), plan: opt(Type.String()), state: opt(Type.String()), step: opt(Type.String()), lead: opt(Type.String()) }),
       (a) => {
         const shown = (l: LedgerView, s: Step) => { const d = l.derive(s); return { ...s, state: d.state, stored: s.state, ball: d.ball, why: d.why }; };
         const isOpen = (s: Step) => s.state !== "done" && s.state !== "dropped";
@@ -2283,7 +2294,15 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
             for (const v of peers) for (const s of v.steps()) if (s.waiting?.on_step && (s.state === "waiting" || isOpen(s))) emit(v.scope, s);
             return text(lines.length ? lines.join("\n") : "no wait between agents: every open step names work inside one ledger");
           }
-          default: throw new Error(`unknown view: ${a.view}`);
+          case "step": {
+            // #257: the obvious name for "one step" was missing and cost a model call ~200 times a day.
+            if (!a.step) throw new Error("view=step needs `step` (the id, e.g. p1.1)");
+            const s = ledger.step(a.step);
+            if (!s) throw new Error(`no such step: ${a.step}`);
+            const ev = ledger.events().filter((e: any) => e.step === a.step).slice(-8);
+            return text([JSON.stringify(shown(ledger, s), null, 1), "", ...ev.slice(-8).map((e: unknown) => JSON.stringify(e))].join("\n"));
+          }
+          default: throw new Error(`unknown view: ${String(a.view)} (views: plans, steps, step, ball, needs_owner, history, instructions, leads, flows, graph)`);
         }
       }),
   );

@@ -44,6 +44,7 @@ import { trustedVerdictAuthors } from "./verdicts.js";
 import { mergeAuditReader } from "./merge-audit.js";
 
 export { leadMemoryDir } from "./ledger/peers.js";
+import { leadLedgers } from "./ledger/peers.js";
 
 /** Where its cursors and scratch live: never the superagent's state directory. */
 export const leadStateDir = (home: string, project: string, id: string): string => join(home, ".local", "state", "agent-swarm", `${project}-lead-${id}`);
@@ -294,7 +295,14 @@ export class LeadDaemon {
       this.log(m);
       try { this.memory.append(`log/${dateOf(this.clock())}/memory-git-errors.md`, `- ${this.clock().toISOString()} ${m.replace(/\n/g, " ")}\n`); } catch { /* the log line above stands */ }
     };
-    this.ledger = new Ledger(o.memoryDir, this.clock, { scope: `lead:${o.lead}`, kinds: loadKinds(o.configDir) });
+    // #264: a lead reads the other leads' ledgers (read-only), so a wait can name another lead's step from a lead's own run
+    // — `on_step=lead-tensor4all-core/p846.7` was refused with "its ledger is not loaded here".
+    // The peers are resolved from the leads' own memory directories next to this ledger's (`~/swarm/state/lead-<id>` in this
+    // deployment, `~/swarm/memory/lead-<id>` in others), which the loader tries in order.
+    this.ledger = new Ledger(o.memoryDir, this.clock, {
+      scope: `lead:${o.lead}`, kinds: loadKinds(o.configDir),
+      peers: leadLedgers(o.configDir, this.cfg.project.name, {}, o.superagentMemory?.[0], `lead:${o.lead}`),
+    });
     for (const i of this.memory.instructions()) this.ownerEventIds.add(i.event_id);
     // The relays this lead has been told about, across restarts: the room's history is not in its memory, so the record of
     // "the superagent carried this owner line" is written when it arrives and read back here (#118).

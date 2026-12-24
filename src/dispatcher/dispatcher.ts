@@ -454,7 +454,7 @@ export class Dispatcher {
     if (repos.length) {
       const previous = this.d.book.list().filter((w) => w.slot === decision.account && w.endedAt).sort((x, y) => y.startedAt.localeCompare(x.startedAt))[0];
       try {
-        prepared = await this.d.agentd.prepare(k.machine, { slot, repos, job, ...(step ? { step } : {}), ...(this.d.cfg.factsDir ? { facts: this.d.cfg.factsDir } : {}), ...(runnerConfig ? { runner: runnerConfig } : {}) });
+        prepared = await this.d.agentd.prepare(k.machine, { slot, repos, job, ...(step ? { step } : {}), ...((k.machine && this.d.cfg.machines[k.machine]?.factsDir) || this.d.cfg.factsDir ? { facts: (k.machine && this.d.cfg.machines[k.machine]?.factsDir) || this.d.cfg.factsDir } : {}), ...(runnerConfig ? { runner: runnerConfig } : {}) });
       } catch (e) {
         return asVerdict(refuse("prepare_failed", `agentd on ${k.machine} could not prepare slot ${slot} (${errText(e)}); ${await this.undoProfile(profileId)}${await this.abandonThread(runner, leadRules?.room, threadRoot, leadRules?.user, job, `slot ${slot} could not be prepared (${errText(e)})`)}`), "failed");
       }
@@ -485,7 +485,11 @@ export class Dispatcher {
         else this.d.log?.(`replacement ${name} for step ${step}: the worker it replaces (${replacee.name}) has no recorded thread, so it could not be told`);
       } catch (e) { this.d.log?.(`replacement ${name}: the replaced worker ${replacee.name} could not be told (${errText(e)})`); }
     }
-    return granted({ name, kind, machine: k.machine, slot, account: decision.account, cwd, repos, read_only: decision.readOnly, profile_id: profileId, ...(threadRoot ? { room: leadRules!.room, thread_root: threadRoot } : {}), ...(prepared ? { clones: prepared.clones, facts_dir: prepared.factsDir, env: prepared.env } : {}), ...(leftover ? { leftover } : {}) });
+    // #263: a facts directory that was configured and copied nothing means the workers start without facts. The Mac had no
+    // `facts/` at all, silently; the answer says so, with the machine and the path, so the lead can report it.
+    const factsWanted = (k.machine && this.d.cfg.machines[k.machine]?.factsDir) || this.d.cfg.factsDir;
+    const factsMissing = !!factsWanted && !!prepared && !prepared.factsDir ? `WARNING: the facts directory ${factsWanted} is configured for ${k.machine} but nothing was copied into the slot (there is no such directory on that machine): the worker starts without facts/. Report this in #sir.` : undefined;
+    return granted({ name, kind, machine: k.machine, slot, account: decision.account, cwd, repos, read_only: decision.readOnly, profile_id: profileId, ...(threadRoot ? { room: leadRules!.room, thread_root: threadRoot } : {}), ...(prepared ? { clones: prepared.clones, facts_dir: prepared.factsDir, env: prepared.env } : {}), ...(leftover ? { leftover } : {}), ...(factsMissing ? { warning: factsMissing } : {}) });
   }
 
   /**
