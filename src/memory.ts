@@ -158,6 +158,20 @@ export class Memory {
   }
 
   /** `asked` is the time of the owner's original message (the first record), when it differs from `time` (#187). */
+  /**
+   * #249 (recurrence): instructions the lead answered in their own thread. Recorded by the program when the lead posts into
+   * that thread, so a stall check does not report an answered instruction as "without a task".
+   */
+  answeredInstructions(): string[] {
+    const out = new Set<string>();
+    for (const r of readJsonl(this.path("instruction-answers.jsonl"))) if (r.event_id) out.add(String(r.event_id));
+    return [...out];
+  }
+
+  markInstructionAnswered(eventId: string, by: string, at: string): void {
+    this.appendJsonl("instruction-answers.jsonl", { event_id: eventId, by, at });
+  }
+
   instructions(): Array<{ event_id: string; time: string; asked?: string; thread?: string; room?: string; body: string; status: string; note?: string; /** #216: the instruction this one replaces / that replaced it. */ supersedes?: string; superseded_by?: string }> {
     const latest = new Map<string, any>();
     const first = new Map<string, string>();

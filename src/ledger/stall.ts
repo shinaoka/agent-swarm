@@ -292,9 +292,12 @@ export async function stallCheck(
     stalled.push({ kind: "owner_question", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: needs the owner's answer for ${hours}h (asked in #sir as ${s.question_event}): ${String(s.question ?? "").slice(0, 160)} — if it is still open, say what the step waits on and when it is looked at again; if the world already answered it, move the step on` });
   }
 
+  // #249 (recurrence): an instruction the lead answered in its own thread is not a stall. The program marks it answered when
+  // the lead posts into that thread (or the DM), so a run that reads the stall list does not plan finished work again.
+  const answered = new Set(memory.answeredInstructions?.() ?? []);
   for (const i of memory.instructions()) {
-    if (i.status === "open" && t - Date.parse(i.time) >= th.instructionMinutes * MIN) {
-      stalled.push({ kind: "instruction_without_task", id: i.event_id, thread: i.thread, detail: `instruction without a task since ${i.time}: ${i.body.slice(0, 200)}` });
+    if (i.status === "open" && !answered.has(i.event_id) && t - Date.parse(i.time) >= th.instructionMinutes * MIN) {
+      stalled.push({ kind: "instruction_without_task", id: i.event_id, thread: i.thread, detail: `instruction without a task since ${i.time}: ${i.body.slice(0, 200)} — check whether the work is already done (the lead's later messages in this thread, the steps it made under an older plan) before planning it again` });
     }
   }
   return { finished, ready, stalled };

@@ -419,7 +419,7 @@ const NEEDS = Type.Optional(Type.String({ description: 'Required when `mentions`
  * stated need; a repeated message and an acknowledgement to a colleague are not sent), then it is sent and logged.
  * `answersOwner`: the message goes to the owner's conversation, so a refused repeat still counts as the answer given.
  */
-async function postChecked(ctx: Pick<SharedContext, "matrix" | "guard" | "threadLog" | "clock" | "cfg" | "onOwnerReply" | "toolCalls"> & { gh?: Partial<GithubApi> }, m: { roomId: string; threadRoot?: string; body: string; mentions: string[]; needs?: string }, answersOwner: boolean): Promise<string> {
+async function postChecked(ctx: Pick<SharedContext, "matrix" | "guard" | "threadLog" | "clock" | "cfg" | "onOwnerReply" | "toolCalls"> & { gh?: Partial<GithubApi>; memory?: SharedContext["memory"]; actor?: string }, m: { roomId: string; threadRoot?: string; body: string; mentions: string[]; needs?: string }, answersOwner: boolean): Promise<string> {
   // #219: a thread id that is itself a reply (a worker's report, say) cannot be a thread root: follow the relation to the
   // thread it belongs to, and log the message there. The appservice repeats the check for ids this agent has not seen.
   if (m.threadRoot) {
@@ -448,6 +448,12 @@ async function postChecked(ctx: Pick<SharedContext, "matrix" | "guard" | "thread
     return v.reason;
   }
   const { eventId } = await ctx.matrix.send({ roomId: m.roomId, threadRoot: m.threadRoot, body: m.body, mentions: r.mentions });
+  // #249 (recurrence): a reply in an owner instruction's thread is an answer to it. The program records that, so the stall check
+  // does not report the instruction as "without a task" later and send a run off to plan finished work again.
+  if (m.threadRoot && ctx.memory) {
+    const open = ctx.memory.instructions().find((i) => i.status === "open" && i.thread === m.threadRoot);
+    if (open) ctx.memory.markInstructionAnswered(open.event_id, ctx.actor ?? "agent", ctx.clock().toISOString());
+  }
   const sent = { eventId, senderId: ctx.cfg.project.matrix.accountId, timestampMs: ctx.clock().getTime(), body: m.body, from: "agent" as const, ...(m.threadRoot ? { thread: m.threadRoot } : {}) };
   ctx.threadLog.add(m.threadRoot ?? eventId, sent);
   ctx.threadLog.add(`room:${m.roomId}`, sent);

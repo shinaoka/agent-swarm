@@ -47,3 +47,19 @@ describe("a replacing owner instruction (#216)", () => {
     expect(mem.instructions().find((i) => i.event_id === "$B")!.supersedes).toBe("$A");
   });
 });
+
+describe("an instruction the lead answered is not a stall (#249 recurrence)", () => {
+  it("a reply in the instruction's thread marks it answered, and the stall check leaves it alone", async () => {
+    const { Ledger } = await import("../src/ledger/ledger.js");
+    const { stallCheck } = await import("../src/ledger/stall.js");
+    const { Memory } = await import("../src/memory.js");
+    const { FakeGh, tmp } = await import("./helpers.js");
+    const root = tmp();
+    const memory = new Memory(root); memory.init();
+    memory.appendJsonl("instructions.jsonl", { event_id: "$ins1", time: "2026-12-24T10:18:00Z", thread: "$t1", body: "record the 12-24 19:18 message", status: "open" });
+    memory.markInstructionAnswered("$ins1", "lead:core", "2026-12-24T10:40:00Z");
+    const ledger = new Ledger(tmp(), () => new Date("2026-12-25T02:28:00Z"), { scope: "lead:core" });
+    const rep = await stallCheck(ledger, { gh: new FakeGh() as any, packages: { published: async () => false } as any, gate: async () => 0 }, memory, { activeSilentHours: 6, prReadyHours: 6, ciRedHours: 1, instructionMinutes: 10, questionHours: 3 }, new Date("2026-12-25T02:28:00Z"));
+    expect(rep.stalled.some((x) => x.kind === "instruction_without_task")).toBe(false);
+  });
+});
