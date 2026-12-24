@@ -759,6 +759,19 @@ export class Ledger extends LedgerView {
    * #231: record that a `needs_owner` step's question reached the owner (or that it did not). The event id is what the
    * patrol checks: a step with none is a question that was never delivered.
    */
+  /**
+   * #250: undo a `done` the program wrote on a wrong reading (an unrelated lead's step settled it). The program stays the
+   * only writer of `done` for the normal path; a reopen is a correction, recorded with the reason and the actor, and the
+   * step goes back to `todo` so the work can be planned again or dropped.
+   */
+  reopen(stepId: string, reason: string, actor: Actor): Step {
+    const s = this.step(stepId);
+    if (!s) throw new LedgerError(`no such step: ${stepId}`);
+    if (s.state !== "done") throw new LedgerError(`${stepId} is ${s.state}, not done: nothing to reopen`);
+    this.emit({ type: "state_changed", step: stepId, to: "todo", actor, reason: `reopened: ${reason}`, evidence: `reopened by ${actor}: ${reason}` } as NewEvent);
+    return this.step(stepId)!;
+  }
+
   /** #240: put an owner hold on a step (or release it with `hold` undefined). */
   setHold(stepId: string, hold: { text: string; by: string; at: string; event?: string } | undefined, actor: Actor): Step {
     const s = this.step(stepId);

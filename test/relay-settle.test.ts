@@ -46,3 +46,37 @@ describe("a relay step whose work is finished is settled, not reported as stalle
     expect(rep.finished.some((s) => s.id === steps[0].id)).toBe(false);
   });
 });
+
+describe("a relay settle never decides an owner_confirms step, and never matches another lead's step (#250)", () => {
+  it("leaves an owner_confirms step alone when an unrelated lead's step of the same id is dropped", async () => {
+    // the other lead really does have a p1.1, and it is dropped
+    const otherLead = new Ledger(tmp(), () => T0, { scope: "lead:koushi" });
+    const p = otherLead.createPlan({ title: "unrelated", steps: [{ title: "x", done_when: { type: "tag_exists", repo: "o/r", tag: "v1" } }] }, "lead:koushi");
+    otherLead.setState(p.steps[0].id, "dropped", { actor: "lead:koushi", reason: "not wanted" });
+    const saRoot = tmp();
+    const sa = new Ledger(saRoot, () => T0, { scope: "sa", peers: () => [otherLead] });
+    const memory = new Memory(saRoot); memory.init();
+    const { steps } = sa.createPlan({ title: "core lead: p1.1 を進める", steps: [{ title: "owner decides the release", done_when: { type: "owner_confirms" } }] }, "superagent");
+    const rep = await stallCheck(sa, { gh: new FakeGh() as any, packages: { published: async () => false, versions: async () => ({ versions: [] }) } as any, gate: async () => 0 }, memory, STALL, T0);
+    expect(rep.finished.some((s) => s.id === steps[0].id)).toBe(false);
+    expect(sa.step(steps[0].id)!.state).not.toBe("done");
+  });
+
+  it("matches only the lead the relay names", async () => {
+    const core = new Ledger(tmp(), () => T0, { scope: "lead:tensor4all-core" });
+    const koushi = new Ledger(tmp(), () => T0, { scope: "lead:koushi" });
+    // both leads have a p1.1; koushi's is dropped, core's is open
+    const cp = core.createPlan({ title: "core work", steps: [{ title: "open", done_when: { type: "tag_exists", repo: "o/r", tag: "v9" } }] }, "lead:tensor4all-core");
+    const kp = koushi.createPlan({ title: "koushi work", steps: [{ title: "dropped", done_when: { type: "tag_exists", repo: "o/r", tag: "v1" } }] }, "lead:koushi");
+    koushi.setState(kp.steps[0].id, "dropped", { actor: "lead:koushi", reason: "x" });
+    const saRoot = tmp();
+    const sa = new Ledger(saRoot, () => T0, { scope: "sa", peers: () => [core, koushi] });
+    const memory = new Memory(saRoot); memory.init();
+    // the relay text names the core lead
+    const { steps } = sa.createPlan({ title: "core lead: p1.1 を進める", steps: [{ title: "relay", done_when: { type: "gate", script: "false" } }] }, "superagent");
+    const rep = await stallCheck(sa, { gh: new FakeGh() as any, packages: { published: async () => false, versions: async () => ({ versions: [] }) } as any, gate: async () => 1 }, memory, STALL, T0);
+    expect(rep.finished.some((s) => s.id === steps[0].id)).toBe(false);
+    expect(sa.step(steps[0].id)!.state).not.toBe("done");
+    expect(cp.steps[0].id).toBe("p1.1");
+  });
+});

@@ -2045,6 +2045,7 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
         hold: opt(Type.String({ description: "put an owner hold on this step: the owner's words (e.g. 'merge は owner が diff を読むまでしない'). pr_merge refuses while it is set; only the owner's later message about the same PR releases it (release_hold)" })),
         hold_event: opt(Type.String({ description: "the owner's message event id that set or releases the hold" })),
         release_hold: opt(Type.Boolean({ description: "release the step's hold (the owner said so; give hold_event)" })),
+        reopen: opt(Type.String({ description: "reopen a step the program settled as done on a wrong reading (give the reason); the step goes back to todo so it can be planned again or dropped" })),
       }),
       async (a) => {
         const out: string[] = [];
@@ -2061,6 +2062,7 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
           }
         }
         if (a.step) {
+          if (a.reopen) { out.push(`${ledger.reopen(a.step, String(a.reopen).slice(0, 300), actor).id} reopened: ${String(a.reopen).slice(0, 120)}`); }
           // #240: an owner hold is structured, not prose in the notes: pr_merge reads it.
           if (a.hold || a.release_hold) {
             const st = ledger.step(a.step);
@@ -2318,7 +2320,13 @@ export function workerTools(w: WorkerPort & { ledger?: { workerRequests(): Array
         }
         // A review of a head that already has a verdict is a duplicate worker (two or three were started per head on
         // 2026-12-06, #58): the program asks the same question `pr_merge` and `review_post` ask before it spends a turn.
-        if (a.pr !== undefined && a.repos?.[0] && gh) {
+        // #256: the duplicate-review check applies to a **review** request, not to a fix of the same PR (which necessarily
+        // follows a verdict at that head). A brief that says it fixes/implements the PR is a fix; anything else is treated
+        // as a review, so a terse "review it" keeps the guard instead of slipping past it.
+        const briefText0 = `${a.brief ?? ""}\n${a.brief_file ? (readBriefFile(a.brief_file) ?? "") : ""}`;
+        const fixSpawn = /\b(fix|fixes|fixing|implement|implements|apply|address|addresses|rebase|bump|update the branch)\b/i.test(briefText0) && !reviewOnly(briefText0, { brief: a.brief ?? "" });
+        const reviewSpawn = a.pr !== undefined && !fixSpawn;
+        if (a.pr !== undefined && a.repos?.[0] && gh && reviewSpawn) {
           const pr = await gh.pr(a.repos[0], a.pr).catch(() => undefined);
           if (pr) {
             const comments: Array<{ author: string; body: string }> = await gh.issueComments?.(a.repos[0], a.pr).catch(() => []) ?? [];

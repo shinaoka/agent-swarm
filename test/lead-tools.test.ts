@@ -1819,3 +1819,32 @@ describe("a finished owner instruction is not planned or published again (#249)"
     expect(err).toMatch(/is already on crates\.io \(published 2026-12-20T05:39:20Z\): there is nothing to publish/);
   });
 });
+
+describe("a fix worker is not refused for the verdict its review produced (#256)", () => {
+  it("starts for a fix brief and is still refused for a review brief", async () => {
+    const ctx = leadCtx();
+    const HEAD = "c4d5".repeat(10);
+    const gh = ctx.gh as any;
+    gh.prs.set(51, { number: 51, author: "agent-swarm-shinaoka[bot]", labels: ["xreview:requested"], headSha: HEAD, reviewHeads: [HEAD], base: "main", state: "open", reviews: [] } as any);
+    gh.comments.set(51, [{ author: "agent-swarm-shinaoka[bot]", at: "2026-12-24T09:00:00Z", body: `Verdict: APPROVE ${HEAD}\nHead reviewed: ${HEAD}` }]);
+    const spawned: string[] = [];
+    const w = { spawn: async (a: any) => { spawned.push(a.brief); return "granted"; }, list: async () => "", tail: async () => "", send: async () => "", kill: async () => "" } as any;
+    const spawn = workerTools(w, undefined, gh).find((t) => t.name === "worker_spawn")!;
+    await spawn.execute("id", { kind: "pi-evo", slot: "evo-w4", repos: ["org/repo-a"], pr: 51, brief: `Fix PR #51 at head ${HEAD.slice(0, 8)}: CHANGELOG blocking item; push within 15 minutes.` });
+    expect(spawned).toHaveLength(1);
+    await expect(spawn.execute("id", { kind: "pi-evo", slot: "evo-w4", repos: ["org/repo-a"], pr: 51, brief: `Review PR #51 at head ${HEAD.slice(0, 8)}; post the verdict in the job thread.` }))
+      .rejects.toThrow(/already has a verdict at head/);
+  });
+});
+
+describe("a step the program settled wrongly can be reopened (#250)", () => {
+  it("task_update reopen puts a done step back to todo with the reason", async () => {
+    const ctx = leadCtx();
+    ctx.ledger.createPlan({ title: "publish", steps: [{ title: "owner agrees", done_when: { type: "owner_confirms" } }] }, "lead:demo");
+    ctx.ledger.setState("p1.1", "done", { actor: "program", evidence: "the relay's step p282.1 of lead:koushi is dropped" } as any);
+    const out = String((await callTool(ctx, "task_update", { step: "p1.1", reopen: "the drop of another lead's step was not this step's confirmation" })).content?.[0]?.text ?? "");
+    expect(out).toMatch(/p1\.1 reopened/);
+    expect(ctx.ledger.step("p1.1")!.state).toBe("todo");
+    await expect(callTool(ctx, "task_update", { step: "p1.1", reopen: "again" })).rejects.toThrow(/not done: nothing to reopen/);
+  });
+});

@@ -43,14 +43,23 @@ async function settleFinishedRelays(ledger: Ledger, world: World, now: Date): Pr
   if (!ledger.scope.startsWith("sa")) return [];
   const settled: Step[] = [];
   const peers = ledger.peerViews();
+  const LEAD_ALIAS: Record<string, string> = { core: "tensor4all-core", rs: "tensor4all-rs", bench: "tensor4all-bench", hpc: "hpc", koushi: "koushi", sparse: "sparse-ir" };
   for (const s of ledger.steps()) {
     if (s.state !== "todo" && s.state !== "active") continue;
+    // #250: an owner_confirms step is the owner's word and nothing else. A relay settle once marked one done because an
+    // unrelated lead's step was dropped; the world never decides these.
+    if (s.done_when.type === "owner_confirms") continue;
     const text = `${s.title}\n${s.notes ?? ""}`;
 
     // 1. The lead's step this relay names. `p900.9` in the text, with a lead from the same text (`core lead:`, `lead-tensor4all-core`).
     for (const m of text.matchAll(/\b(p\d+\.\d+)\b/g)) {
       const stepId = m[1];
-      for (const v of peers) {
+      // The text may name the lead (`core lead:`, `lead-tensor4all-core`, `koushi`); when it does, only that lead's ledger
+      // counts — step ids repeat across plans, and matching another lead's p282.1 marked an unrelated step done (#250).
+      const alias = /(?:^|\s|:)(core|rs|bench|hpc|koushi|sparse(?:-ir)?)(?:\s+lead|\s*:)/i.exec(text)?.[1]?.toLowerCase();
+      const wanted = alias ? (LEAD_ALIAS[alias.replace("-ir", "")] ?? alias) : undefined;
+      const candidates = wanted ? peers.filter((v) => v.scope === `lead:${wanted}`) : peers.filter((v) => v.step(stepId) && v.step(stepId)!.instruction === s.instruction);
+      for (const v of candidates) {
         const target = v.step(stepId);
         if (!target) continue;
         if (target.state === "done" || target.state === "dropped") {
