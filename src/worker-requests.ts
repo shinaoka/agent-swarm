@@ -121,6 +121,15 @@ export class RequestBook {
   private granted = new Map<string, string>();
   grant(worker: string, kind?: string): void { this.granted.set(worker, kind ?? ""); }
   wasGranted(worker: string): boolean { return this.granted.has(worker); }
+  /** #269: drop a "look again at …" that the table has overtaken (a slot of the family is free). */
+  clearWait(id: string): void {
+    const r = this.get(id);
+    if (!r) return;
+    delete r.until;
+    delete r.waitReason;
+    this.s.save();
+  }
+
   /** #242: the kind a granted worker was started with, so the answer can name the model that actually ran. */
   grantedKind(worker: string): string | undefined { return this.granted.get(worker) || undefined; }
 
@@ -211,7 +220,9 @@ export class RequestBook {
 /** One line per request, in the order given: what the dispatch lane reads. */
 export function describeRequest(r: QueuedRequest, tz = "UTC"): string {
   const at = formatIn(Date.parse(r.at), tz);
-  const until = r.until ? `; told to wait until ${formatIn(Date.parse(r.until), tz)}` : "";
+  // #269: a look-again time is not a gate. Saying it as a fact beside the request made the lane read it as "not due yet"
+  // while slots were free; it is cleared the moment a slot of this request's family frees.
+  const until = r.until ? `; a previous run said to look again at ${formatIn(Date.parse(r.until), tz)} — that is only a hint, and the program clears it as soon as a slot of this family is free` : "";
   return `- ${r.id} [priority ${r.priority}] ${r.lead} wants a ${r.kind} for ${r.repo}${r.step ? `, step ${r.step}` : ""} (asked ${at}${until})${r.details ? `\n  details: ${r.details}` : ""}\n  brief: ${r.brief.replace(/\n/g, "\n  ")}`;
 }
 

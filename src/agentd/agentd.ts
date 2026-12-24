@@ -187,7 +187,13 @@ export class Agentd {
     r.begin({ name, kind: kindName, cwd, started: new Date().toISOString(), command: kind.command });
     // #238: the runner records the CLI and model it was started with next to this kind name; together they are the
     // provenance a verdict quotes (the worker cannot write it itself).
-    try { mkdirSync(join(cwd, ".agent"), { recursive: true }); writeFileSync(join(cwd, ".agent", "kind"), kindName + "\n", { mode: 0o644 }); } catch { /* the slot keeps no kind: the verdict says so */ }
+    try {
+      mkdirSync(join(cwd, ".agent"), { recursive: true });
+      writeFileSync(join(cwd, ".agent", "kind"), kindName + "\n", { mode: 0o644 });
+      // #268: the slot has a provenance file before the runner starts (the runner overwrites it with the CLI and model it was
+      // started with). A slot that lost the file refused every verdict the worker then posted.
+      writeFileSync(join(cwd, ".agent", "verdict-provenance.json"), JSON.stringify({ worker: basename(cwd), kind: kindName, cli: "unknown", provider: "unknown", model: "unknown", startedAt: new Date().toISOString() }, null, 2) + "\n", { mode: 0o644 });
+    } catch { /* the slot keeps no kind: the verdict says so */ }
     try {
       await this.d.tmux.newSession(name, cwd, wrapperScript(kind.command, workerEnv(expandEnv(kind.env, name, home), this.slotEnv(cwd, home)), r.readyPath(name), r.exitPath(name)));
       await this.d.tmux.setKind(name, kindName);

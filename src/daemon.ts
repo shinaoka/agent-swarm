@@ -15,6 +15,7 @@ import { buildDigest } from "./ledger/digest.js";
 import { loadKinds } from "./ledger/kinds.js";
 import { Ledger } from "./ledger/ledger.js";
 import { leadLedgers } from "./ledger/peers.js";
+import { modelFamily, modelFamilyOfHint } from "./worker-kinds.js";
 import { LedgerView } from "./ledger/ledger.js";
 import { RunGate, mayWake, stage, trickleAllowed, type WakeKind } from "./run-gate.js";
 import { PROBE_EVERY_MS, probeProvider, readHealth, recovered, writeHealth } from "./provider-health.js";
@@ -552,7 +553,23 @@ export class Daemon {
    * A refusal is left to the lane: a refused spawn usually needs a decision (another machine, a different kind), and the
    * refusal text is what the model reads.
    */
-  private async grantPlain(id: string, r: { lead: string; kind: string; repo: string; step?: string; priority: number; brief: string; details?: string; sender: string; room?: string }): Promise<boolean> {
+  /** #269: the slots a request's kind can use. A family kind (`pi` + `model: gpt`) means the slots of every kind of that
+   * model family, in the order `dispatch.toml` lists them, so a `pi` review gets the Mac's GPT slot without a model run. */
+  slotsFor(r: { kind: string; model?: string }): { slots: string[]; kind: string } | undefined {
+    const direct = this.cfg.dispatchKinds[r.kind]?.slots;
+    if (direct?.length) return { slots: direct, kind: r.kind };
+    const wanted = modelFamilyOfHint(r.model) ?? modelFamily(r.kind);
+    const slots: string[] = [];
+    for (const [name, k] of Object.entries(this.cfg.dispatchKinds)) {
+      if (modelFamily(name) !== wanted) continue;
+      for (const s of k.slots) if (!slots.includes(s)) slots.push(s);
+    }
+    if (!slots.length) return undefined;
+    const chosen = Object.keys(this.cfg.dispatchKinds).find((n) => modelFamily(n) === wanted && this.cfg.dispatchKinds[n].slots.length && this.cfg.dispatchKinds[n].slots.some((x) => slots.includes(x)))!;
+    return { slots, kind: chosen };
+  }
+
+  private async grantPlain(id: string, r: { lead: string; kind: string; repo: string; model?: string; step?: string; priority: number; brief: string; details?: string; sender: string; room?: string }): Promise<boolean> {
     if (!this.o.workers || !r.step) return false;
     // The slot is the program's choice too: the first idle one of this kind. When the table cannot say (or no slot is free),
     // the lane decides — that is the case where a model is worth a run.
@@ -601,13 +618,13 @@ export class Daemon {
     // #177: the slots come from the kind in `dispatch.toml` (the same list the dispatcher starts), and the worker table only
     // says which of them is busy. Picking the first non-running line of the kind in the table used to name a slot that no
     // kind owns — an old worker's slot, or one only `machines.toml` listed — and the dispatcher refused it `[unknown_slot]`.
-    const kindSlots = this.cfg.dispatchKinds[r.kind]?.slots;
-    if (!kindSlots?.length) return false;
+    const family = this.slotsFor(r);
+    if (!family) return false;
     const running = new Set(table.split("\n").map((l) => l.split("\t")).filter((c) => c.length > 2 && c[2] === "running").map((c) => c[0]));
-    const slot = kindSlots.find((s) => !running.has(s));
+    const slot = family.slots.find((s) => !running.has(s));
     if (!slot) return false;
     let text: string;
-    try { text = await this.o.workers.spawn({ kind: r.kind, slot, repos: r.repo ? [r.repo] : undefined, lead: r.lead, step: r.step, brief: r.details ?? r.brief }); }
+    try { text = await this.o.workers.spawn({ kind: family.kind, slot, repos: r.repo ? [r.repo] : undefined, lead: r.lead, step: r.step, brief: r.details ?? r.brief }); }
     catch (e) { this.log(`plain grant for ${id} left to the lane: ${(e as Error).message.slice(0, 160)}`); return false; }
     if (!/^started\b|^granted\b/i.test(text)) { this.log(`plain grant for ${id} left to the lane: ${text.slice(0, 160)}`); return false; }
     const worker = /(?:started|granted)[^\n]*?\b([a-z]+-w\d+)\b/i.exec(text)?.[1] ?? "";
@@ -618,6 +635,35 @@ export class Daemon {
     } catch (e) { this.log(`plain grant ${id}: the answer could not be sent (${(e as Error).message})`); }
     this.log(`plain grant ${id}: ${r.kind} for ${r.lead} ${r.step} started without a model run`);
     return true;
+  }
+
+  /**
+   * #269: the queue stands still while slots are free because a "look again at 07:05" from a previous run is treated as a
+   * fact. It is not: a free slot of the request's family makes the request startable now. The sweep clears those times and
+   * starts what it can, without a model run.
+   */
+  async sweepRequests(): Promise<number> {
+    if (!this.o.workers) return 0;
+    let table: string;
+    try { table = await this.o.workers.list(); } catch { return 0; }
+    const running = new Set(table.split("\n").map((l) => l.split("\t")).filter((c) => c.length > 2 && c[2] === "running").map((c) => c[0]));
+    const pending = this.requests.pending();
+    if (!pending.length) return 0;
+    let cleared = 0;
+    for (const r of pending) {
+      const family = this.slotsFor(r);
+      if (!family) continue;
+      const free = family.slots.filter((s) => !running.has(s));
+      if (!free.length) continue;
+      if (r.until && Date.parse(r.until) > this.clock().getTime()) {
+        // A slot of this family is free: the earlier wait was about the table as it was, and the table changed.
+        this.requests.clearWait(r.id);
+        cleared++;
+        this.log(`dispatch sweep: ${r.id} (${r.kind}${r.model ? `/${r.model}` : ""}) is startable now: ${free.slice(0, 3).join(", ")} free`);
+      }
+      if (await this.grantPlain(r.id, { lead: r.lead, kind: r.kind, ...(r.model ? { model: r.model } : {}), repo: r.repo, ...(r.step ? { step: r.step } : {}), priority: r.priority, brief: r.brief, ...(r.details ? { details: r.details } : {}), sender: r.sender, ...(r.room ? { room: r.room } : {}) })) { cleared++; break; }
+    }
+    return cleared;
   }
 
   /** When the dispatch lane last started a run, and how many requests it left behind: what "stuck" looks like from outside. */
@@ -655,6 +701,10 @@ export class Daemon {
     const oldest = Math.min(...this.requests.pending().map((r) => Date.parse(r.at || "")));
     const stale = Number.isFinite(oldest) && this.clock().getTime() - oldest > 10 * 60_000;
     if (this.dispatchWake && this.lanes.isBusy(DISPATCH_LANE) && !stale) return "coalesced";
+    // #269: before spending a run, place what a free slot can take now. This is where a stale "look again at 07:05" used to
+    // hold the queue while five slots sat empty.
+    void this.sweepRequests().catch((e) => this.log(`dispatch sweep failed: ${(e as Error).message.slice(0, 120)}`));
+    if (!this.requests.pending().length) return "idle";
     this.dispatchWake = true;
     this.dispatchSeen = new Set(this.requests.pending().map((r) => r.id));
     const text = `Worker requests are waiting (${reason}). Take them all at once, most urgent first, and answer every one.\n${this.requests.pending().map((r) => describeRequest(r, this.cfg.project.timezone)).join("\n")}`;
@@ -670,12 +720,20 @@ export class Daemon {
 
   /** A worker ended: waiting requests may now be satisfiable. The entry point of the program's worker events. */
   workerEnded(worker: string, event: "finished" | "died" = "finished"): Dispatch | "coalesced" | "idle" {
+    // #269: a free slot is news for the requests that slot can serve; the sweep places them before any model run.
+    void this.sweepRequests().catch((e) => this.log(`dispatch sweep after ${worker} ended failed: ${(e as Error).message.slice(0, 120)}`));
     return this.wakeDispatch(`worker ${worker} ${event}`);
   }
 
   /** A spawn the dispatcher granted is remembered: only such a worker may be reported to a lead as started. */
   private recordGrants(w: WorkerPort): WorkerPort {
     return withGrants(w, (slot, kind) => this.requests.grant(slot, kind));
+  }
+
+  /** #269: a worker that ended frees a slot; the requests that slot can serve hear it at once. */
+  private onWorkerEnded(): void {
+    void this.sweepRequests().catch(() => {});
+    this.wakeDispatch("a worker ended and its slot is free");
   }
 
   private settleWake(items: InboundItem[]): void {

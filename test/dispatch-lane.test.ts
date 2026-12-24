@@ -615,3 +615,19 @@ describe("a request is answered by the same model, never a substitute (#242/#243
     expect(answer?.body).toContain("model pi-gpt");
   });
 });
+
+describe("a free slot clears a stale look-again time (#269)", () => {
+  it("a waiting request starts once a slot of its family is free, without waiting for its until", async () => {
+    const f = faux();
+    const { d, matrix } = boot(f);
+    d.requests.add({ id: "$r9", lead: "lead-a", kind: "pi", model: "gpt", repo: "org/repo", step: "p1.1", priority: 1, brief: "Review PR #7 at head 0123456789abcdef0123456789abcdef01234567; post the verdict in the job thread.", at: new Date(Date.now() - 60_000).toISOString(), sender: "@lead-a:localhost", room: "$room" } as any);
+    d.requests.wait("$r9", new Date(Date.now() + 1800_000), new Date(), "all GPT slots busy");
+    const started: string[] = [];
+    (d as any).o.workers = { list: async () => "mac-w4\tevo\tidle", spawn: async (a: any) => { started.push(a.slot); return "started mac-w4 for you"; }, send: async () => {}, kill: async () => {}, tail: async () => "" } as any;
+    (d as any).cfg.dispatchKinds = { "pi-mac": { slots: ["mac-w4"] } };
+    const n = await (d as any).sweepRequests();
+    expect(started).toEqual(["mac-w4"]);
+    expect(n).toBeGreaterThan(0);
+    expect(d.requests.get("$r9")!.until).toBeUndefined();
+  });
+});

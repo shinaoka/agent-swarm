@@ -3,8 +3,7 @@ import { MatrixClient, isMessageInThread, mentionsUser, type MatrixEvent } from 
 import { pollRoom } from "../channel/poll.js";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { resolve } from "node:path";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { providerFamily } from "../verdict-provenance.js";
 import type { CliAdapter, CliEvent, CliExit, CliProcess } from "./adapter.js";
 import type { RunnerConfig } from "./config.js";
@@ -63,17 +62,24 @@ export class Runner {
     // #238: the program, not the worker, records who produces a verdict. The runner knows the CLI and the model it was
     // started with; `kind` and the worker name come from the slot (.agent/kind, the directory name). The file is not a
     // secret: it is what the verdict line quotes.
-    try {
+    // #268: the file is written **always**, and a failure is loud. It used to be skipped when the CLI was unknown (evo-w10
+    // then had no file, and the worker's verdict was refused at post time, after the review was spent).
+    {
       const slot = basename(process.cwd());
       const kind = (() => { try { return readFileSync(join(process.cwd(), ".agent", "kind"), "utf8").trim() || undefined; } catch { return undefined; } })();
-      const cli = o.provenance?.cli;
-      if (cli) {
-        writeFileSync(join(process.cwd(), ".agent", "verdict-provenance.json"), JSON.stringify({
+      const cli = o.provenance?.cli ?? "unknown";
+      const file = join(process.cwd(), ".agent", "verdict-provenance.json");
+      try {
+        mkdirSync(dirname(file), { recursive: true });
+        writeFileSync(file, JSON.stringify({
           worker: slot, ...(kind ? { kind } : {}), cli, provider: providerFamily(cli, o.provenance?.model ?? ""), model: o.provenance?.model ?? "unknown",
           startedAt: new Date().toISOString(),
         }, null, 2) + "\n", { mode: 0o644 });
+        if (!o.provenance?.cli) this.log(`verdict provenance: this runner was started without a CLI name; the file says "unknown" (${file})`);
+      } catch (e) {
+        this.log(`ERROR: could not write ${file}: ${(e as Error).message}. A verdict posted from this slot will be refused by the merge gate.`);
       }
-    } catch { /* a slot without a writable .agent keeps no provenance; the verdict then says so */ }
+    }
     this.budget = new WakeBudget(cfg.wakeBudget.max, cfg.wakeBudget.windowSeconds * 1000, o.now);
     this.allowed = new Set(cfg.allowedSenders);
     this.lastThreadEvent = cfg.threadRoot;

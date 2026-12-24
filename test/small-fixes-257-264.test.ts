@@ -36,3 +36,21 @@ describe("the run's tool list follows its thread (#259) and its views are named 
     expect(new Set(TASK_QUERY_VIEWS).size).toBe(TASK_QUERY_VIEWS.length);
   });
 });
+
+describe("a family request is granted plainly, and a stale look-again does not gate a free slot (#269)", () => {
+  it("pi + model gpt expands to the GPT slots of every kind, mac first by table order", async () => {
+    const { Daemon } = await import("../src/daemon.js");
+    const d = Object.create(Daemon.prototype) as any;
+    d.cfg = { dispatchKinds: { "pi-mac": { slots: ["mac-w4", "mac-w8"] }, "pi-evo": { slots: ["evo-w5"] }, "pi-deepseek-mac": { slots: ["mac-w9"] }, "claude-sonnet-mac": { slots: ["mac-w1"] } } };
+    expect(d.slotsFor({ kind: "pi", model: "gpt" })).toEqual({ slots: ["mac-w4", "mac-w8", "evo-w5"], kind: "pi-mac" });
+    expect(d.slotsFor({ kind: "pi", model: "deepseek" })).toEqual({ slots: ["mac-w9"], kind: "pi-deepseek-mac" });
+    expect(d.slotsFor({ kind: "pi-mac" })).toEqual({ slots: ["mac-w4", "mac-w8"], kind: "pi-mac" });
+    expect(d.slotsFor({ kind: "nonsense" })).toBeUndefined();
+  });
+
+  it("the request text says a look-again time is a hint, not a gate", async () => {
+    const { describeRequest } = await import("../src/worker-requests.js");
+    const line = describeRequest({ id: "$r", lead: "a", kind: "pi", model: "gpt", repo: "o/r", priority: 1, brief: "b", at: new Date().toISOString(), until: new Date(Date.now() + 3600_000).toISOString() } as any, "Asia/Tokyo");
+    expect(line).toMatch(/only a hint, and the program clears it as soon as a slot/);
+  });
+});
