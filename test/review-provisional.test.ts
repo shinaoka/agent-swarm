@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadConfig } from "../src/config.js";
 import { Ledger } from "../src/ledger/ledger.js";
@@ -87,5 +88,14 @@ describe("a provisional verdict is not the head's verdict (#198)", () => {
     // review, #253) and only removes xreview:done
     expect(gh.posted.filter((x) => x.startsWith("unlabel")).length).toBe(1);
     expect(gh.posted).toContain("unlabel org/repo#1: xreview:done");
+  });
+});
+
+describe("a verdict blocked by the PR body can be replaced at the same head (#276)", () => {
+  it("supersede=true is the lead's way to replace one; the schema offers it", () => {
+    // the option is part of the reviewer's tool, so a second verdict at a head that a body-only fix left in place is possible
+    const src = readFileSync(new URL("../src/subagents.ts", import.meta.url), "utf8");
+    expect(src).toContain("supersede: Type.Optional(Type.Boolean(");
+    expect(src).toMatch(/at\.source !== "comment" && !p\.supersede/);
   });
 });

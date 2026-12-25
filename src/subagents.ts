@@ -144,7 +144,7 @@ export class SubagentRunner implements SubagentStarter {
         execute: async (_i: string, p: any) => text(cap(await reader.ciLogs(allowed(p.repo), p.number))) },
       repo_read: { name: "repo_read", label: "repo_read", description: "Read a file of a repository at a commit or ref. Long files are truncated from the top; give start_line/end_line to read a range (a review of a 3000-line file needs the range).", parameters: Type.Object({ repo: Type.String(), path: Type.String(), ref: Type.String(), start_line: opt(Type.Integer({ minimum: 1 })), end_line: opt(Type.Integer({ minimum: 1 })) }),
         execute: async (_i: string, p: any) => text(cap(rangeOf(await reader.repoFile(allowed(p.repo), p.path, p.ref), p.start_line, p.end_line))) },
-      review_post: { name: "review_post", label: "review_post", description: "Post one review on the PR you were asked to review.", parameters: Type.Object({ body: Type.String(), event: Type.String({ description: "approve | request_changes | comment" }) }),
+      review_post: { name: "review_post", label: "review_post", description: "Post one review on the PR you were asked to review. `supersede: true` replaces the verdict already at this head — the lead's decision when the earlier rejection was blocked only by the PR's own body, title or labels (a fix that changes no file cannot move the head).", parameters: Type.Object({ body: Type.String(), event: Type.String({ description: "approve | request_changes | comment" }), supersede: Type.Optional(Type.Boolean({ description: "replace the verdict at this head instead of refusing a second one (the earlier one was blocked by the PR body/title only)" })) }),
         execute: async (_i: string, p: any) => {
           if (!a.repo || a.pr === undefined) throw new Error("no PR to review");
           if (!["approve", "request_changes", "comment"].includes(p.event)) throw new Error("event: approve | request_changes | comment");
@@ -180,7 +180,9 @@ export class SubagentRunner implements SubagentStarter {
             // A comment is not a review: it moves no label, so `pr_merge` still refuses the head for `xreview:requested`. Refusing
             // here as well leaves the head with no agent-reachable merge path at all (#139), so a comment is superseded and only
             // a review or a recorded verdict blocks the second one.
-            if (at && at.source !== "comment") throw new Error(`refused: ${a.repo}#${a.pr} already has a verdict at this head (${head.slice(0, 8)}): ${at.by} (${at.source}, ${at.kind}). Posting a second one confuses the merge gate and the author; if the head moved, review the new one.`);
+            // #276: a verdict can be blocked by the PR's own body/title/labels, which is fixed without a commit: the head
+            // cannot move, and without `supersede` the reviewer had to push an empty commit. The lead decides.
+            if (at && at.source !== "comment" && !p.supersede) throw new Error(`refused: ${a.repo}#${a.pr} already has a verdict at this head (${head.slice(0, 8)}): ${at.by} (${at.source}, ${at.kind}). Posting a second one confuses the merge gate and the author; if the head moved, review the new one — or pass supersede=true when the earlier verdict was blocked by the PR's body, title or labels (nothing in the diff).`);
             if (at) this.d.log?.(`review_post: a comment verdict by ${at.by} at ${head.slice(0, 8)} is superseded by this review (a comment moves no label, so the merge gate could not otherwise open)`);
           }
           // #212: normalize a non-provisional verdict to the gate's form at the PR's current head (the review is about it).
