@@ -42,15 +42,60 @@ describe("a family request is granted plainly, and a stale look-again does not g
     const { Daemon } = await import("../src/daemon.js");
     const d = Object.create(Daemon.prototype) as any;
     d.cfg = { dispatchKinds: { "pi-mac": { slots: ["mac-w4", "mac-w8"] }, "pi-evo": { slots: ["evo-w5"] }, "pi-deepseek-mac": { slots: ["mac-w9"] }, "claude-sonnet-mac": { slots: ["mac-w1"] } } };
-    expect(d.slotsFor({ kind: "pi", model: "gpt" })).toEqual({ slots: ["mac-w4", "mac-w8", "evo-w5"], kind: "pi-mac" });
-    expect(d.slotsFor({ kind: "pi", model: "deepseek" })).toEqual({ slots: ["mac-w9"], kind: "pi-deepseek-mac" });
-    expect(d.slotsFor({ kind: "pi-mac" })).toEqual({ slots: ["mac-w4", "mac-w8"], kind: "pi-mac" });
-    expect(d.slotsFor({ kind: "nonsense" })).toBeUndefined();
+    const of = (kind: string, ...slots: string[]) => slots.map((slot) => ({ slot, kind }));
+    // The kind goes with its slot: under the family's first kind the dispatcher refused 6,690 grants in five hours.
+    expect(d.slotsFor({ kind: "pi", model: "gpt" })).toEqual([...of("pi-mac", "mac-w4", "mac-w8"), ...of("pi-evo", "evo-w5")]);
+    expect(d.slotsFor({ kind: "pi", model: "deepseek" })).toEqual(of("pi-deepseek-mac", "mac-w9"));
+    expect(d.slotsFor({ kind: "pi-mac" })).toEqual(of("pi-mac", "mac-w4", "mac-w8"));
+    expect(d.slotsFor({ kind: "nonsense" })).toEqual([]);
+  });
+
+  it("family_use keeps a special kind out of the family, and sends reviews to the review slots first", async () => {
+    const { Daemon } = await import("../src/daemon.js");
+    const d = Object.create(Daemon.prototype) as any;
+    d.cfg = { dispatchKinds: {
+      "pi-minisforum": { slots: ["minisforum-w4"] },
+      "pi-mac": { slots: ["mac-w8"], familyUse: "reviews" },
+      "claude-opus-evo": { slots: ["evo-w6"] },
+      "claude-opus-medium-evo": { slots: ["evo-w10"], familyUse: "none" },
+    } };
+    const names = (r: object, review: boolean) => d.slotsFor(r, review).map((x: { slot: string; kind: string }) => `${x.kind}/${x.slot}`);
+    expect(names({ kind: "pi", model: "gpt" }, true)).toEqual(["pi-mac/mac-w8", "pi-minisforum/minisforum-w4"]);
+    expect(names({ kind: "pi", model: "gpt" }, false)).toEqual(["pi-minisforum/minisforum-w4"]);
+    expect(names({ kind: "claude-opus" }, false)).toEqual(["claude-opus-evo/evo-w6"]);
+    // Asked for by its full name, the special kind still answers.
+    expect(names({ kind: "claude-opus-medium-evo" }, false)).toEqual(["claude-opus-medium-evo/evo-w10"]);
+  });
+
+  it("the grant starts the free slot under the kind that owns it", async () => {
+    const { Daemon } = await import("../src/daemon.js");
+    const d = Object.create(Daemon.prototype) as any;
+    const spawned: { kind: string; slot: string }[] = [];
+    d.cfg = { dispatchKinds: { "pi-minisforum": { slots: ["minisforum-w4"] }, "pi-mac": { slots: ["mac-w8"], familyUse: "reviews" } }, project: { matrix: { ownerRoom: "!o" } } };
+    d.o = { workers: { list: async () => "minisforum-w4\tpi-minisforum\trunning\nmac-w8\tpi-mac\tended", spawn: async (a: { kind: string; slot: string }) => { spawned.push(a); return "started worker mac-w8"; } }, matrix: { send: async () => ({}) } };
+    d.ledger = { peerViews: () => [] };
+    d.requests = { close: () => {} };
+    d.cursors = { value: { handled: [] } };
+    d.clock = () => new Date();
+    d.log = () => {};
+    const ok = await d.grantPlain("$r", { lead: "bench", kind: "pi", model: "gpt", repo: "o/r", step: "p1.1", priority: 1, brief: "Review o/r#5 at head abc; report the verdict, no push", sender: "@lead:x" });
+    expect(ok).toBe(true);
+    expect(spawned).toHaveLength(1);
+    expect(spawned[0]).toMatchObject({ kind: "pi-mac", slot: "mac-w8" });
   });
 
   it("the request text says a look-again time is a hint, not a gate", async () => {
     const { describeRequest } = await import("../src/worker-requests.js");
     const line = describeRequest({ id: "$r", lead: "a", kind: "pi", model: "gpt", repo: "o/r", priority: 1, brief: "b", at: new Date().toISOString(), until: new Date(Date.now() + 3600_000).toISOString() } as any, "Asia/Tokyo");
     expect(line).toMatch(/only a hint, and the program clears it as soon as a slot/);
+  });
+});
+
+describe("family_use in dispatch.toml (#269)", () => {
+  it("accepts reviews and none, and refuses any other word", () => {
+    const kind = (use: string) => `${BASE}\n[machine.fam]\nlocal = true\n[kind.pi-fam]\nmachine = "fam"\ntemplate = "worker"\nslots = ["@fam-w1:x"]\nsenders = ["@superagent:x"]\nrooms = ["!r:x"]\nfamily_use = "${use}"\n`;
+    expect(() => parseDispatch(kind("reviews"), { home: "/Users/x" })).not.toThrow();
+    expect(() => parseDispatch(kind("none"), { home: "/Users/x" })).not.toThrow();
+    expect(() => parseDispatch(kind("review"), { home: "/Users/x" })).toThrow(/family_use must be/);
   });
 });

@@ -240,7 +240,7 @@ export interface LoadedConfig {
    * superagent's plain grant must pick from the same list, or it asks for a slot no kind owns (`[unknown_slot]`). The
    * slot names are the local parts of the kind's Matrix accounts (`@evo-w2:domain` → `evo-w2`). Empty when absent.
    */
-  dispatchKinds: Record<string, { machine: string; slots: string[] }>;
+  dispatchKinds: Record<string, DispatchKindEntry>;
   /** Changes whenever anything the program reads from the configuration changes. */
   fingerprint: string;
 }
@@ -572,15 +572,22 @@ function walk(root: string, rel = ""): string[] {
 }
 
 /**
+ * One `[kind.*]` as the plain grant sees it. `familyUse` says how a request that names only a family (`pi`, `claude-opus`)
+ * may use the kind's slots (#269): unset = for everything; `reviews` = for reviews only, and first for them; `none` = never,
+ * the kind has a purpose of its own (a GPU slot, a slot for difficult design) and must be asked for by its full name.
+ */
+export interface DispatchKindEntry { machine: string; slots: string[]; familyUse?: "reviews" | "none" }
+
+/**
  * `[kind.*]` of `dispatch.toml`: machine and slot names — the one inventory the dispatcher runs from (#177). A file that
  * is missing or unreadable gives an empty map: the plain grant then leaves every request to the dispatch lane rather
  * than guess a slot.
  */
-function readDispatchKinds(file: string): Record<string, { machine: string; slots: string[] }> {
+function readDispatchKinds(file: string): Record<string, DispatchKindEntry> {
   if (!existsSync(file)) return {};
   let t: any;
   try { t = parse(readFileSync(file, "utf8")); } catch { return {}; }
-  const out: Record<string, { machine: string; slots: string[] }> = {};
+  const out: Record<string, DispatchKindEntry> = {};
   const kinds = t && typeof t === "object" ? (t as any).kind : undefined;
   if (!kinds || typeof kinds !== "object") return out;
   for (const [name, raw] of Object.entries(kinds)) {
@@ -591,7 +598,8 @@ function readDispatchKinds(file: string): Record<string, { machine: string; slot
       .filter((x: unknown): x is string => typeof x === "string")
       .map((s: string) => (s.startsWith("@") && s.includes(":") ? s.slice(1, s.indexOf(":")) : s));
     if (!machine || !slots.length) continue;
-    out[name] = { machine, slots };
+    const use = k.family_use;
+    out[name] = { machine, slots, ...(use === "reviews" || use === "none" ? { familyUse: use } : {}) };
   }
   return out;
 }

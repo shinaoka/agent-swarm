@@ -553,20 +553,33 @@ export class Daemon {
    * A refusal is left to the lane: a refused spawn usually needs a decision (another machine, a different kind), and the
    * refusal text is what the model reads.
    */
-  /** #269: the slots a request's kind can use. A family kind (`pi` + `model: gpt`) means the slots of every kind of that
-   * model family, in the order `dispatch.toml` lists them, so a `pi` review gets the Mac's GPT slot without a model run. */
-  slotsFor(r: { kind: string; model?: string }): { slots: string[]; kind: string } | undefined {
+  /**
+   * #269: the slots a request can use, each with the kind that owns it. A request that names a kind of `dispatch.toml` gets
+   * that kind's slots. A family (`pi` + `model: gpt`, `claude-opus`) gets the slots of every kind of the family, except the
+   * kinds whose `family_use` keeps them out: `none` always, `reviews` unless the request is a review, and then they come first.
+   * The kind goes with the slot, because the dispatcher refuses a slot under another kind's name (`slot_kind_mismatch`).
+   */
+  slotsFor(r: { kind: string; model?: string }, review = false): { slot: string; kind: string }[] {
     const direct = this.cfg.dispatchKinds[r.kind]?.slots;
-    if (direct?.length) return { slots: direct, kind: r.kind };
+    if (direct?.length) return direct.map((slot) => ({ slot, kind: r.kind }));
     const wanted = modelFamilyOfHint(r.model) ?? modelFamily(r.kind);
-    const slots: string[] = [];
-    for (const [name, k] of Object.entries(this.cfg.dispatchKinds)) {
-      if (modelFamily(name) !== wanted) continue;
-      for (const s of k.slots) if (!slots.includes(s)) slots.push(s);
+    const first: { slot: string; kind: string }[] = [];
+    const rest: { slot: string; kind: string }[] = [];
+    for (const [kind, k] of Object.entries(this.cfg.dispatchKinds)) {
+      if (modelFamily(kind) !== wanted || k.familyUse === "none" || (k.familyUse === "reviews" && !review)) continue;
+      const to = k.familyUse === "reviews" ? first : rest;
+      for (const slot of k.slots) to.push({ slot, kind });
     }
-    if (!slots.length) return undefined;
-    const chosen = Object.keys(this.cfg.dispatchKinds).find((n) => modelFamily(n) === wanted && this.cfg.dispatchKinds[n].slots.length && this.cfg.dispatchKinds[n].slots.some((x) => slots.includes(x)))!;
-    return { slots, kind: chosen };
+    return [...first, ...rest];
+  }
+
+  /** Whether a request is a review: its brief, the details file when it can be read, and the step it serves. */
+  private isReview(r: { lead: string; step?: string; brief: string; details?: string }): boolean {
+    let text = r.brief;
+    if (r.details) { try { text = readFileSync(r.details, "utf8") || r.brief; } catch { /* on another host: the brief decides */ } }
+    let step: { kind?: string; done_when?: { type?: string } } | undefined;
+    try { step = this.ledger.peerViews().find((v) => v.scope === `lead:${r.lead}`)?.step(r.step ?? "") as typeof step; } catch { /* no ledger view: the text decides */ }
+    return reviewOnly(`${r.brief}\n${text}`, { kind: step?.kind, doneWhen: step?.done_when?.type, brief: r.brief });
   }
 
   private async grantPlain(id: string, r: { lead: string; kind: string; repo: string; model?: string; step?: string; priority: number; brief: string; details?: string; sender: string; room?: string }): Promise<boolean> {
@@ -618,13 +631,13 @@ export class Daemon {
     // #177: the slots come from the kind in `dispatch.toml` (the same list the dispatcher starts), and the worker table only
     // says which of them is busy. Picking the first non-running line of the kind in the table used to name a slot that no
     // kind owns — an old worker's slot, or one only `machines.toml` listed — and the dispatcher refused it `[unknown_slot]`.
-    const family = this.slotsFor(r);
-    if (!family) return false;
+    const family = this.slotsFor(r, this.isReview(r));
+    if (!family.length) return false;
     const running = new Set(table.split("\n").map((l) => l.split("\t")).filter((c) => c.length > 2 && c[2] === "running").map((c) => c[0]));
-    const slot = family.slots.find((s) => !running.has(s));
-    if (!slot) return false;
+    const pick = family.find((s) => !running.has(s.slot));
+    if (!pick) return false;
     let text: string;
-    try { text = await this.o.workers.spawn({ kind: family.kind, slot, repos: r.repo ? [r.repo] : undefined, lead: r.lead, step: r.step, brief: r.details ?? r.brief }); }
+    try { text = await this.o.workers.spawn({ kind: pick.kind, slot: pick.slot, repos: r.repo ? [r.repo] : undefined, lead: r.lead, step: r.step, brief: r.details ?? r.brief }); }
     catch (e) { this.log(`plain grant for ${id} left to the lane: ${(e as Error).message.slice(0, 160)}`); return false; }
     if (!/^started\b|^granted\b/i.test(text)) { this.log(`plain grant for ${id} left to the lane: ${text.slice(0, 160)}`); return false; }
     const worker = /(?:started|granted)[^\n]*?\b([a-z]+-w\d+)\b/i.exec(text)?.[1] ?? "";
@@ -633,7 +646,7 @@ export class Daemon {
       await this.o.matrix.send({ roomId: r.room ?? this.cfg.project.matrix.ownerRoom, threadRoot: id, body: formatAnswer(id, "started", text.slice(0, 500)), mentions: [r.sender] });
       this.cursors.value.handled.push(id);
     } catch (e) { this.log(`plain grant ${id}: the answer could not be sent (${(e as Error).message})`); }
-    this.log(`plain grant ${id}: ${r.kind} for ${r.lead} ${r.step} started without a model run`);
+    this.log(`plain grant ${id}: ${pick.kind} for ${r.lead} ${r.step} started without a model run`);
     return true;
   }
 
@@ -651,9 +664,7 @@ export class Daemon {
     if (!pending.length) return 0;
     let cleared = 0;
     for (const r of pending) {
-      const family = this.slotsFor(r);
-      if (!family) continue;
-      const free = family.slots.filter((s) => !running.has(s));
+      const free = this.slotsFor(r, this.isReview(r)).map((s) => s.slot).filter((s) => !running.has(s));
       if (!free.length) continue;
       if (r.until && Date.parse(r.until) > this.clock().getTime()) {
         // A slot of this family is free: the earlier wait was about the table as it was, and the table changed.
