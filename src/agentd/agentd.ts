@@ -5,6 +5,7 @@ import { archiveSlotDir, execGit, prepareSlot, PrepareRefused, type Git } from "
 import type { Command } from "./args.js";
 import { DiskRecord } from "./record.js";
 import { Tmux, TMUX_CONF, type Pane } from "./tmux.js";
+import { Docker, mountsFor } from "./docker.js";
 import { expandEnv, expandHome, type Workers } from "./workers.js";
 
 /** Exit 2: the request is understood and refused. */
@@ -43,6 +44,8 @@ export function wrapperScript(argv: string[], env: Record<string, string>, ready
 
 export interface Deps {
   tmux: Tmux;
+  /** #164: the docker runtime, for kinds that declare `runtime = "docker"`. Absent: such a kind is refused. */
+  docker?: Docker;
   record: DiskRecord;
   workers: () => Workers;
   stateDir: string;
@@ -194,6 +197,26 @@ export class Agentd {
       // started with). A slot that lost the file refused every verdict the worker then posted.
       writeFileSync(join(cwd, ".agent", "verdict-provenance.json"), JSON.stringify({ worker: basename(cwd), kind: kindName, cli: "unknown", provider: "unknown", model: "unknown", startedAt: new Date().toISOString() }, null, 2) + "\n", { mode: 0o644 });
     } catch { /* the slot keeps no kind: the verdict says so */ }
+    // #164: a docker kind runs the same command in its own container, with the slot at its own absolute path. The wrapper
+    // (which writes the ready and exit files) lives in the slot, so it is visible inside the container at the same path.
+    if (kind.runtime === "docker") {
+      if (!this.d.docker) throw new Refused(`kind ${kindName} runs in docker, and this agentd has no docker runtime configured`);
+      const spec = {
+        name, image: kind.image!, cwd, command: kind.command, mounts: mountsFor(kind, cwd),
+        ...(kind.cpus ? { cpus: kind.cpus } : {}), ...(kind.memory ? { memory: kind.memory } : {}),
+        env: workerEnv(expandEnv(kind.env, name, home), this.slotEnv(cwd, home)),
+      };
+      try {
+        if (await this.d.docker.exists(name)) await this.d.docker.stop(name);
+        await this.d.docker.run(spec);
+        r.ready(name);
+      } catch (e) {
+        await this.d.docker.stop(name).catch(() => {});
+        throw e;
+      }
+      return `spawned ${name} (${kindName}) in ${cwd}
+`;
+    }
     try {
       await this.d.tmux.newSession(name, cwd, wrapperScript(kind.command, workerEnv(expandEnv(kind.env, name, home), this.slotEnv(cwd, home)), r.readyPath(name), r.exitPath(name)));
       await this.d.tmux.setKind(name, kindName);
@@ -220,6 +243,8 @@ export class Agentd {
 
   private async tail(name: string, lines: number): Promise<string> {
     if ((await this.d.tmux.panes()).some((p) => p.name === name)) return this.d.tmux.capture(name, lines);
+    // #164: a docker slot's terminal output is the container's log, the closest thing to a pane.
+    if (this.d.docker && (await this.d.docker.state(name))) return this.d.docker.logs(name, lines);
     if (this.d.record.has(name)) {
       const code = this.d.record.exit(name);
       return `[${name} is not in tmux any more${code ? `; exit ${code}` : ""}; from ${this.d.record.logPath(name)}]\n` + this.d.record.logTail(name, lines);
@@ -236,7 +261,16 @@ export class Agentd {
   }
 
   private async kill(name: string): Promise<string> {
-    if (!(await this.d.tmux.panes()).some((p) => p.name === name)) throw new Refused(`no such worker ${name}`);
+    const inTmux = (await this.d.tmux.panes()).some((p) => p.name === name);
+    if (!inTmux && this.d.docker && (await this.d.docker.state(name))) {
+      // #164: stopping the container stops that worker's tree and nothing else on the host.
+      await this.d.docker.stop(name);
+      this.d.record.markKilled(name);
+      const root = resolve(this.d.home ?? homedir(), "projects", "workers");
+      const kept = archiveSlotDir({ slotDir: join(root, name), root, slot: name, git: this.d.git ?? execGit, now: this.d.now?.(), log: (m) => process.stderr.write(`agentd: ${m}\n`) });
+      return `killed ${name}${kept}\n`;
+    }
+    if (!inTmux) throw new Refused(`no such worker ${name}`);
     await this.d.tmux.kill(name);
     this.d.record.markKilled(name);
     // Killing a worker must not throw its work away: the slot is archived the same way a new job archives it before it

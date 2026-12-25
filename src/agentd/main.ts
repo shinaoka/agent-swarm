@@ -6,6 +6,7 @@ import { Agentd, Refused, tmuxConfPath } from "./agentd.js";
 import { DiskRecord } from "./record.js";
 import { Rejected, sshCommand } from "./serve.js";
 import { execRun, Tmux, type Run } from "./tmux.js";
+import { Docker } from "./docker.js";
 import { parseWorkers, WorkersError, type Workers } from "./workers.js";
 
 export interface Result { code: number; stdout: string; stderr: string }
@@ -47,7 +48,8 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv, deps: MainDep
     try { text = readFileSync(p, "utf8"); } catch (e) { throw new WorkersError(`cannot read ${p}: ${(e as Error).message}`); }
     return parseWorkers(text);
   });
-  const a = new Agentd({ tmux: new Tmux(deps.run ?? execRun, tmuxConfPath(state), env.AGENTD_TMUX_SOCKET || undefined), record: new DiskRecord(state), workers, stateDir: state, home: env.HOME, ...(env.AGENTD_GIT_BASE ? { gitBase: env.AGENTD_GIT_BASE } : {}), ...(deps.git ? { git: deps.git } : {}) });
+  // #164: the docker runtime is always available as a CLI; a kind that declares `runtime = "docker"` uses it.
+  const a = new Agentd({ tmux: new Tmux(deps.run ?? execRun, tmuxConfPath(state), env.AGENTD_TMUX_SOCKET || undefined), docker: new Docker(deps.run ?? execRun), record: new DiskRecord(state), workers, stateDir: state, home: env.HOME, ...(env.AGENTD_GIT_BASE ? { gitBase: env.AGENTD_GIT_BASE } : {}), ...(deps.git ? { git: deps.git } : {}) });
   try {
     const stdin = (c.cmd === "prepare" && c.runnerStdin) || c.cmd === "tokens" ? (deps.stdin ?? (() => readFileSync(0, "utf8")))() : undefined;
     return { code: 0, stdout: await a.execute(c, { stdin }), stderr: "" };
