@@ -1135,7 +1135,11 @@ describe("owner instructions that are over are resolved and closed (#187)", () =
     const gh = new FakeGh();
     gh.prs.set(5, { number: 5, state: "merged", headSha: "abc1234", title: "t", url: "u", draft: false, author: "a", labels: [], reviewDecision: "", checks: "success", comments: 0, updatedAt: "2026-12-16T00:00:00Z" } as any);
     memory.appendJsonl("instructions.jsonl", { event_id: "$old", time: new Date(Date.now() - 48 * 3_600_000).toISOString(), body: "org/repo#5 is approved: merge it", status: "open" });
-    const ctx: ToolContext = { cfg, memory, ledger: new Ledger(root), matrix: new FakeMatrix(), threadLog: new ThreadLog(tmp()), clock: systemClock, runId: "r", scratchDir: tmp(), gh, subagents: {} as any, onOwnerReply: () => {} };
+    // #271: a relay names an event the OWNER wrote; the program reads it to check the sender.
+    const matrix = new FakeMatrix();
+    matrix.messages.set("$old", { eventId: "$old", roomId: cfg.project.matrix.ownerRoom, senderId: cfg.project.matrix.ownerId, timestampMs: Date.now() - 48 * 3_600_000, body: "org/repo#5 is approved: merge it" } as any);
+    matrix.messages.set("$fresh", { eventId: "$fresh", roomId: cfg.project.matrix.ownerRoom, senderId: cfg.project.matrix.ownerId, timestampMs: Date.now(), body: "org/repo#5 is approved" } as any);
+    const ctx: ToolContext = { cfg, memory, ledger: new Ledger(root), matrix, threadLog: new ThreadLog(tmp()), clock: systemClock, runId: "r", scratchDir: tmp(), gh, subagents: {} as any, onOwnerReply: () => {} };
     const send = buildTools(ctx).find((t) => t.name === "matrix_send")!;
     const out = await send.execute("id", { room: "work", relayed_from: "$old", body: "the owner says: merge #5", mentions: [] });
     expect((out.content[0] as any).text).toMatch(/^not sent: .*older than 24h.*org\/repo#5 is merged/);
@@ -1911,5 +1915,22 @@ describe("a release tag needs the owner's confirmed step (#267)", () => {
     (ctx as any).gh.repoFile = async (_r: string, path: string) => (path === "Cargo.toml" ? '[package]\nname = "x"\nversion = "0.19.2"\n' : undefined);
     const manifest = await callTool(ctx, "gh", { action: "tag", repo: "org/repo-a", tag: "v0.19.3", sha: head, step: "p1.1" }).then(() => "", (e: Error) => e.message);
     expect(manifest).toMatch(/has version 0\.19\.2 in Cargo\.toml, and the tag is v0\.19\.3/);
+  });
+});
+
+describe("a relay names an event the owner wrote (#271)", () => {
+  it("refuses to relay the agent's own question as the owner's answer", async () => {
+    const cfg = loadConfig(makeConfigDir());
+    const root = tmp();
+    const memory = new Memory(root); memory.init();
+    memory.appendJsonl("instructions.jsonl", { event_id: "$q1", time: new Date().toISOString(), body: "may a tag be made?", status: "open" });
+    const matrix = new FakeMatrix();
+    // the event exists in the owner's room, but the superagent wrote it: it is a question, not an answer
+    matrix.messages.set("$q1", { eventId: "$q1", roomId: cfg.project.matrix.ownerRoom, senderId: cfg.project.matrix.accountId, timestampMs: Date.now(), body: "may a tag be made and a crate published?" } as any);
+    const ctx: ToolContext = { cfg, memory, ledger: new Ledger(root), matrix, threadLog: new ThreadLog(tmp()), clock: systemClock, runId: "r", scratchDir: tmp(), gh: new FakeGh(), subagents: {} as any, onOwnerReply: () => {} };
+    const send = buildTools(ctx).find((t) => t.name === "matrix_send")!;
+    const out = String(((await send.execute("id", { room: "work", relayed_from: "$q1", body: "the owner approved the tag and the publish", mentions: [] })) as any).content[0].text);
+    expect(out).toMatch(/not sent: \$q1 is not the owner's message/);
+    expect(matrix.sent).toHaveLength(0);
   });
 });

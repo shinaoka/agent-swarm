@@ -1702,11 +1702,22 @@ function matrixAndGh(ctx: ToolContext): AgentTool<any>[] {
         const answersOwner = ownerRoomCheck;
         // #187: an owner message older than the stale threshold is re-read against GitHub before it is carried as new work.
         if (a.relayed_from && !ownerRoomCheck) {
+          // #271: a relayed decision is an **event**, not a sentence. The event must be the owner's own message; the agent's own
+          // question was once relayed as "the owner's answer", and two actions without a gate went through. The quote is added
+          // by the program, never typed by the model.
+          const ownerId = ctx.cfg.project.matrix.ownerId;
+          const src = await ctx.matrix.getMessage(ctx.cfg.project.matrix.ownerRoom, a.relayed_from).catch(() => undefined);
+          if (!src) return `not sent: relayed_from ${a.relayed_from} could not be read in the owner's room: a relay names the owner's message, and the program reads it to check it`;
+          if (String(src.senderId ?? "") !== ownerId) {
+            return `not sent: ${a.relayed_from} is not the owner's message (its sender is ${src.senderId}): an approval is the owner's own event, not a sentence in a handoff. Ask the owner in the owner's room and wait for their answer; the question's event id is not an approval.`;
+          }
           const stale = await staleRelayRefusal(ctx, a.relayed_from);
           if (stale) return `not sent: ${stale}`;
         }
         // A decision the owner wrote in #sir carried into a lead's room: the header is what makes it checkable there (#110).
-        const relayed = a.relayed_from && !ownerRoomCheck ? `${RELAY_PREFIX}${a.relayed_from}\n${a.body}` : a.body;
+        const relayed = a.relayed_from && !ownerRoomCheck
+          ? `${RELAY_PREFIX}${a.relayed_from}\n${a.body}\n\nThe owner's words (${a.relayed_from}, sent by ${ctx.cfg.project.matrix.ownerId}):\n> ${String((await ctx.matrix.getMessage(ctx.cfg.project.matrix.ownerRoom, a.relayed_from).catch(() => undefined))?.body ?? "").replace(/\n/g, "\n> ")}`
+          : a.body;
         const text = await postChecked(ctx, { roomId: room, threadRoot: thread, body: relayed, mentions, needs: a.needs }, answersOwner);
         if (answersOwner && text.startsWith("sent ")) {
           // An acknowledgement opens the run ("on it: …") but does not answer it: the result is still owed.
