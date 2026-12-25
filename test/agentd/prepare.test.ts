@@ -1120,3 +1120,10 @@ describe("a slot's gh refuses a merge whatever the flag order (#277)", () => {
     expect(GH_WRAPPER).not.toMatch(/case "\$1 \$2" in\n  "pr merge"\)/);
   });
 });
+
+describe("a verdict with no provider is not posted (#283)", () => {
+  it("the script refuses when the provenance says unknown", () => {
+    expect(REVIEW_POST).toContain("provenance is unknown");
+    expect(REVIEW_POST).toMatch(/exit 5/);
+  });
+});

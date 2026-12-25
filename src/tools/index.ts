@@ -1090,6 +1090,28 @@ const prMerge = (ctx: LeadContext) =>
           throw new Error(`refused: ${a.repo}#${a.number}: the carried verdict at ${pr.headSha.slice(0, 8)} (from ${newest.carry.from.slice(0, 8)}, rule ${newest.carry.rule}) does not hold: ${check.why}. The earlier verdict stands only at its own head — carry it with facts the rule can check, or get a verdict at this head.`);
         }
       }
+      // #281: a reviewer that reverses itself at one head (APPROVE then CHANGES_REQUESTED, or the other way) leaves a head
+      // that can be merged on whichever verdict a reader finds first. A contradiction at the head is refused, naming both.
+      {
+        const atHeadComments = verdictComments.filter((c) => { const h = verdictHead(c.body); return !!h && sameHead(h, pr.headSha) && !!verdictKind(c.body) && !verdictProvisional(c.body); });
+        const byAuthor = new Map<string, Array<{ kind: string; at?: string }>>();
+        for (const c of atHeadComments) {
+          const k = verdictKind(c.body)!;
+          const list = byAuthor.get(c.author) ?? [];
+          if (!list.some((x) => x.kind === k)) list.push({ kind: k, at: c.at });
+          byAuthor.set(c.author, list);
+        }
+        for (const [author, list] of byAuthor) {
+          const kinds = new Set(list.map((x) => x.kind));
+          // #245 vs #281: a later APPROVE after an earlier rejection is the reviewer's newer word and governs (#245, the
+          // owner asked for it); an APPROVE followed by a later rejection at the same head is the dangerous direction — the
+          // merge gate could be opened by the earlier approval — and is refused (#281).
+          const last = list[list.length - 1];
+          if (kinds.size > 1 && last.kind !== "approve" && !a.why) {
+            throw new Error(`refused: ${a.repo}#${a.number} has contradictory verdicts at head ${pr.headSha.slice(0, 8)} from ${author}: ${list.map((x) => `${x.kind}${x.at ? ` (${x.at})` : ""}`).join(" and ")}. One head gets one verdict by one author; ask for a review at a new head, or pass "why" when the owner has decided which one stands.`);
+          }
+        }
+      }
       const rejectedAtHead = newest && newest.kind !== "approve" ? newest : undefined;
       // #198: a provisional verdict is not the head's verdict, and the repository's own check may still be green from it:
       // with only provisional verdicts at the head, the check's pass is not an approval.
@@ -1171,9 +1193,12 @@ const prMerge = (ctx: LeadContext) =>
               .filter((k): k is string => typeof k === "string").map(providerOfKind);
             const files = ((await (ctx.gh as any).prFiles?.(a.repo, a.number).catch(() => [])) ?? []).map((f: any) => String(f.filename ?? f));
             const decision = reviewProviders(rule, { repo: a.repo, files, authorProviders });
+            // #283: an unreadable provider (`unknown`, from a slot whose wrapper did not record one) is a mismatch too, and
+            // `why` is the documented override: the refusal used to be reached even with `why` because the check ran before it.
             const reviewer = canonicalProvider(prov.provider);
+            const unreadable = reviewer === "unknown" || reviewer === "" || reviewer === "?";
             if (decision.providers.length && !decision.providers.includes(reviewer) && !a.why) {
-              throw new Error(`refused: ${a.repo}#${a.number}'s review rule does not accept this reviewer: the review was produced by ${reviewer}, and ${decision.why}${files.length ? ` (${files.length} file(s): ${files.slice(0, 4).join(", ")}${files.length > 4 ? ", …" : ""})` : ""}. Ask for a review from ${decision.providers.join(" or ")}, or pass "why" when the owner has accepted this one.`);
+              throw new Error(`refused: ${a.repo}#${a.number}'s review rule does not accept this reviewer: the review was produced by ${unreadable ? "an unrecorded provider (its slot's provenance says unknown)" : reviewer}, and ${decision.why}${files.length ? ` (${files.length} file(s): ${files.slice(0, 4).join(", ")}${files.length > 4 ? ", …" : ""})` : ""}. Ask for a review from ${decision.providers.join(" or ")}, or pass "why" when the owner has accepted this one.`);
             }
           }
         }

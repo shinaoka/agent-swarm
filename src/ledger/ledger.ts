@@ -38,14 +38,19 @@ export function namesPlanPublish(body: string, steps: Step[]): boolean {
 
 /** #210: does the message name this one publishable crate (or its repository with that version)? */
 function namesPublished(body: string, pub: Step & { done_when: Extract<DoneWhen, { type: "package_published" }> }, steps: Step[]): boolean {
-  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  // #282: a malformed publish step (no crate or version) must not crash the owner's confirmation with a TypeError from
+  // `.replace`; it simply names nothing.
+  const version = String(pub.done_when.version ?? "");
+  const crate = String(pub.done_when.name ?? "");
+  if (!version || !crate) return false;
+  const esc = (s: string) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const named = (token: string, version: string) => new RegExp(`(^|[^A-Za-z0-9_-])${esc(token)}\\s*(?:@|v|:|：)?\\s*v?${esc(version.replace(/^v/, ""))}(?![0-9.])`, "i").test(body);
   const repos = new Set<string>();
   for (const x of steps) {
     if (x.handle?.repo) repos.add(String(x.handle.repo).split("/").pop()!);
     if (x.done_when.type === "package_published" && x.done_when.repo) repos.add(x.done_when.repo.split("/").pop()!);
   }
-  return named(pub.done_when.name, pub.done_when.version) || [...repos].some((r) => named(r, pub.done_when.version));
+  return named(crate, version) || [...repos].some((r) => named(r, version));
 }
 
 /** Does a `package_published` step depend on this owner confirmation (the approval that gates the publish)? */
@@ -628,6 +633,10 @@ export class Ledger extends LedgerView {
   confirmByOwner(stepId: string, eventId: string): Step {
     const s = this.step(stepId);
     if (!s) throw new LedgerError(`no such step: ${stepId}`);
+    // #282: the step's condition must be a real one; a step planned without `done_when` (or with a malformed one) is refused
+    // here, naming the field, instead of throwing a TypeError from a matcher deep in the release logic.
+    const dw = (s as { done_when?: { type?: string } }).done_when;
+    if (!dw || typeof dw.type !== "string") throw new LedgerError(`refused: ${stepId} has no completion condition (done_when): set it with task_update (done_when) before confirming it, or the program cannot tell what the owner is confirming`);
     if (s.state === "dropped") throw new LedgerError(`${stepId} is dropped and cannot change`);
     eventId = this.resolveOwnerEvent?.(eventId) ?? eventId;
     if (s.done_when.type !== "owner_confirms") throw new LedgerError(`${stepId} is done when ${s.done_when.type}, not when the owner confirms: the program checks that`);
@@ -913,7 +922,7 @@ export class Ledger extends LedgerView {
       // is not a way around it.
       const hold = held.state === "needs_owner" ? `it waits on the owner's decision${held.question ? ` (${held.question})` : ""}`
         : held.state === "waiting" && held.waiting?.until ? `it is held until ${held.waiting.until}${held.waiting.on ? ` (${held.waiting.on})` : ""}` : "";
-      throw new LedgerError(`refused: ${key} already has an open step, ${held.id} "${held.title}" (${held.state})${hold ? `: ${hold}` : ""}. ${hold ? "That hold is the owner's; a second step does not go around it — wait for it, or drop ${held.id} first. ".replace("${held.id}", held.id) : ""}${STEP_KEY_ADVICE}`);
+      throw new LedgerError(`refused: ${key} already has an open step, ${held.id} "${held.title}" (${held.state})${hold ? `: ${hold}` : ""}. ${hold ? `That hold is the owner's; a second step does not go around it — wait for it, or drop ${held.id} first. ` : ""}${STEP_KEY_ADVICE}`);
     }
   }
 

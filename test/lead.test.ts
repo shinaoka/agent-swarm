@@ -777,3 +777,19 @@ describe("a replacing owner instruction withdraws the steps it replaces (#216)",
     f.reg.unregister();
   });
 });
+
+describe("a lead reloads the whole project configuration (#284)", () => {
+  it("a changed [merge.review] reaches the tools after one tick", async () => {
+    const f = faux();
+    const dir = configWithLead();
+    const { d } = boot(f, { configDir: dir });
+    const before = await import("node:fs").then((fs) => fs.readFileSync(`${dir}/project.toml`, "utf8"));
+    if (!before.includes("[merge.review]")) {
+      const fs = await import("node:fs");
+      fs.writeFileSync(`${dir}/project.toml`, `${before}\n[merge.review]\nauthor_provider_may_review = false\ndefault_providers = ["anthropic"]\n`);
+    }
+    await (d as any).tickSafe();
+    expect((d as any).cfg.project.mergeReview?.defaultProviders).toEqual(["anthropic"]);
+    f.reg.unregister();
+  });
+});

@@ -675,11 +675,19 @@ export class LeadDaemon {
       this.fingerprint = next.fingerprint;
       // The lead's own budget: the global values with [budget.lead.<id>] on top (the same derivation as in the constructor).
       const budget = leadBudget(next.project, this.lead.id);
+      // #284: the whole project comes over, not only schedules and budget: `[merge.review]`, `implementation_kinds`,
+      // `not_for_implementation` and the rest are read by the tools at call time, and a lead that keeps the copy it started with
+      // applies a rule the configuration no longer has (it asked the owner for an exception the file already gave).
+      const identity = (p: typeof next.project) => JSON.stringify({
+        rooms: [p.matrix.ownerRoom, p.matrix.accountId, p.matrix.appservice?.userId, p.matrix.appservice?.listen],
+        name: p.name, timezone: p.timezone,
+      });
+      const moves = identity(next.project) !== identity(this.cfg.project);
       Object.assign(this.cfg, { schedules: next.schedules, subagents: next.subagents, leads: next.leads });
-      this.cfg.project.budget = budget;
+      this.cfg.project = { ...next.project, budget };
       for (const p of scheduleProblems(next)) this.log(`ERROR ${p}`);
       this.applyJobs();
-      this.log(`configuration changed (rules ${next.rulesHash.slice(0, 12)}): schedules and budget reloaded; daily cap $${budget.dailyCost.toFixed(2)}`);
+      this.log(`configuration changed (rules ${next.rulesHash.slice(0, 12)}): project, schedules and budget reloaded; daily cap $${budget.dailyCost.toFixed(2)}${moves ? " — restart needed: the rooms, the account or the timezone changed" : ""}`);
     } catch (e) { this.log(`configuration not reloaded: ${(e as Error).message}`); }
   }
 

@@ -2011,3 +2011,36 @@ describe("a needs_owner question falls back to #sir when the direct room refuses
     expect(ctx.ledger.step("p1.1")!.question_event).toBeTruthy();
   });
 });
+
+describe("contradictory verdicts at one head are refused (#281)", () => {
+  it("APPROVE and CHANGES_REQUESTED from one author at the same head blocks pr_merge", async () => {
+    const ctx = leadCtx({ merges: { merge: async () => "merged" } } as any);
+    const HEAD = "e5e6".repeat(10);
+    const gh = ctx.gh as any;
+    gh.prs.set(111, { number: 111, author: "agent-swarm-shinaoka[bot]", labels: [], headSha: HEAD, reviewHeads: [HEAD], base: "main", state: "open" } as any);
+    gh.comments.set(111, [
+      { author: "agent-swarm-shinaoka[bot]", at: "2026-12-25T10:21:00Z", body: `Verdict: APPROVE ${HEAD}\nHead reviewed: ${HEAD}\n\nReviewed by: evo-w4 (pi-evo): pi/openai/gpt-6.2-sol` },
+      { author: "agent-swarm-shinaoka[bot]", at: "2026-12-25T10:30:00Z", body: `Verdict: CHANGES_REQUESTED ${HEAD}\nHead reviewed: ${HEAD}\n\nReviewed by: evo-w4 (pi-evo): pi/openai/gpt-6.2-sol` },
+    ]);
+    const out = await callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 111 }).then((r: any) => r.content[0].text, (e: Error) => `THREW: ${e.message}`);
+    expect(out).toMatch(/contradictory verdicts at head/);
+    expect(out).toMatch(/approve .* and changes_requested/);
+  });
+});
+
+
+describe("an unreadable provider is overridable by why (#283)", () => {
+  it("a slot verdict recorded as unknown is refused, and why lets the owner accept it", async () => {
+    const ctx = leadCtx({ merges: { merge: async () => "merged" } } as any);
+    const HEAD = "c1c2".repeat(10);
+    const gh = ctx.gh as any;
+    gh.prs.set(121, { number: 121, author: "agent-swarm-shinaoka[bot]", labels: [], headSha: HEAD, reviewHeads: [HEAD], base: "main", state: "open" } as any);
+    gh.comments.set(121, [{ author: "agent-swarm-shinaoka[bot]", at: "2026-12-25T12:00:00Z", body: `Verdict: APPROVE ${HEAD}\nHead reviewed: ${HEAD}\n\nReviewed by: evo-w9 (claude-opus-evo): unknown/unknown/unknown` }]);
+    gh.prFiles = async () => [{ filename: "src/x.rs" }];
+    (ctx.cfg.project as any).mergeReview = { authorProviderMayReview: false, defaultProviders: ["openai"], fallbackWhenAuthorIsDefault: ["anthropic", "google"], classes: [] };
+    const refused = await callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 121 }).then((r: any) => r.content[0].text, (e: Error) => `THREW: ${e.message}`);
+    expect(refused).toMatch(/an unrecorded provider/);
+    // `why` is the documented escape hatch and now reaches this refusal
+    expect((await callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 121, why: "the owner accepted this verdict (its slot lost its provenance)" })).content[0].text).toBe("merged");
+  });
+});

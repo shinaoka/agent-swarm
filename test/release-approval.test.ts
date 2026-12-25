@@ -290,3 +290,24 @@ describe("a workspace release is approved by naming one of its crates (#270)", (
     expect(String(done.done_when.type)).toBe("owner_confirms");
   });
 });
+
+describe("a confirmation is never a TypeError (#282)", () => {
+  it("a publish step with no version does not crash matching; the plan's thread still binds", () => {
+    const l = new Ledger(tmp(), () => new Date("2026-12-25T12:00:00Z"), { scope: "sa" });
+    l.createPlan({ title: "x", steps: [
+      { key: "a", title: "owner decides", done_when: { type: "owner_confirms" } },
+      // a malformed publish step (no version): the matcher must not call .replace on undefined
+      { key: "b", title: "publish", after: ["a"], done_when: { type: "package_published", registry: "crates", name: "tenferro-fft", version: "" } },
+    ] }, "superagent");
+    l.ownerEvents = () => true;
+    // the message names the step, so the plan's malformed publish cannot be reached through a name match; the point is that
+    // no matcher throws a TypeError on it
+    l.ownerEventLookup = () => ({ time: "2026-12-25T13:00:00Z", body: "p1.1 ok, publish it" });
+    expect(() => l.confirmByOwner(l.steps()[0].id, "$ev")).not.toThrow();
+    expect(l.step(l.steps()[0].id)!.state).toBe("done");
+  });
+  it("a step without a condition is refused when it is created, naming the field", () => {
+    const l = new Ledger(tmp(), () => new Date("2026-12-25T12:00:00Z"), { scope: "sa" });
+    expect(() => l.createPlan({ title: "y", steps: [{ title: "no condition" as any }] }, "superagent")).toThrow(/needs done_when/);
+  });
+});

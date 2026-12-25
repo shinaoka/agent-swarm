@@ -84,6 +84,13 @@ if [ -f .agent/verdict-provenance.json ]; then
     "Reviewed by: \\($w)" + (if $k == "" then "" else " (\\($k))" end) + ": \\($c)/\\($p)/\\($m)"
   ' .agent/verdict-provenance.json 2>/dev/null || true)
 fi
+# #283: a provenance line that says unknown names no provider, and pr_merge cannot then tell which provider reviewed. Refuse
+# to post (the lead posts the verdict itself, naming the worker and kind) instead of writing a line nothing can use.
+case "$prov" in
+  *"unknown/unknown/unknown"*|*"(): unknown"*)
+    echo "refused: this slot's verdict provenance is unknown (the runner did not record the CLI and model): the merge gate cannot tell which provider reviewed this head. Do not post the verdict; report the finding to your lead, which posts the verdict itself with the worker, kind and model." >&2
+    exit 5 ;;
+esac
 # #241: a provenance line that still holds placeholders is a broken template, and pr_merge would rightly refuse the
 # verdict. Post nothing and say why, instead of writing a line the gate cannot read.
 case "$prov" in
