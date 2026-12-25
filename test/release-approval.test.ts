@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { approvalItems, approvalRefusal, approvalTextFor, crateCountInfo, orderFileOf, rangeOf } from "../src/release-approval.js";
+import { Ledger } from "../src/ledger/ledger.js";
+import { tmp } from "./helpers.js";
 
 describe("a release confirmation covers a crate by name, or by the publication order at the tag (#157)", () => {
   const order = "cbrng\ntenferro-core-ops\ntenferro-linalg\n";
@@ -268,5 +270,23 @@ describe("a null-prototype TOML table is never coerced to a string (#234)", () =
     const said = "0.2.0 の crate を publish してよい（2 crate）";
     expect(await approvalRefusal({ said, crate: "one", version: "0.2.0", tag: "v0.2.0", repo: "org/repo", readFile })).toBeUndefined();
     expect(await approvalRefusal({ said, crate: "two", version: "0.2.0", tag: "v0.2.0", repo: "org/repo", readFile })).toMatch(/not one of them|does not name two/);
+  });
+});
+
+describe("a workspace release is approved by naming one of its crates (#270)", () => {
+  it("the owner's message names two crates of the workspace at the version: the approval step is confirmed", () => {
+    const l = new Ledger(tmp(), () => new Date("2026-12-25T00:00:00Z"), { scope: "lead:core" });
+    const publish = (crate: string) => ({ title: `publish ${crate}`, after: ["a"], done_when: { type: "package_published" as const, registry: "crates" as const, name: crate, version: "0.18.0", repo: "tensor4all/tenferro-sci-rs" } });
+    l.createPlan({ title: "tenferro-sci-rs 0.18.0", steps: [
+      { key: "a", title: "owner approves the release", done_when: { type: "owner_confirms" } },
+      { key: "b", ...publish("tenferro-einsum") },
+      { key: "c", ...publish("tenferro-sci-rs") },
+      { key: "d", ...publish("tenferro-tensor-core") },
+    ] }, "lead:core");
+    l.ownerEvents = () => true;
+    l.ownerEventLookup = () => ({ time: "2026-12-25T01:00:00Z", body: "tenferro-einsum 0.18.0 と tenferro-sci-rs 0.18.0 を公開してよい" });
+    const done = l.confirmByOwner(l.steps()[0].id, "$ev");
+    expect(done.state).toBe("done");
+    expect(String(done.done_when.type)).toBe("owner_confirms");
   });
 });

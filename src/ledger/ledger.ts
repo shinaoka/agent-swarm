@@ -646,7 +646,27 @@ export class Ledger extends LedgerView {
       // decision in the same plan. A legacy plan whose publish steps name no approval falls back to the plan's publishes.
       const legacy = !planSteps.some((x) => x.done_when.type === "package_published" && x.after.some((a) => this.step(a)?.done_when.type === "owner_confirms"));
       const binds = (steps: Step[], id: string) => legacy ? namesPlanPublish(body, steps) : publishApprovalSteps(body, steps).includes(id);
-      if (binds(planSteps, stepId)) {
+      let matched: string | undefined;
+      if (binds(planSteps, stepId)) matched = "the plan's own publish";
+      // #270: a workspace release. The message names one crate of the workspace (or the workspace repository) at the version,
+      // and the publish steps may live in another plan of the same ledger (a carrier per crate). A named crate@version that
+      // exists in this ledger binds this approval when it is that plan's only open owner decision — refusing sent the lead
+      // back to the owner for a step id, which the owner has no reason to know.
+      if (!bound && !matched) {
+        const namedPubs = this.steps().filter((x) => x.done_when.type === "package_published"
+          && namesPublished(body, x as Step & { done_when: Extract<DoneWhen, { type: "package_published" }> }, this.steps({ plan: x.plan })));
+        if (namedPubs.length) {
+          const plans = new Set(namedPubs.map((x) => x.plan));
+          const approvals = this.steps().filter((x) => x.done_when.type === "owner_confirms" && x.state !== "done" && x.state !== "dropped" && plans.has(x.plan));
+          // Only the cross-plan case: inside one plan the #210 rule (bind by what the step gates) already decided, and a
+          // second owner decision in that plan must not be bound by the release.
+          if (!plans.has(s.plan) && (approvals.length === 1 || approvals.some((a) => a.id === stepId))) {
+            matched = `${namedPubs[0].done_when.type === "package_published" ? namedPubs[0].done_when.name : "the workspace"} at that version`;
+            bound = true;
+          }
+        }
+      }
+      if (matched) {
         const open = this.steps().filter((x) => x.state !== "done" && x.state !== "dropped" && x.done_when.type === "owner_confirms" && binds(this.steps({ plan: x.plan }), x.id));
         if (open.length > 1) throw new LedgerError(`${eventId} could confirm more than one open step (${open.map((x) => x.id).join(", ")}): name the step you mean`);
         bound = true;
@@ -654,7 +674,9 @@ export class Ledger extends LedgerView {
     }
     const names = namesById || bound;
     if (!(thread !== undefined && ev.thread === thread) && !names) {
-      throw new LedgerError(`${eventId} is not about ${stepId}: it is neither in the thread of its plan nor does it name the step, nor the crate@version the plan publishes (name the step, or the crate and version, in the message)`);
+      const searched = this.steps({ plan: s.plan }).filter((x) => x.done_when.type === "package_published")
+        .map((x) => (x.done_when.type === "package_published" ? `${x.done_when.name}@${x.done_when.version}` : "")).filter(Boolean);
+      throw new LedgerError(`${eventId} is not about ${stepId}: it is neither in the thread of its plan nor does it name the step, nor the crate@version the plan publishes${searched.length ? ` (looked for ${searched.slice(0, 6).join(", ")}${searched.length > 6 ? ", …" : ""}, or any of them with the workspace repository)` : ""}. Name the step, or one crate of the release and its version, in the message.`);
     }
     if (s.created && Date.parse(ev.time) <= Date.parse(s.created)) throw new LedgerError(`${eventId} is older than ${stepId}: the owner has to confirm after the step exists`);
     const relay = this.relayOf(eventId);
