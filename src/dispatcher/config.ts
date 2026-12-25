@@ -182,7 +182,9 @@ export function parseDispatch(text: string, opts: { home?: string } = {}): Dispa
   for (const [name, raw] of Object.entries(table(t.kind ?? {}, "[kind]"))) {
     if (!NAME.test(name)) fail(`kind name "${name}" is not a lower-case name`);
     const k = table(raw, `[kind.${name}]`);
-    noExtra(`[kind.${name}]`, k, ["machine", "template", "slots", "senders", "rooms", "spaces"]);
+    noExtra(`[kind.${name}]`, k, ["machine", "template", "slots", "senders", "rooms", "spaces", "family_use"]);
+    // Read by the superagent's plain grant (#269), checked here so that a typing error stops the program instead of being ignored.
+    if (k.family_use !== undefined && k.family_use !== "reviews" && k.family_use !== "none") fail(`kind.${name}.family_use must be "reviews" or "none"`);
     if (typeof k.machine !== "string" || !machines[k.machine]) fail(`kind.${name}.machine "${k.machine}" is not a [machine.*]`);
     if (k.template !== "worker" && k.template !== "advisor") fail(`kind.${name}.template must be "worker" or "advisor"`);
     const slots = strings(k.slots, `kind.${name}.slots`, { min: 1, pattern: MATRIX_USER, patternName: "a Matrix user id" });
