@@ -1100,3 +1100,14 @@ describe("the slot's review-post writes an expanded provenance line (#241)", () 
     expect(spawnSync("sh", ["-n", f]).status).toBe(0);
   });
 });
+
+
+describe("a slot of the wrong model posts no verdict (#251)", () => {
+  it("the script refuses when the job asked for GPT and the slot is DeepSeek", () => {
+    expect(REVIEW_POST).toContain("asked for a GPT reviewer");
+    expect(REVIEW_POST).toMatch(/exit 4/);
+    // the check reads the job's model and the slot's own kind
+    expect(REVIEW_POST).toContain('.agent/job.json');
+    expect(REVIEW_POST).toContain('.agent/kind');
+  });
+});

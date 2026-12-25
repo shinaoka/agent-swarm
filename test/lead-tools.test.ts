@@ -176,6 +176,12 @@ describe("what the lead's tools can do", () => {
   it("writes on its own repositories: comments, labels, issues, PRs, tags and releases", async () => {
     const ctx = leadCtx();
     const r = "org/repo-a";
+    // #267: a release tag needs the owner's confirmed step
+    ctx.ledger.createPlan({ title: "release 1", steps: [{ title: "v1", done_when: { type: "owner_confirms" } }] }, "lead:demo");
+    ctx.ledger.setState("p1.1", "done", { actor: "program", evidence: "owner confirmed in $evTag" } as any);
+    ctx.ledger.ownerEvents = (id: string) => id === "$evTag";
+    ctx.ledger.ownerEventLookup = () => ({ time: "2026-12-24T13:00:00Z", body: "org/repo-a の 1 をタグしてよい" });
+    (ctx.gh as any).repoFile = async () => '[package]\nversion = "1"\n';
     await call(ctx, "gh", { action: "comment", repo: r, number: 1, body: "hello" });
     await call(ctx, "gh", { action: "label", repo: r, number: 1, label: "bug" });
     await call(ctx, "gh", { action: "unlabel", repo: r, number: 1, label: "bug" });
@@ -183,7 +189,7 @@ describe("what the lead's tools can do", () => {
     await call(ctx, "gh", { action: "pr_create", repo: r, title: "a pr", head: "topic", base: "main" });
     await call(ctx, "gh", { action: "edit", repo: r, kind: "issue", number: 2, title: "renamed" });
     await call(ctx, "gh", { action: "close", repo: r, kind: "pr", number: 3, reason: "superseded" });
-    await call(ctx, "gh", { action: "tag", repo: r, tag: "v1", sha: "abc" });
+    await call(ctx, "gh", { action: "tag", repo: r, tag: "v1", sha: "abc", step: "p1.1" });
     await call(ctx, "gh", { action: "release_create", repo: r, tag: "v1", body: "notes", confirm: true });
     expect(ctx.posted).toEqual([
       "comment 1: hello", "label 1: bug", `unlabel ${r}#1: bug`, `create-issue ${r}: an issue`, `create-pr ${r}: a pr from topic`,
@@ -1882,5 +1888,28 @@ describe("a GitHub comment reads the thread first (#261)", () => {
     expect(err).toMatch(/post it with force=true/);
     const ok = String((await callTool(ctx, "gh", { action: "comment", repo: "org/repo-a", number: 71, body: "thanks", force: true })).content?.[0]?.text ?? "");
     expect(ok).toMatch(/^commented/);
+  });
+});
+
+describe("a release tag needs the owner's confirmed step (#267)", () => {
+  it("refuses without a step, without the owner's words, and with a manifest that disagrees", async () => {
+    const ctx = leadCtx();
+    ctx.ledger.createPlan({ title: "release", steps: [{ title: "release 0.19.3", done_when: { type: "owner_confirms" } }] }, "lead:demo");
+    const head = "e1e2".repeat(10);
+    const noStep = await callTool(ctx, "gh", { action: "tag", repo: "org/repo-a", tag: "v0.19.3", sha: head }).then(() => "", (e: Error) => e.message);
+    expect(noStep).toMatch(/needs `step`/);
+    const notYet = await callTool(ctx, "gh", { action: "tag", repo: "org/repo-a", tag: "v0.19.3", sha: head, step: "p1.1" }).then(() => "", (e: Error) => e.message);
+    expect(notYet).toMatch(/is todo: a tag is pushed only after the owner confirmed/);
+    // confirmed, but the owner's words name only the repository
+    ctx.ledger.setState("p1.1", "done", { actor: "program", evidence: "owner confirmed in $ev9" } as any);
+    ctx.ledger.ownerEvents = (id: string) => id === "$ev9";
+    ctx.ledger.ownerEventLookup = () => ({ time: "2026-12-24T13:40:00Z", body: "strided-rs のレビューが通ったらリリースを頼む" });
+    const wrong = await callTool(ctx, "gh", { action: "tag", repo: "org/repo-a", tag: "v0.19.3", sha: head, step: "p1.1" }).then(() => "", (e: Error) => e.message);
+    expect(wrong).toMatch(/does not name org\/repo-a and the release 0\.19\.3/);
+    // the owner names it, and the manifest disagrees with the tag
+    ctx.ledger.ownerEventLookup = () => ({ time: "2026-12-24T13:40:00Z", body: "org/repo-a の 0.19.3 をタグしてよい" });
+    (ctx as any).gh.repoFile = async (_r: string, path: string) => (path === "Cargo.toml" ? '[package]\nname = "x"\nversion = "0.19.2"\n' : undefined);
+    const manifest = await callTool(ctx, "gh", { action: "tag", repo: "org/repo-a", tag: "v0.19.3", sha: head, step: "p1.1" }).then(() => "", (e: Error) => e.message);
+    expect(manifest).toMatch(/has version 0\.19\.2 in Cargo\.toml, and the tag is v0\.19\.3/);
   });
 });

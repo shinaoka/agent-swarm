@@ -94,6 +94,20 @@ esac
 # One verdict per head and kind: a second verdict of the same kind is refused, but a *different* kind at the same head
 # supersedes it (a reviewer that changes its mind must reach the PR: #240 — a CHANGES_REQUESTED that never got posted left
 # the APPROVE as the newest verdict).
+# #251: a slot that is not the model the request asked for posts no verdict. The owner's rule: a pi-deepseek slot reviews
+# the first pass and reads, and its verdict does not open a merge; a request that names a GPT reviewer must be answered from a
+# GPT slot, or not at all.
+want_model=""; my_kind=""
+[ -f .agent/job.json ] && want_model=$(jq -r '.model // empty' .agent/job.json 2>/dev/null || true)
+[ -f .agent/kind ] && my_kind=$(cat .agent/kind 2>/dev/null || true)
+case "$(printf '%s' "$want_model" | tr '[:upper:]' '[:lower:]')" in
+  *gpt*|*openai*|*codex*)
+    case "$my_kind" in
+      *deepseek*)
+        echo "refused: this slot is $my_kind, and the request asked for a GPT reviewer ($want_model): a verdict from another model does not answer it. Report this to your lead (the review may still be posted as a comment, not as a verdict)." >&2
+        exit 4 ;;
+    esac ;;
+esac
 seen_head=$(gh api "repos/$repo/issues/$pr/comments?per_page=100" --jq "[.[] | select((.body // \"\") | test(\"Verdict: \" + \"$verdict\")) | select(.body | test(\"Head reviewed: $short|Head: $short\"))] | length" 2>/dev/null || echo 0)
 case "$seen_head" in ''|*[!0-9]*) seen_head=0 ;; esac
 if [ "$seen_head" -gt 0 ]; then

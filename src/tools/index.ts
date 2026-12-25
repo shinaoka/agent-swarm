@@ -500,7 +500,8 @@ const leadGh = (ctx: LeadContext) =>
       limit: opt(Type.Integer({ description: "open and comments: how many items to show (default 30 and 10)" })),
       with_body: opt(Type.Boolean({ description: "pr: include the body (clipped to 2000 characters)" })),
       title: opt(Type.String()), kind: opt(Type.String({ description: "issue | pr, for edit and close" })), labels: opt(Type.Array(Type.String())),
-      head: opt(Type.String({ description: "pr_create: the branch" })), base: opt(Type.String({ description: "pr_create: the target branch" })), draft: opt(Type.Boolean()), confirm: opt(Type.Boolean({ description: "release_create: true when you mean to publish" })), ref: opt(Type.String({ description: "with action checks: a branch or commit, when the question is about a head rather than a PR" })),
+      head: opt(Type.String({ description: "pr_create: the branch" })),
+      step: opt(Type.String({ description: "release tag: the ledger step whose owner_confirms is done for this repo and version (the gate on a tag)" })), base: opt(Type.String({ description: "pr_create: the target branch" })), draft: opt(Type.Boolean()), confirm: opt(Type.Boolean({ description: "release_create: true when you mean to publish" })), ref: opt(Type.String({ description: "with action checks: a branch or commit, when the question is about a head rather than a PR" })),
       reason: opt(Type.String({ description: "close of an issue: completed | not planned" })), tag: opt(Type.String()), sha: opt(Type.String()), prerelease: opt(Type.Boolean()),
       assignee: opt(Type.String({ description: "assign: the login to assign the issue to" })),
       why: opt(Type.String({ description: "assign: the owner's reason, when the issue is not ai-ready yet but the owner said to take it" })),
@@ -664,7 +665,42 @@ const leadGh = (ctx: LeadContext) =>
           await ctx.gh.reopen(r, k, n);
           return `reopened ${r}#${n} (closed by this lead at ${recent[recent.length - 1].at})`;
         }
-        case "tag": { const r = leadRepo(ctx, a.repo, "write"); await ctx.gh.createTag(r, checkTag(req(a.tag, "tag")), req(a.sha, "sha")); return `tag ${a.tag} created`; }
+        case "tag": {
+          // #267: a release tag is gated like a publish. The owner's confirmation is a done `owner_confirms` step that names
+          // this repository, version and commit; the manifest at that commit must say the version; the commit must be green;
+          // the tag must not exist. A tag is public and permanent, and a finished condition ("not before X is done") is not
+          // an approval.
+          const r = leadRepo(ctx, a.repo, "write");
+          const tag = checkTag(req(a.tag, "tag"));
+          const sha = req(a.sha, "sha");
+          if (!a.step) throw new Error("refused: gh tag needs `step`, the ledger step whose owner_confirms is done for this release (a condition that was met is not the owner's approval)");
+          const st = ctx.ledger.step(a.step);
+          if (!st) throw new Error(`refused: no such step: ${a.step}`);
+          if (st.state !== "done") throw new Error(`refused: ${a.step} is ${st.state}: a tag is pushed only after the owner confirmed the step`);
+          if (st.done_when.type !== "owner_confirms") throw new Error(`refused: ${a.step} is done when ${st.done_when.type}, not by the owner: a release tag needs an owner_confirms step`);
+          const evId = /owner confirmed in (\S+)/.exec(String(ctx.ledger.doneEvidence(a.step) ?? ""))?.[1];
+          const said = evId ? String(ctx.ledger.ownerMessage(evId) ?? "") : "";
+          if (!said) throw new Error(`refused: ${a.step} carries no owner message: the tag needs the owner's own words (owner_confirm with that message)`);
+          const version = tag.replace(/^v/, "");
+          const namesRepo = said.includes(a.repo);
+          const namesVersion = said.includes(version) || said.includes(tag);
+          if (!namesRepo || !namesVersion) {
+            const missing = [!namesRepo ? a.repo : "", !namesVersion ? `the release ${version}` : ""].filter(Boolean).join(" and ");
+            throw new Error(`refused: the owner's message for ${a.step} does not name ${missing}: a tag needs the owner's words for this repository and this release, not a met condition`);
+          }
+          if (await (ctx.gh as any).tagExists?.(r, tag).catch(() => false)) throw new Error(`refused: ${r} already has tag ${tag}: a tag is not pushed twice (delete it by hand if it was wrong)`);
+          // The manifest at the commit must already say this version, or the tag points at a release that is not there.
+          const manifest = await repoReadOf(ctx)?.(r, "Cargo.toml", sha).catch(() => undefined);
+          const manifestVersion = typeof manifest === "string" ? /^version\s*=\s*"([^"]+)"/m.exec(manifest)?.[1] : undefined;
+          if (manifestVersion && manifestVersion !== version) {
+            throw new Error(`refused: ${r} at ${sha.slice(0, 8)} has version ${manifestVersion} in Cargo.toml, and the tag is ${tag}: the tag would point at a release that does not exist (merge the version PR first)`);
+          }
+          const checks = await ctx.gh.prChecks?.(r, sha).catch(() => []) ?? [];
+          const bad = checks.filter((c) => c.bucket !== "pass");
+          if (checks.length && bad.length) throw new Error(`refused: ${r} at ${sha.slice(0, 8)} is not green (${bad.map((c) => `${c.name} ${c.bucket}`).join(", ")}): a release tag waits for green CI`);
+          await ctx.gh.createTag(r, tag, sha);
+          return `tag ${tag} created at ${sha.slice(0, 8)} on ${r} (owner's ${evId})`;
+        }
         case "release_get": {
           const r = leadRepo(ctx, a.repo, "read");
           const rel = await ctx.gh.releaseGet?.(r, checkTag(req(a.tag, "tag")));
