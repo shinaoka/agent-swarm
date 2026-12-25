@@ -12,7 +12,7 @@ import { stepKey as keyOfStep } from "../ledger/ledger.js";
 import { GithubApi, checkTag } from "../github.js";
 import { LedgerError, LedgerView } from "../ledger/ledger.js";
 import { cycleThrough } from "../ledger/flows.js";
-import { reviewProviders } from "../review-rule.js";
+import { providerOfKind, reviewProviders } from "../review-rule.js";
 import { closingReferenceMissing } from "../ledger/stall.js";
 import { upstreamRequestMessage } from "../ledger/request.js";
 import { DEFAULT_PRIORITY, describeRequest, formatAnswer, formatCancel, formatRequest } from "../worker-requests.js";
@@ -1163,7 +1163,7 @@ const prMerge = (ctx: LeadContext) =>
             const records = ctx.workerRecords ? await ctx.workerRecords().catch(() => []) : [];
             const steps = ctx.ledger.steps().filter((x) => (x.handle?.repo === a.repo && x.handle?.pr === a.number) || (x.done_when.type === "pr_merged" && x.done_when.repo === a.repo && x.done_when.pr === a.number));
             const authorProviders = steps.map((x) => (typeof x.handle?.worker === "string" ? records.find((r) => r.name === x.handle!.worker)?.kind : undefined))
-              .filter((k): k is string => typeof k === "string").map((k) => modelFamily(k).replace(/^pi-/, "").replace(/^claude-/, ""));
+              .filter((k): k is string => typeof k === "string").map(providerOfKind);
             const files = ((await (ctx.gh as any).prFiles?.(a.repo, a.number).catch(() => [])) ?? []).map((f: any) => String(f.filename ?? f));
             const decision = reviewProviders(rule, { repo: a.repo, files, authorProviders });
             const reviewer = prov.provider;

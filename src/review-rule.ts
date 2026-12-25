@@ -21,6 +21,19 @@ export interface ReviewRule {
   classes: ReviewClass[];
 }
 
+/**
+ * The provider a worker kind writes for: the names `[merge.review]` uses (`openai`, `anthropic`, `google`, `deepseek`).
+ * A GPT slot is openai, a claude slot anthropic, an agy slot google, a DeepSeek slot deepseek.
+ */
+export function providerOfKind(kind: string): string {
+  const k = String(kind ?? "").toLowerCase();
+  if (k.includes("deepseek") || k.includes("fireworks")) return "deepseek";
+  if (k.startsWith("claude")) return "anthropic";
+  if (k.startsWith("agy") || k.includes("gemini")) return "google";
+  if (k.startsWith("pi")) return "openai";
+  return k;
+}
+
 /** A minimal glob: `**` spans directories, `*` stays inside one, a trailing `/**` takes everything under it. */
 function globToRe(g: string): RegExp {
   let out = "";
@@ -63,8 +76,13 @@ export function reviewProviders(rule: ReviewRule | undefined, o: { repo: string;
   // The author's provider may not review: the others of the allowed set, or the fallback when the author is the default one.
   const rest = allowed.filter((p) => !authors.includes(p));
   if (rest.length) return { providers: rest, why: `the author's provider (${authors.join(", ")}) may not review; ${klass ? klass.name : "default"}: ${rest.join(", ")}`, ...(klass ? { klass } : {}) };
-  // The fallback is for a **class** whose providers the author already holds (the author's provider is the default one); a
-  // source change under the default rule has no fallback: only the default provider may review it.
-  const fallback = klass ? (rule.fallbackWhenAuthorIsDefault ?? []).filter((p) => !authors.includes(p)) : [];
+  // #252 (owner, 2026-12-25): source code written by GPT may be approved by Claude or Gemini. The fallback therefore applies
+  // under the default rule too, when every author is inside the allowed set (the author is the default provider). When the
+  // authors span several providers, the remaining set is what is left of the fallback — empty means the owner decides.
+  const fallback = klass
+    ? (rule.fallbackWhenAuthorIsDefault ?? []).filter((p) => !authors.includes(p))
+    : authors.every((a) => allowed.includes(a))
+      ? (rule.fallbackWhenAuthorIsDefault ?? []).filter((p) => !authors.includes(p))
+      : [];
   return { providers: fallback, why: klass ? `the ${klass.name} providers are all the author's (${authors.join(", ")}); fallback: ${fallback.join(", ") || "none"}` : `the default provider ${authors.join(", ")} wrote it, and it may not review itself (no fallback for a ${"source"} change)`, ...(klass ? { klass } : {}) };
 }

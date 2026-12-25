@@ -1958,6 +1958,23 @@ describe("pr_merge applies the project's review rule (#252)", () => {
     gh.comments.set(82, [{ author: "agent-swarm-shinaoka[bot]", at: "2026-12-25T01:00:00Z", body: `Verdict: APPROVE ${HEAD}\nHead reviewed: ${HEAD}\n\nReviewed by: evo-w9 (claude-sonnet-evo): claude/anthropic/sonnet` }]);
     gh.prFiles = async () => [{ filename: "README.md" }];
     (ctx.cfg.project as any).mergeReview = { authorProviderMayReview: false, defaultProviders: ["openai"], classes: [{ name: "low-risk", providers: ["openai", "google", "anthropic"], paths: ["**/*.md"] }] };
+    // no worker records: a person's PR, the default rule applies and only the default provider may review it
     expect((await callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 82 })).content[0].text).toBe("merged");
+  });
+});
+
+describe("source written by GPT may be approved by Claude or Gemini (#252, owner 2026-12-25)", () => {
+  it("a source change whose author is a GPT worker accepts an anthropic reviewer", async () => {
+    const ctx = leadCtx({ merges: { merge: async () => "merged" } } as any);
+    const HEAD = "a9b8".repeat(10);
+    const gh = ctx.gh as any;
+    gh.prs.set(91, { number: 91, author: "agent-swarm-shinaoka[bot]", labels: [], headSha: HEAD, reviewHeads: [HEAD], base: "main", state: "open" } as any);
+    gh.comments.set(91, [{ author: "agent-swarm-shinaoka[bot]", at: "2026-12-25T02:40:00Z", body: `Verdict: APPROVE ${HEAD}\nHead reviewed: ${HEAD}\n\nReviewed by: evo-w9 (claude-sonnet-evo): claude/anthropic/sonnet` }]);
+    gh.prFiles = async () => [{ filename: "src/fft.rs" }];
+    (ctx.cfg.project as any).mergeReview = { authorProviderMayReview: false, defaultProviders: ["openai"], fallbackWhenAuthorIsDefault: ["anthropic", "google"], classes: [] };
+    // the step's worker was a GPT slot: the author's provider is openai
+    ctx.ledger.createPlan({ title: "fft", steps: [{ title: "fft", kind: "pr", handle: { repo: "org/repo-a", pr: 91, worker: "evo-w4" }, done_when: { type: "pr_merged", repo: "org/repo-a", pr: 91 } }] }, "lead:demo");
+    (ctx as any).workerRecords = async () => [{ name: "evo-w4", kind: "pi-evo", machine: "evo", caller: "lead:demo", startedAt: "2026-12-25T00:00:00Z" }];
+    expect((await callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 91 })).content[0].text).toBe("merged");
   });
 });

@@ -19,9 +19,14 @@ describe("the review class comes from the changed files (#252)", () => {
   it("the author's provider may not review; the fallback applies when it is the allowed one", () => {
     const docs = reviewProviders(RULE, { repo: "o/r", files: ["README.md"], authorProviders: ["google"] });
     expect(docs.providers).toEqual(["openai", "anthropic"]);
+    // source written by GPT: Claude and Gemini may approve it (owner, 2026-12-25)
     const source = reviewProviders(RULE, { repo: "o/r", files: ["src/x.rs"], authorProviders: ["openai"] });
-    expect(source.providers).toEqual([]);
-    expect(source.why).toMatch(/may not review itself/);
+    expect(source.providers).toEqual(["anthropic", "google"]);
+    expect(source.providers).not.toContain("openai");
+    // source written by Claude: only GPT may approve it (the fallback is the default provider's own)
+    expect(reviewProviders(RULE, { repo: "o/r", files: ["src/x.rs"], authorProviders: ["anthropic"] }).providers).toEqual(["openai"]);
+    // two authors from two providers: nothing left, the owner decides
+    expect(reviewProviders(RULE, { repo: "o/r", files: ["src/x.rs"], authorProviders: ["openai", "anthropic"] }).providers).toEqual([]);
     // a person's PR: no worker record, the default rule applies
     expect(reviewProviders(RULE, { repo: "o/r", files: ["src/x.rs"], authorProviders: [] }).providers).toEqual(["openai"]);
     // two authors from two providers: neither may review
