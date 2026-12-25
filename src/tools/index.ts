@@ -414,6 +414,31 @@ const leadReply = (ctx: LeadContext) =>
 
 const NEEDS = Type.Optional(Type.String({ description: 'Required when `mentions` has a colleague (the superagent, a lead, a worker): what they must do about it. "action": they must do something; "answer": they must reply; "none": information only, they are not woken (a status, a thanks, a "noted": better not sent at all).' }));
 
+
+/**
+ * #261: a GitHub comment is posted after reading the thread. If the bot has commented there and someone else has answered
+ * since its last comment, the comment is refused once with those answers (the same refusal shape as a second plan, #249),
+ * so a question that was already answered is not asked again in different words. `force: true` posts it anyway.
+ */
+async function commentChecked(ctx: { gh: any; clock: () => Date; cfg: any }, repo: string, n: number, body: string, force?: boolean): Promise<string> {
+  const comments = await (ctx.gh.issueComments?.(repo, n) ?? Promise.resolve([])).catch(() => undefined);
+  if (comments === undefined) {
+    // A read that failed is an error, not "nobody answered" (#261).
+    throw new Error(`refused: the comments of ${repo}#${n} could not be read, so this comment is not posted blind: read them (gh action=comments), then post with force=true if it is still needed`);
+  }
+  const bot = String(ctx.cfg?.project?.github?.appSlug ? `${ctx.cfg.project.github.appSlug}[bot]` : ctx.cfg?.project?.matrix?.accountId ?? "").toLowerCase();
+  const mine = comments.filter((c: any) => String(c.author).toLowerCase() === bot || String(c.author).includes("[bot]"));
+  const last = mine[mine.length - 1];
+  if (last && !force) {
+    const after = comments.filter((c: any) => Date.parse(c.at ?? 0) > Date.parse(last.at ?? 0) && !String(c.author).includes("[bot]"));
+    if (after.length) {
+      throw new Error(`refused: you commented on ${repo}#${n} at ${last.at} (${String(last.body).slice(0, 100)}…), and the thread has ${after.length} later comment(s) from others: ${after.slice(-3).map((c: any) => `${c.author} ${c.at}: ${String(c.body).replace(/\s+/g, " ").slice(0, 160)}`).join(" | ")}. Read them before asking again (gh action=comments); if the comment is still needed after that, post it with force=true.`);
+    }
+  }
+  await ctx.gh.comment(repo, n, body);
+  return `commented${last ? ` (the thread's last comment by another person was ${comments.filter((c: any) => !String(c.author).includes("[bot]")).slice(-1)[0]?.at ?? "none"})` : ""}`;
+}
+
 /**
  * The one place an agent's message is posted: the program's rules against chatter apply (the colleague's mention needs a
  * stated need; a repeated message and an acknowledgement to a colleague are not sent), then it is sent and logged.
@@ -479,7 +504,7 @@ const leadGh = (ctx: LeadContext) =>
       reason: opt(Type.String({ description: "close of an issue: completed | not planned" })), tag: opt(Type.String()), sha: opt(Type.String()), prerelease: opt(Type.Boolean()),
       assignee: opt(Type.String({ description: "assign: the login to assign the issue to" })),
       why: opt(Type.String({ description: "assign: the owner's reason, when the issue is not ai-ready yet but the owner said to take it" })),
-      force: opt(Type.Boolean({ description: "close of a tracking issue: close it although the issues it names are still open (say why in body)" })),
+      force: opt(Type.Boolean({ description: "an override: close a tracking issue whose issues are still open (say why in body), or post a GitHub comment although the thread has a reply after the bot's last comment (read those replies first)" })),
       full: opt(Type.Boolean({ description: "issue: the whole body (default: the header line and the body clipped to 2000 characters)" })),
     }),
     async (a) => {
@@ -526,7 +551,7 @@ const leadGh = (ctx: LeadContext) =>
           const shown = all.slice(-want).reverse();
           return text([...shown.map((c) => `${c.at} ${c.author}: ${oneLine(c.body).slice(0, 500)}${c.body.length > 500 ? "…" : ""}`), ...(all.length > shown.length ? [`${all.length - shown.length} older comment(s): gh action=comments limit=${all.length}`] : [])].join("\n"));
         }
-        case "comment": { const r = leadRepo(ctx, a.repo, "write"); await ctx.gh.comment(r, need(), req(a.body, "body")); return "commented"; }
+        case "comment": { const r = leadRepo(ctx, a.repo, "write"); return commentChecked(ctx, r, need(), req(a.body, "body"), (a as any).force); }
         case "label": { const r = leadRepo(ctx, a.repo, "write"); await ctx.gh.addLabel(r, need(), req(a.label, "label")); return "labelled"; }
         case "unlabel": { const r = leadRepo(ctx, a.repo, "write"); await ctx.gh.removeLabel(r, need(), req(a.label, "label")); return "label removed"; }
         case "protection": {
@@ -1062,11 +1087,18 @@ const prMerge = (ctx: LeadContext) =>
           const comment = approved.source === "comment"
             ? [...verdictComments].reverse().find((c) => c.author === approved.by && verdictKind(c.body) && sameHead(verdictHead(c.body) ?? "", pr.headSha))
             : undefined;
-          const prov = provenanceOf(comment?.body) ?? (approved.source === "review" ? provenanceOf((pr.reviews ?? []).find((r) => r.author === approved.by && r.commit === pr.headSha)?.body) : undefined);
+          // #265: a carried verdict (`review_carry`) is the record of a review given at an earlier head. Its producer is the
+          // one recorded there; when the carry comment itself has no line, the origin's line is the evidence.
+          const origin = approved.carry?.from
+            ? [...verdictComments].reverse().find((c) => sameHead(verdictHead(c.body) ?? "", approved.carry!.from) && verdictKind(c.body))
+            : undefined;
+          const prov = provenanceOf(comment?.body)
+            ?? provenanceOf(origin?.body)
+            ?? (approved.source === "review" ? provenanceOf((pr.reviews ?? []).find((r) => r.author === approved.by && r.commit === pr.headSha)?.body) : undefined);
           if (!prov) {
             const when = comment ? Date.parse(comment.at) || 0 : 0;
             if (when >= PROVENANCE_SINCE && !a.why) {
-              throw new Error(`refused: the APPROVE verdict at head ${pr.headSha.slice(0, 8)} carries no "Reviewed by:" line, so the program cannot tell which provider produced it: a cross-provider review needs the record the runner writes when a verdict is posted (worker, kind, CLI, provider, model). Ask for a review by a worker (its slot writes the line), or pass "why" when the owner has accepted this one.`);
+              throw new Error(`refused: the APPROVE verdict at head ${pr.headSha.slice(0, 8)}${approved.carry ? ` (carried from ${approved.carry.from.slice(0, 8)})` : ""} carries no "Reviewed by:" line, so the program cannot tell which provider produced it: a cross-provider review needs the record the runner writes when a verdict is posted (worker, kind, CLI, provider, model). Ask for a review by a worker (its slot writes the line), or pass "why" when the owner has accepted this one.`);
             }
           } else {
             // The implementation side: the worker that served the step, from the dispatcher's records.
@@ -1722,7 +1754,7 @@ function matrixAndGh(ctx: ToolContext): AgentTool<any>[] {
             const head = [...runs, ...statuses].filter((r) => r.bucket === "fail").map((r) => r.name);
             return text({ repo, ref, total: runs.length, failing: head, checks: runs, statuses, ...(statuses.length ? {} : { statuses_note: "no commit status on this head" }) });
           }
-          case "comment": if (!a.body) throw new Error("body is required"); await ctx.gh.comment(repo, need(), a.body); return "commented";
+          case "comment": if (!a.body) throw new Error("body is required"); return commentChecked(ctx, repo, need(), a.body, (a as any).force);
           case "label": if (!a.label) throw new Error("label is required"); await ctx.gh.addLabel(repo, need(), a.label); return "labelled";
           case "issue_create": {
             // Only the issue-only repositories: the superagent's GitHub stays metadata-only on the project.

@@ -239,7 +239,8 @@ export class LedgerView {
     // taken by a worker: the selection used to offer it every time and the lead spent a turn deciding nothing could move.
     if (s.done_when.type === "owner_confirms") return false;
     if (conditionMissing(s.done_when, s)) return false;
-    return s.after.every((a) => this.step(a)?.state === "done");
+    // #266: a dependency that is done or dropped is satisfied.
+    return s.after.every((a) => { const d = this.step(a); return !d || d.state === "done" || d.state === "dropped"; });
   }
 
   /** State and ball, derived from what is stored and what the last check observed. */
@@ -276,6 +277,8 @@ export class LedgerView {
       case "plan_created": this.plansM.set(e.plan.id, e.plan); break;
       case "plan_approved": break; // legacy event of the phase-1 approval rule: kept so an old log replays, changes nothing
       case "plan_flagged": { const p = this.plansM.get(e.plan); if (p) this.plansM.set(p.id, { ...p, needs_owner: e.reason }); break; }
+      // #266: an informational note: no flag, no wake (the dropped dependency already released the dependents).
+      case "plan_note": break;
       case "plan_unflagged": { const p = this.plansM.get(e.plan); if (p) { const q = { ...p }; delete q.needs_owner; this.plansM.set(p.id, q); } break; }
       case "step_added": {
         // Phase-1 events: `owner_of_step` is the owner, `detail` the notes, and there is no kind, handle or artifact.
@@ -517,7 +520,7 @@ export class Ledger extends LedgerView {
     const steps = input.steps.map((s, i) => {
       const id = `${planId}.${i + 1}`;
       const ev = this.newStep({ ...s, ...(input.delegated_by && !s.delegated_by ? { delegated_by: input.delegated_by } : {}), owner: s.owner ?? s.owner_of_step ?? "superagent" }, id, planId, afters[i], prepared[i].done_when, input.instruction);
-      this.emit({ ...ev, actor } as NewEvent);
+      this.emit({ ...ev, actor } );
       return this.step(id)!;
     });
     return { plan: this.plan(planId)!, steps };
@@ -536,7 +539,7 @@ export class Ledger extends LedgerView {
     });
     this.assertAcyclic(new Map([[id, after]]));
     // A step added to an existing plan carries the plan's instruction (#216: it is work planned from that instruction).
-    this.emit({ ...this.newStep({ ...s, owner: s.owner ?? s.owner_of_step ?? "superagent" }, id, planId, after, done_when, plan.instruction), actor } as NewEvent);
+    this.emit({ ...this.newStep({ ...s, owner: s.owner ?? s.owner_of_step ?? "superagent" }, id, planId, after, done_when, plan.instruction), actor } );
     return this.step(id)!;
   }
 
@@ -560,7 +563,10 @@ export class Ledger extends LedgerView {
       case "todo":
         throw new LedgerError("a step does not go back to todo");
       case "active": {
-        const open = s.after.filter((x) => this.step(x)?.state !== "done");
+        // #266: `dropped` satisfies a dependency like `done` does. A step that was superseded no longer exists as work, and
+        // leaving its dependents blocked made a plan unrecoverable in place (the only way out was a new step, which a hold
+        // on the same issue refused).
+        const open = s.after.filter((x) => { const d = this.step(x); return d && d.state !== "done" && d.state !== "dropped"; });
         if (open.length) throw new LedgerError(`${stepId} waits for ${open.join(", ")}`);
         const busy = s.lane ? this.steps().find((o) => o.id !== s.id && o.lane === s.lane && o.state === "active") : undefined;
         if (busy) throw new LedgerError(`lane ${s.lane} is in use by ${busy.id}: two steps on one lane do not run at once`);
@@ -597,9 +603,12 @@ export class Ledger extends LedgerView {
       ...(to === "waiting" ? { waiting: { on: a.waiting_on!, until: a.until!, ...(a.on_step ? { on_step: a.on_step } : {}) } } : {}),
     });
     if (to === "dropped") {
+      // #266: a dropped dependency **releases** its dependents (it is not work any more). The plan used to be flagged as
+      // needing the owner, which blocked every dependent and made the plan unrecoverable in place; the release is what the
+      // lead asked for by dropping the step. It is noted so the dependents' owner knows why they can start.
       const dependents = this.steps({ plan: s.plan }).filter((d) => d.after.includes(stepId) && d.state !== "done" && d.state !== "dropped");
       if (dependents.length) {
-        this.emit({ type: "plan_flagged", plan: s.plan, actor: "program", reason: `${stepId} was dropped (${a.reason}) but ${dependents.map((d) => d.id).join(", ")} depend on it` });
+        this.emit({ type: "plan_note", plan: s.plan, actor: "program", reason: `${stepId} was dropped (${a.reason}): ${dependents.map((d) => d.id).join(", ")} no longer wait for it and can start` } );
       }
     }
     return this.step(stepId)!;
@@ -769,7 +778,7 @@ export class Ledger extends LedgerView {
     const s = this.step(stepId);
     if (!s) throw new LedgerError(`no such step: ${stepId}`);
     if (s.state !== "done") throw new LedgerError(`${stepId} is ${s.state}, not done: nothing to reopen`);
-    this.emit({ type: "state_changed", step: stepId, to: "todo", actor, reason: `reopened: ${reason}`, evidence: `reopened by ${actor}: ${reason}` } as NewEvent);
+    this.emit({ type: "state_changed", step: stepId, to: "todo", actor, reason: `reopened: ${reason}`, evidence: `reopened by ${actor}: ${reason}` } );
     return this.step(stepId)!;
   }
 
@@ -781,7 +790,7 @@ export class Ledger extends LedgerView {
     const s = this.step(stepId);
     if (!s) throw new LedgerError(`no such step: ${stepId}`);
     if (s.state !== "waiting") throw new LedgerError(`${stepId} is ${s.state}, not waiting`);
-    this.emit({ type: "state_changed", step: stepId, to: "todo", actor: "program", reason: "the wait is over", evidence } as NewEvent);
+    this.emit({ type: "state_changed", step: stepId, to: "todo", actor: "program", reason: "the wait is over", evidence } );
     return this.step(stepId)!;
   }
 
@@ -789,14 +798,14 @@ export class Ledger extends LedgerView {
   setHold(stepId: string, hold: { text: string; by: string; at: string; event?: string } | undefined, actor: Actor): Step {
     const s = this.step(stepId);
     if (!s) throw new LedgerError(`no such step: ${stepId}`);
-    this.emit({ type: "hold_set", step: stepId, ...(hold ? { hold } : {}), actor } as NewEvent);
+    this.emit({ type: "hold_set", step: stepId, ...(hold ? { hold } : {}), actor } );
     return this.step(stepId)!;
   }
 
   recordQuestion(stepId: string, r: { event?: string; at: string; error?: string }, actor: Actor): void {
     const s = this.step(stepId);
     if (!s) throw new LedgerError(`no such step: ${stepId}`);
-    this.emit({ type: "question_asked", step: stepId, ...(r.event ? { event: r.event } : {}), at: r.at, ...(r.error ? { error: r.error } : {}), actor } as NewEvent);
+    this.emit({ type: "question_asked", step: stepId, ...(r.event ? { event: r.event } : {}), at: r.at, ...(r.error ? { error: r.error } : {}), actor } );
   }
 
   addLink(stepId: string, link: string, actor: Actor): void {

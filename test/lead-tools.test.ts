@@ -1848,3 +1848,39 @@ describe("a step the program settled wrongly can be reopened (#250)", () => {
     await expect(callTool(ctx, "task_update", { step: "p1.1", reopen: "again" })).rejects.toThrow(/not done: nothing to reopen/);
   });
 });
+
+describe("a carried verdict is read through the verdict it carries (#265)", () => {
+  it("a carry at the new head whose origin has the producer line merges", async () => {
+    const ctx = leadCtx({ merges: { merge: async () => "merged" } } as any);
+    const HEAD = "d9e8".repeat(10);
+    const FROM = "c7b6".repeat(10);
+    const gh = ctx.gh as any;
+    gh.prs.set(61, { number: 61, author: "agent-swarm-shinaoka[bot]", labels: [], headSha: HEAD, reviewHeads: [HEAD], base: "main", state: "open" } as any);
+    gh.commits.set(FROM, { sha: FROM, parents: [] });
+    gh.commits.set(HEAD, { sha: HEAD, parents: [FROM] });
+    gh.compares.set(`${FROM}...${HEAD}`, { status: "ahead", files: [{ filename: "README.md", status: "modified", additions: 2, deletions: 0, changes: 2 }] });
+    gh.comments.set(61, [
+      { author: "agent-swarm-shinaoka[bot]", at: "2026-12-24T20:00:00Z", body: `Verdict: APPROVE ${FROM}\nHead reviewed: ${FROM}\n\nReviewed by: evo-w4 (pi-evo): pi/openai/gpt-6.2-sol` },
+      { author: "agent-swarm-shinaoka[bot]", at: "2026-12-24T21:00:00Z", body: `Verdict: APPROVE ${HEAD}\nHead reviewed: ${HEAD}\nCarried from: ${FROM}\nCarry rule: docs-only\n\nCarried by: lead-demo` },
+    ]);
+    const out = String((await callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 61 })).content[0].text);
+    expect(out).toBe("merged");
+  });
+});
+
+describe("a GitHub comment reads the thread first (#261)", () => {
+  it("refuses a question the thread already answered, and posts with force", async () => {
+    const ctx = leadCtx();
+    const gh = ctx.gh as any;
+    gh.comments.set(71, [
+      { author: "agent-swarm-shinaoka[bot]", at: "2026-12-24T10:18:51Z", body: "is an evo2 measurement planned?" },
+      { author: "lingrui96", at: "2026-12-24T10:23:19Z", body: "no, please measure it, but wait for the new head" },
+    ]);
+    const err = await callTool(ctx, "gh", { action: "comment", repo: "org/repo-a", number: 71, body: "do you have a measurement planned?" }).then(() => "", (e: Error) => e.message);
+    expect(err).toMatch(/refused: you commented on org\/repo-a#71/);
+    expect(err).toMatch(/lingrui96 2026-12-24T10:23:19Z: no, please measure it/);
+    expect(err).toMatch(/post it with force=true/);
+    const ok = String((await callTool(ctx, "gh", { action: "comment", repo: "org/repo-a", number: 71, body: "thanks", force: true })).content?.[0]?.text ?? "");
+    expect(ok).toMatch(/^commented/);
+  });
+});

@@ -1023,3 +1023,16 @@ describe("a release binds only the owner confirmation that gates its publish (#2
     expect(l.doneEvidence("p1.1")).toContain("$yes");
   });
 });
+
+describe("a dropped dependency releases its dependents (#266)", () => {
+  it("to=active is accepted once the only dependency is dropped", () => {
+    const l = new Ledger(tmp(), () => T0, { scope: "lead:demo" });
+    l.createPlan({ title: "p", steps: [
+      { key: "a", title: "A", done_when: { type: "tag_exists", repo: "o/r", tag: "v1" } },
+      { key: "b", title: "B", after: ["a"], done_when: { type: "tag_exists", repo: "o/r", tag: "v2" } },
+    ] }, "lead:demo");
+    l.setState("p1.1", "dropped", { actor: "lead:demo", reason: "superseded" });
+    expect(l.isStartable(l.step("p1.2")!)).toBe(true);
+    expect(l.setState("p1.2", "active", { actor: "lead:demo" }).state).toBe("active");
+  });
+});

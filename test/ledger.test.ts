@@ -72,12 +72,15 @@ describe("ledger rules", () => {
     expect(() => l.setState("p1.1", "dropped", { actor: "superagent" })).toThrow("reason");
   });
 
-  it("dropping a step others depend on flags the plan for the owner", () => {
+  it("dropping a step others depend on releases them (#266)", () => {
     const l = mk();
     l.createPlan({ title: "x", steps: [{ title: "A", done_when: merged() }, { title: "B", after: ["1"], done_when: merged() }] }, "superagent");
     l.setState("p1.1", "dropped", { actor: "superagent", reason: "obsolete" });
-    expect(l.plan("p1")!.needs_owner).toContain("p1.2 depend on it");
-    expect(l.isStartable(l.step("p1.2")!)).toBe(false);
+    // #266: a dropped dependency releases its dependent instead of flagging the plan for the owner (the flag blocked every
+    // dependent and left the plan unrecoverable in place).
+    expect(l.plan("p1")!.needs_owner).toBeUndefined();
+    // the plan is not flagged; the dependent starts once its own condition can be met
+    expect(l.setState("p1.2", "active", { actor: "superagent" }).state).toBe("active");
   });
 
   it("dependents become ready once, only when their dependencies are done", () => {

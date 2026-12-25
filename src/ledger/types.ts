@@ -126,6 +126,8 @@ export type LedgerEvent = Base &
     /** Legacy: written by the phase-1 plan-approval rule, which is gone. Read when an old log replays; never written. */
     | { type: "plan_approved"; plan: string }
     | { type: "plan_flagged"; plan: string; reason: string }
+    /** #266: a note about a plan that needs no decision (a dropped dependency released its dependents). */
+    | { type: "plan_note"; plan: string; reason: string }
     | { type: "plan_unflagged"; plan: string }
     /** Phase-1 events carry `owner_of_step` and `detail` instead of `owner` and `notes`; the reducer reads both. */
     | { type: "step_added"; step: Partial<Step> & Pick<Step, "id" | "plan" | "title" | "after" | "done_when"> & { owner_of_step?: string; detail?: string } }
