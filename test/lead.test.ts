@@ -793,3 +793,32 @@ describe("a lead reloads the whole project configuration (#284)", () => {
     f.reg.unregister();
   });
 });
+
+describe("a lead reads the other leads' ledgers (#286)", () => {
+  it("a peer step can be named by on_step and found", async () => {
+    const { LeadDaemon } = await import("../src/lead.js");
+    const { Ledger } = await import("../src/ledger/ledger.js");
+    const { join } = await import("node:path");
+    const { mkdirSync } = await import("node:fs");
+    const f = faux();
+    const dir = configWithLead();
+    // the other lead's memory sits next to this lead's, as in the deployment
+    const root = tmp();
+    for (const id of ["demo", "core"]) {
+      const m = join(root, `lead-${id}`);
+      mkdirSync(join(m, "tasks"), { recursive: true });
+      const l = new Ledger(m, () => new Date("2026-12-26T00:00:00Z"), { scope: `lead:${id}` });
+      l.createPlan({ title: `${id} work`, steps: [{ title: "step", done_when: { type: "tag_exists", repo: "o/r", tag: "v1" } }] }, `lead:${id}`);
+    }
+    (await import("node:fs")).writeFileSync(join(dir, "leads", "core.toml"), LEAD_TOML.replace(/demo/g, "core"));
+    (await import("node:fs")).writeFileSync(join(root, "lead-demo", ".lead"), "demo\n");
+    const d = new LeadDaemon({
+      configDir: dir, lead: "demo", memoryDir: join(root, "lead-demo"), stateDir: tmp(), matrix: new FakeMatrix(),
+      gh: new FakeGh(), resolveModel: () => f.reg.getModel(), log: () => {}, clock: () => new Date("2026-12-26T00:00:00Z"),
+    });
+    const peers = (d as any).ledger.peers();
+    expect(peers.map((p: any) => p.scope)).toContain("lead:core");
+    expect(peers.find((p: any) => p.scope === "lead:core")!.step("p1.1")).toBeTruthy();
+    f.reg.unregister();
+  });
+});

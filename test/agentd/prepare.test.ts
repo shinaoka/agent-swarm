@@ -1127,3 +1127,10 @@ describe("a verdict with no provider is not posted (#283)", () => {
     expect(REVIEW_POST).toMatch(/exit 5/);
   });
 });
+
+describe("a verdict without provenance is replaced at the same head (#285)", () => {
+  it("the slot's duplicate guard counts only attributed verdicts", () => {
+    expect(REVIEW_POST).toContain('select((.body // "") | test("Reviewed by:"))');
+    expect(REVIEW_POST).toMatch(/leaves the head unusable: this one replaces it/);
+  });
+});

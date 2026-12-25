@@ -2260,7 +2260,7 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
               const agent = `lead:${m[2].replace(/^lead-/, "")}`;
               const stepId = m[3];
               const peer = (ctx as any).ledger?.peers?.().find((v: any) => v.scope === agent);
-              if (!peer) throw new Error(`refused: on_step names ${agent}, which is not an agent this run can read (its ledger is not loaded here)`);
+              if (!peer) throw new Error(`refused: on_step names ${agent}, and this run cannot read that ledger. A wait across ledgers needs the other lead's ledger loaded here (the superagent reads every lead's); if it is not available, set the wait with \`waiting_on\` text and an \`until\` time instead — the program cannot wake you for a step it cannot see (#262/#286).`);
               if (!peer.step(stepId)) throw new Error(`refused: ${agent} has no step ${stepId}: a wait names a step that exists (task_query view=flows lists the chains that touch you)`);
               const circle = cycleThrough((ctx as any).ledger, ledger, String(actor).replace(/^lead:/, ""), a.step, agent, stepId);
               if (circle) throw new Error(`refused: this wait would close a cycle — ${circle}. Two agents waiting for each other never move; report it to the superagent (#sir) and let it decide who goes first.`);

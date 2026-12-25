@@ -3,7 +3,8 @@ import { Model, Type } from "@mariozechner/pi-ai";
 import { LoadedConfig, SubagentRole } from "./config.js";
 import { GithubApi, GithubReader } from "./github.js";
 import { Ledger } from "./ledger/ledger.js";
-import { gateVerdictBody, trustedVerdictAuthors, verdictAtHead, verdictKind, verdictKindWord, verdictProvisional } from "./verdicts.js";
+import { gateVerdictBody, sameHead, trustedVerdictAuthors, verdictAtHead, verdictHead, verdictKind, verdictKindWord, verdictProvisional } from "./verdicts.js";
+import { provenanceOf } from "./verdict-provenance.js";
 import { ensureVerdictStatus, verdictStatusProduced } from "./verdict-status.js";
 import { leadIdOf } from "./config.js";
 import { formatProvenance, providerFamily } from "./verdict-provenance.js";
@@ -182,7 +183,16 @@ export class SubagentRunner implements SubagentStarter {
             // a review or a recorded verdict blocks the second one.
             // #276: a verdict can be blocked by the PR's own body/title/labels, which is fixed without a commit: the head
             // cannot move, and without `supersede` the reviewer had to push an empty commit. The lead decides.
+            // #285: a verdict posted by plain `gh` (no `Reviewed by:` line) leaves the head spent — the merge gate cannot use it and
+            // a second verdict is normally refused, so the only repair was a new commit. A verdict **without provenance** is
+            // replaced by this one at the same head; the merge gate then reads an attributed verdict, and no second verdict line
+            // exists (the duplicate check counts attributed verdicts).
+            const existingBody = at?.source === "comment"
+              ? [...comments].reverse().find((c) => c.author === at.by && verdictKind(c.body) && sameHead(verdictHead(c.body) ?? "", head))?.body
+              : undefined;
+            const unattributed = at !== undefined && at.source === "comment" && !!existingBody && !provenanceOf(existingBody);
             if (at && at.source !== "comment" && !p.supersede) throw new Error(`refused: ${a.repo}#${a.pr} already has a verdict at this head (${head.slice(0, 8)}): ${at.by} (${at.source}, ${at.kind}). Posting a second one confuses the merge gate and the author; if the head moved, review the new one — or pass supersede=true when the earlier verdict was blocked by the PR's body, title or labels (nothing in the diff).`);
+            if (unattributed) this.d.log?.(`review_post: the verdict at ${head.slice(0, 8)} has no "Reviewed by:" line (posted with plain gh); this review replaces it with the provenance (#285)`);
             if (at) this.d.log?.(`review_post: a comment verdict by ${at.by} at ${head.slice(0, 8)} is superseded by this review (a comment moves no label, so the merge gate could not otherwise open)`);
           }
           // #212: normalize a non-provisional verdict to the gate's form at the PR's current head (the review is about it).

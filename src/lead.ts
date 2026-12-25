@@ -310,7 +310,9 @@ export class LeadDaemon {
     // deployment, `~/swarm/memory/lead-<id>` in others), which the loader tries in order.
     this.ledger = new Ledger(o.memoryDir, this.clock, {
       scope: `lead:${o.lead}`, kinds: loadKinds(o.configDir),
-      peers: leadLedgers(o.configDir, this.cfg.project.name, {}, o.superagentMemory?.[0], `lead:${o.lead}`),
+      // #286: the anchor is this lead's own memory directory: the other leads live next to it (`~/swarm/memory/lead-<id>`).
+      // `superagentMemory` is empty for a lead (it is the daemon's guard list), so passing it left every peer unreadable.
+      peers: leadLedgers(o.configDir, this.cfg.project.name, {}, o.memoryDir, `lead:${o.lead}`),
     });
     for (const i of this.memory.instructions()) this.ownerEventIds.add(i.event_id);
     // The relays this lead has been told about, across restarts: the room's history is not in its memory, so the record of

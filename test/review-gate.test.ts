@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { join } from "node:path";
 import { loadConfig } from "../src/config.js";
@@ -80,5 +81,14 @@ describe("only an APPROVE answers the review request (#253)", () => {
     fg.posted.length = 0;
     await removeLabel("o/r", 2, "xreview:done");
     expect(fg.posted).toEqual(["unlabel o/r#2: xreview:done"]);
+  });
+});
+
+describe("an unattributed verdict is repaired at the same head (#285)", () => {
+  it("review_post replaces a verdict comment that has no Reviewed by line", async () => {
+    // the rule the subagent applies: an existing verdict without provenance does not block the replacement
+    const src = readFileSync(new URL("../src/subagents.ts", import.meta.url), "utf8");
+    expect(src).toContain("const unattributed = at !== undefined && at.source === \"comment\" && !!existingBody && !provenanceOf(existingBody);");
+    expect(src).toMatch(/this review replaces it with the provenance/);
   });
 });

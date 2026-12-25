@@ -115,7 +115,8 @@ case "$(printf '%s' "$want_model" | tr '[:upper:]' '[:lower:]')" in
         exit 4 ;;
     esac ;;
 esac
-seen_head=$(gh api "repos/$repo/issues/$pr/comments?per_page=100" --jq "[.[] | select((.body // \"\") | test(\"Verdict: \" + \"$verdict\")) | select(.body | test(\"Head reviewed: $short|Head: $short\"))] | length" 2>/dev/null || echo 0)
+# #285: a verdict without a "Reviewed by:" line (posted with plain gh) leaves the head unusable: this one replaces it.
+seen_head=$(gh api "repos/$repo/issues/$pr/comments?per_page=100" --jq "[.[] | select((.body // \"\") | test(\"Verdict: \" + \"$verdict\")) | select(.body | test(\"Head reviewed: $short|Head: $short\")) | select((.body // \"\") | test(\"Reviewed by:\"))] | length" 2>/dev/null || echo 0)
 case "$seen_head" in ''|*[!0-9]*) seen_head=0 ;; esac
 if [ "$seen_head" -gt 0 ]; then
   echo "refused: $repo#$pr already has a $verdict verdict at $short: one verdict per head and kind. A different verdict (a reviewer that changed its mind) supersedes it and is accepted; this one is a duplicate." >&2
