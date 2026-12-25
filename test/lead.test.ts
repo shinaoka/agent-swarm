@@ -631,6 +631,18 @@ describe("the issue scan counts decision steps as tracking their issue (#174)", 
     expect(found.map((x: any) => x.key)).toEqual(["issue:org/repo#8"]);
     f.reg.unregister();
   });
+
+  it("a step whose title carries the bare repository name tracks its issue (#272)", async () => {
+    const f = faux();
+    const gh = new FakeGh();
+    gh.issues.set(2710, issue({ number: 2710, title: "the two title-bar test gaps" }));
+    const { d } = boot(f, { gh });
+    // the title has `koushi-matrix#2710`, no owner prefix and no handle.issue
+    d.ledger.createPlan({ title: "p", steps: [{ title: "Close the two title-bar test gaps of koushi-matrix#2710", done_when: { type: "issue_closed", repo: "org/repo", issue: 2710 } }] }, "lead:demo");
+    const found = await (d as any).ownWork();
+    expect(found.map((x: any) => x.key)).not.toContain("issue:org/repo#2710");
+    f.reg.unregister();
+  });
 });
 
 

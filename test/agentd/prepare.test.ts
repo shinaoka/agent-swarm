@@ -1111,3 +1111,12 @@ describe("a slot of the wrong model posts no verdict (#251)", () => {
     expect(REVIEW_POST).toContain('.agent/kind');
   });
 });
+
+describe("a slot's gh refuses a merge whatever the flag order (#277)", () => {
+  it("matches `pr merge` anywhere in the command line", () => {
+    expect(GH_WRAPPER).toContain(`cmdline=$(printf ' %s' "$@")`);
+    expect(GH_WRAPPER).toMatch(/\\*" pr merge "/);
+    // the whole line is scanned, so a global flag before the subcommand cannot slip past
+    expect(GH_WRAPPER).not.toMatch(/case "\$1 \$2" in\n  "pr merge"\)/);
+  });
+});

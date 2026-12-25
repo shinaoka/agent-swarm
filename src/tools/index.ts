@@ -12,7 +12,7 @@ import { stepKey as keyOfStep } from "../ledger/ledger.js";
 import { GithubApi, checkTag } from "../github.js";
 import { LedgerError, LedgerView } from "../ledger/ledger.js";
 import { cycleThrough } from "../ledger/flows.js";
-import { providerOfKind, reviewProviders } from "../review-rule.js";
+import { canonicalProvider, providerOfKind, reviewProviders } from "../review-rule.js";
 import { closingReferenceMissing } from "../ledger/stall.js";
 import { upstreamRequestMessage } from "../ledger/request.js";
 import { DEFAULT_PRIORITY, describeRequest, formatAnswer, formatCancel, formatRequest } from "../worker-requests.js";
@@ -1137,6 +1137,11 @@ const prMerge = (ctx: LeadContext) =>
             if (when >= PROVENANCE_SINCE && !a.why) {
               throw new Error(`refused: the APPROVE verdict at head ${pr.headSha.slice(0, 8)}${approved.carry ? ` (carried from ${approved.carry.from.slice(0, 8)})` : ""} carries no "Reviewed by:" line, so the program cannot tell which provider produced it: a cross-provider review needs the record the runner writes when a verdict is posted (worker, kind, CLI, provider, model). Ask for a review by a worker (its slot writes the line), or pass "why" when the owner has accepted this one.`);
             }
+          } else if (prov.provider.toLowerCase().includes("deepseek") && !a.why) {
+            // #275: rules/10-work.md, "Two-stage review": a DeepSeek verdict is never a final verdict and never opens a merge.
+            // The cross-provider check accepted it when the implementation's provider was unknown; the reviewer's own name is
+            // enough to refuse.
+            throw new Error(`refused: the APPROVE verdict at head ${pr.headSha.slice(0, 8)} was produced by a DeepSeek worker (${prov.worker ?? "?"}: ${prov.cli}/${prov.provider}/${prov.model}). A DeepSeek verdict is never a final verdict and never opens a merge: ask for a review from GPT, Claude or Gemini, or pass "why" when the owner has accepted it.`);
           } else {
             // The implementation side: the worker that served the step, from the dispatcher's records.
             const records = ctx.workerRecords ? await ctx.workerRecords().catch(() => []) : [];
@@ -1166,7 +1171,7 @@ const prMerge = (ctx: LeadContext) =>
               .filter((k): k is string => typeof k === "string").map(providerOfKind);
             const files = ((await (ctx.gh as any).prFiles?.(a.repo, a.number).catch(() => [])) ?? []).map((f: any) => String(f.filename ?? f));
             const decision = reviewProviders(rule, { repo: a.repo, files, authorProviders });
-            const reviewer = prov.provider;
+            const reviewer = canonicalProvider(prov.provider);
             if (decision.providers.length && !decision.providers.includes(reviewer) && !a.why) {
               throw new Error(`refused: ${a.repo}#${a.number}'s review rule does not accept this reviewer: the review was produced by ${reviewer}, and ${decision.why}${files.length ? ` (${files.length} file(s): ${files.slice(0, 4).join(", ")}${files.length > 4 ? ", …" : ""})` : ""}. Ask for a review from ${decision.providers.join(" or ")}, or pass "why" when the owner has accepted this one.`);
             }
@@ -2242,7 +2247,9 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
             // message that may never be written. The event id is recorded on the step, and the patrol reports a question
             // that never reached #sir (or went unanswered) instead of leaving it silently in the ledger.
             if (s.state === "needs_owner" && s.question && ctx.matrix) {
-              const room = ctx.cfg.project.matrix.ownerRoom;
+              // #274: the question goes where the owner is reading this run (their DM), and #sir is the fallback: a DM the
+              // program cannot write to must not lose the question.
+              const room = (ctx as { dmRoom?: string }).dmRoom ?? ctx.cfg.project.matrix.ownerRoom;
               const body = `lead ${actor.replace(/^lead:/, "")} needs your decision on ${s.id} (${s.plan}): ${s.question}\n\nWhen you answer, the lead records it and moves the step on.`;
               const say = async () => ctx.matrix.send({ roomId: room, body, mentions: [ctx.cfg.project.matrix.ownerId] });
               try {
@@ -2253,8 +2260,17 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
                   // #244: "sender's membership `leave` is not `join`" is the account having lapsed out of the room (403
                   // M_FORBIDDEN). Re-join as ourselves and try once: the question is the point of the step, not the room.
                   if (!/M_FORBIDDEN|membership .*leave|not `join`|not in the room/i.test(String((e as Error).message ?? "")) || !ctx.matrix.rejoin) throw e;
-                  await ctx.matrix.rejoin(room);
-                  sent = await say();
+                  // #274: a DM room the bot cannot write to is not a reason to lose the question: re-join and retry here, then
+                  // fall back to the owner's shared room (#sir), which always takes the program's writes.
+                  try {
+                    await ctx.matrix.rejoin(room);
+                    sent = await say();
+                  } catch (e2) {
+                    const fallback = ctx.cfg.project.matrix.ownerRoom;
+                    if (fallback === room) throw e2;
+                    sent = await ctx.matrix.send({ roomId: fallback, body: `${body}\n\n(this question could not be posted in the conversation it was asked in: ${String((e2 as Error).message).slice(0, 120)})`, mentions: [ctx.cfg.project.matrix.ownerId] });
+                    out.push(`(the direct room refused the question; posted in #sir instead)`);
+                  }
                 }
                 ledger.recordQuestion(s.id, { event: sent.eventId, at: ctx.clock().toISOString() }, actor);
                 out.push(`question posted to the owner (${sent.eventId})`);

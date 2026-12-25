@@ -177,6 +177,15 @@ export function classify(body: string, fromOwner: boolean): { kind: InboundItem[
 /** The own-work listing (open issues, red CI) runs at most this often, and an announced item repeats no sooner than the second. */
 const OWN_WORK_SCAN_MS = 30 * 60_000;
 const OWN_WORK_REANNOUNCE_MS = 24 * 3_600_000;
+/** #272: `owner/repo#N` or a bare `repo#N` in a step's text (the owner prefix is optional in titles). */
+export function namesIssue(text: string, repo: string, n: number): boolean {
+  const name = repo.split("/")[1] ?? repo;
+  const esc = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const full = new RegExp(`${esc(repo)}#${n}(?!\\d)`).test(text);
+  const bare = new RegExp(`(^|[^\\w/.@-])${esc(name)}#${n}(?!\\d)`).test(text);
+  return full || bare;
+}
+
 interface OwnWork { key: string; text: string }
 
 const RETRY_BASE_MS = 5_000;
@@ -485,6 +494,12 @@ export class LeadDaemon {
    * repository, so the listing runs at most every OWN_WORK_SCAN_MS (not every ten-minute tick), and an item already
    * announced is not announced again for OWN_WORK_REANNOUNCE_MS, even if the lead declined to plan it.
    */
+  /** #272: does this text name `owner/repo#N` or the bare `repo#N` (and not a longer repository name)? */
+  private namesIssueOf(s: Step, repo: string, n: number): boolean {
+    const text = `${s.title}\n${s.notes}\n${s.links.join("\n")}\n${JSON.stringify(s.extra ?? {})}`;
+    return namesIssue(text, repo, n);
+  }
+
   private async ownWork(): Promise<OwnWork[]> {
     const now = this.clock().getTime();
     if (now - this.lastOwnScan < OWN_WORK_SCAN_MS) return [];
@@ -496,11 +511,16 @@ export class LeadDaemon {
       try {
         const { issues } = await this.gh.listOpen(repo);
         for (const i of issues) {
-          const ref = `${repo}#${i.number}`;
-          const mention = { test: (t: string) => new RegExp(`${ref.replace(/[^\w#]/g, "\\$&")}(?!\\d)`).test(t) };
+          // #272: the title may carry `#2710` with the bare repository name (no owner), and the step may record the issue in
+          // `extra`. Matching only `owner/repo#N` reported an issue as untracked while a step for it was open and queued.
+          const mention = { test: (t: string) => namesIssue(t, repo, i.number) };
           // #174: a decision step (owner_confirms) tracks its issue by `handle {repo, issue}`, whichever kind it is;
           // looking only at `issue_closed` done_when left such issues "untracked" and repeated them every scan.
-          const has = steps.some((s) => (s.handle?.repo === repo && s.handle?.issue === i.number) || (s.done_when.type === "issue_closed" && s.done_when.repo === repo && s.done_when.issue === i.number) || mention.test(text(s)));
+          // #272: any open step that names the issue — by handle, by condition, or anywhere in its text/extra — is enough.
+          const has = steps.some((s) => (s.handle?.repo === repo && s.handle?.issue === i.number)
+            || (s.done_when.type === "issue_closed" && s.done_when.repo === repo && s.done_when.issue === i.number)
+            || (s.state !== "done" && s.state !== "dropped" && this.namesIssueOf(s, repo, i.number))
+            || mention.test(text(s)));
           if (!has) found.push({ key: `issue:${repo}#${i.number}`, text: `issue ${repo}#${i.number} "${i.title}" ${i.url}` });
         }
       } catch (e) { this.log(`own work: issues of ${repo}: ${(e as Error).message}`); }

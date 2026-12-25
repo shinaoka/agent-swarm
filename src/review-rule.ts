@@ -22,6 +22,19 @@ export interface ReviewRule {
 }
 
 /**
+ * #273: one name per provider in the rule. The pi wrapper is the OpenAI subscription and records `openai-codex`; a rule that
+ * says `openai` must accept it (and the reverse), or the rule can never be met by any worker.
+ */
+export function canonicalProvider(p: string): string {
+  const v = String(p ?? "").toLowerCase();
+  if (v.includes("openai") || v === "codex" || v.includes("gpt")) return "openai";
+  if (v.includes("anthropic") || v.includes("claude")) return "anthropic";
+  if (v.includes("google") || v.includes("gemini") || v.includes("agy") || v.includes("antigravity")) return "google";
+  if (v.includes("deepseek") || v.includes("fireworks")) return "deepseek";
+  return v;
+}
+
+/**
  * The provider a worker kind writes for: the names `[merge.review]` uses (`openai`, `anthropic`, `google`, `deepseek`).
  * A GPT slot is openai, a claude slot anthropic, an agy slot google, a DeepSeek slot deepseek.
  */
@@ -68,8 +81,9 @@ export function reviewClassOf(rule: ReviewRule | undefined, repo: string, files:
 export function reviewProviders(rule: ReviewRule | undefined, o: { repo: string; files: string[]; authorProviders: string[] }): { providers: string[]; why: string; klass?: ReviewClass } {
   if (!rule) return { providers: [], why: "no merge.review rule" };
   const klass = reviewClassOf(rule, o.repo, o.files);
-  const allowed = klass ? klass.providers : rule.defaultProviders;
-  const authors = [...new Set(o.authorProviders.filter(Boolean))];
+  // #273: compare canonical names on both sides (`openai-codex` is `openai`).
+  const allowed = (klass ? klass.providers : rule.defaultProviders).map(canonicalProvider);
+  const authors = [...new Set(o.authorProviders.filter(Boolean).map(canonicalProvider))];
   if (rule.authorProviderMayReview || !authors.length) {
     return { providers: allowed, why: klass ? `the change is ${klass.name} (${allowed.join(", ")})` : `the default rule (${allowed.join(", ")})`, ...(klass ? { klass } : {}) };
   }
@@ -79,10 +93,11 @@ export function reviewProviders(rule: ReviewRule | undefined, o: { repo: string;
   // #252 (owner, 2026-12-25): source code written by GPT may be approved by Claude or Gemini. The fallback therefore applies
   // under the default rule too, when every author is inside the allowed set (the author is the default provider). When the
   // authors span several providers, the remaining set is what is left of the fallback — empty means the owner decides.
+  const fallbackProviders = (rule.fallbackWhenAuthorIsDefault ?? []).map(canonicalProvider);
   const fallback = klass
-    ? (rule.fallbackWhenAuthorIsDefault ?? []).filter((p) => !authors.includes(p))
+    ? fallbackProviders.filter((p) => !authors.includes(p))
     : authors.every((a) => allowed.includes(a))
-      ? (rule.fallbackWhenAuthorIsDefault ?? []).filter((p) => !authors.includes(p))
+      ? fallbackProviders.filter((p) => !authors.includes(p))
       : [];
   return { providers: fallback, why: klass ? `the ${klass.name} providers are all the author's (${authors.join(", ")}); fallback: ${fallback.join(", ") || "none"}` : `the default provider ${authors.join(", ")} wrote it, and it may not review itself (no fallback for a ${"source"} change)`, ...(klass ? { klass } : {}) };
 }

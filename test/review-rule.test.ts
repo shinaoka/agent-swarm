@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { reviewClassOf, reviewProviders, type ReviewRule } from "../src/review-rule.js";
+import { canonicalProvider, reviewClassOf, reviewProviders, type ReviewRule } from "../src/review-rule.js";
 
 const RULE: ReviewRule = {
   authorProviderMayReview: false,
@@ -31,5 +31,20 @@ describe("the review class comes from the changed files (#252)", () => {
     expect(reviewProviders(RULE, { repo: "o/r", files: ["src/x.rs"], authorProviders: [] }).providers).toEqual(["openai"]);
     // two authors from two providers: neither may review
     expect(reviewProviders(RULE, { repo: "o/r", files: ["README.md"], authorProviders: ["openai", "google"] }).providers).toEqual(["anthropic"]);
+  });
+});
+
+describe("provider names are one vocabulary (#273)", () => {
+  it("openai-codex is openai, and a rule naming openai can be met by a pi worker", () => {
+    const rule: ReviewRule = { authorProviderMayReview: false, defaultProviders: ["openai"], fallbackWhenAuthorIsDefault: ["anthropic", "google"], classes: [] };
+    // the GPT wrapper records openai-codex; the reviewer is compared as openai
+    const d = reviewProviders(rule, { repo: "o/r", files: ["src/x.rs"], authorProviders: ["anthropic"] });
+    expect(d.providers).toEqual(["openai"]);
+    expect(canonicalProvider("openai-codex")).toBe("openai");
+    expect(canonicalProvider("openai")).toBe("openai");
+    expect(canonicalProvider("google")).toBe("google");
+    expect(canonicalProvider("gemini")).toBe("google");
+    expect(canonicalProvider("claude")).toBe("anthropic");
+    expect(canonicalProvider("deepseek")).toBe("deepseek");
   });
 });

@@ -297,11 +297,17 @@ if [ "$ANONYMOUS" = 1 ]; then
   esac
   unset GH_TOKEN GITHUB_TOKEN
 fi
-case "$1 $2" in
-  "pr merge")
+# #277: global flags may come before the subcommand (gh --repo o/r pr merge --auto): the check looks at the whole command
+# line, not at the first two words, or a worker merges by putting its repository first.
+# printf, not $*: the PATH search above leaves IFS as a newline, and $* would join with it.
+cmdline=$(printf ' %s' "$@")
+case "$cmdline" in
+  *" pr merge "*|*" pr merge"|*" pr merge --"*)
     audit_merge gh-pr-merge "$@"
     echo "refused: a worker does not merge a PR from its slot: the lead merges with pr_merge after the cross-provider verdict, the required checks and (where the repository requires it) the owner's go-ahead. Reply to the lead in the job thread and let it merge." >&2
     exit 1 ;;
+esac
+case "$1 $2" in
   "pr review")
     for a in "$@"; do
       case "$a" in --approve|-a|--request-changes|-r)

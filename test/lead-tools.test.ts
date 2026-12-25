@@ -1978,3 +1978,36 @@ describe("source written by GPT may be approved by Claude or Gemini (#252, owner
     expect((await callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 91 })).content[0].text).toBe("merged");
   });
 });
+
+describe("a DeepSeek verdict never opens a merge (#275)", () => {
+  it("refuses an APPROVE whose Reviewed by line names a DeepSeek worker", async () => {
+    const ctx = leadCtx({ merges: { merge: async () => "merged" } } as any);
+    const HEAD = "b8b7".repeat(10);
+    const gh = ctx.gh as any;
+    gh.prs.set(101, { number: 101, author: "agent-swarm-shinaoka[bot]", labels: [], headSha: HEAD, reviewHeads: [HEAD], base: "main", state: "open" } as any);
+    gh.comments.set(101, [{ author: "agent-swarm-shinaoka[bot]", at: "2026-12-25T03:00:00Z", body: `Verdict: APPROVE ${HEAD}\nHead reviewed: ${HEAD}\n\nReviewed by: mac-w4 (pi-mac): pi/deepseek/DeepSeek V4.1 Flash (Fireworks 1214)` }]);
+    const out = await callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 101 }).then((r: any) => r.content[0].text, (e: Error) => `THREW: ${e.message}`);
+    expect(out).toMatch(/was produced by a DeepSeek worker/);
+    expect(out).toMatch(/never a final verdict/);
+  });
+});
+
+describe("a needs_owner question falls back to #sir when the direct room refuses (#274)", () => {
+  it("re-joins, then posts in the owner room, and records the event", async () => {
+    const ctx = leadCtx();
+    // the run began in the owner's DM: the question is asked there, and a 403 on it falls back to #sir
+    (ctx as any).dmRoom = "!dm:swarm.shinaoka";
+    ctx.ledger.createPlan({ title: "w", steps: [{ title: "q", kind: "decision", handle: { repo: "org/repo-a", issue: 3 }, done_when: { type: "owner_confirms" } }] }, "lead:demo");
+    let n = 0;
+    const real = (ctx.matrix as any).send.bind(ctx.matrix);
+    (ctx.matrix as any).send = async (m: any) => {
+      n++;
+      if (n <= 2) throw new Error("matrix 403 M_FORBIDDEN (M_FORBIDDEN)");
+      return real(m);
+    };
+    (ctx.matrix as any).rejoin = async () => {};
+    const out = String((await callTool(ctx, "task_update", { step: "p1.1", to: "needs_owner", question: "which scope?" })).content?.[0]?.text ?? "");
+    expect(out).toMatch(/posted in #sir instead/);
+    expect(ctx.ledger.step("p1.1")!.question_event).toBeTruthy();
+  });
+});
