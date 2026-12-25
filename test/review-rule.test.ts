@@ -1,0 +1,30 @@
+import { describe, expect, it } from "vitest";
+import { reviewClassOf, reviewProviders, type ReviewRule } from "../src/review-rule.js";
+
+const RULE: ReviewRule = {
+  authorProviderMayReview: false,
+  defaultProviders: ["openai"],
+  fallbackWhenAuthorIsDefault: ["anthropic", "google"],
+  classes: [{ name: "low-risk", providers: ["openai", "google", "anthropic"], paths: ["docs/**", "**/*.md", "**/tests/**", ".github/workflows/**"], exclude: ["**/release*.yml"] }],
+};
+
+describe("the review class comes from the changed files (#252)", () => {
+  it("documents are low-risk, one source file is not", () => {
+    expect(reviewClassOf(RULE, "o/r", ["README.md", "docs/a.md"])?.name).toBe("low-risk");
+    expect(reviewClassOf(RULE, "o/r", ["src/linalg.rs"])).toBeUndefined();
+    expect(reviewClassOf(RULE, "o/r", ["README.md", "src/linalg.rs"])).toBeUndefined();
+    expect(reviewClassOf(RULE, "o/r", [".github/workflows/release.yml"])).toBeUndefined();
+  });
+
+  it("the author's provider may not review; the fallback applies when it is the allowed one", () => {
+    const docs = reviewProviders(RULE, { repo: "o/r", files: ["README.md"], authorProviders: ["google"] });
+    expect(docs.providers).toEqual(["openai", "anthropic"]);
+    const source = reviewProviders(RULE, { repo: "o/r", files: ["src/x.rs"], authorProviders: ["openai"] });
+    expect(source.providers).toEqual([]);
+    expect(source.why).toMatch(/may not review itself/);
+    // a person's PR: no worker record, the default rule applies
+    expect(reviewProviders(RULE, { repo: "o/r", files: ["src/x.rs"], authorProviders: [] }).providers).toEqual(["openai"]);
+    // two authors from two providers: neither may review
+    expect(reviewProviders(RULE, { repo: "o/r", files: ["README.md"], authorProviders: ["openai", "google"] }).providers).toEqual(["anthropic"]);
+  });
+});

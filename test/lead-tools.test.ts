@@ -1934,3 +1934,30 @@ describe("a relay names an event the owner wrote (#271)", () => {
     expect(matrix.sent).toHaveLength(0);
   });
 });
+
+describe("pr_merge applies the project's review rule (#252)", () => {
+  it("refuses a source change reviewed by the fallback provider, and names the file", async () => {
+    const ctx = leadCtx({ merges: { merge: async () => "merged" } } as any);
+    const HEAD = "f1f2".repeat(10);
+    const gh = ctx.gh as any;
+    gh.prs.set(81, { number: 81, author: "agent-swarm-shinaoka[bot]", labels: [], headSha: HEAD, reviewHeads: [HEAD], base: "main", state: "open" } as any);
+    gh.comments.set(81, [{ author: "agent-swarm-shinaoka[bot]", at: "2026-12-25T01:00:00Z", body: `Verdict: APPROVE ${HEAD}\nHead reviewed: ${HEAD}\n\nReviewed by: evo-w1 (agy-evo): agy/google/Gemini Neon (High)` }]);
+    gh.prFiles = async () => [{ filename: "src/linalg.rs" }];
+    (ctx.cfg.project as any).mergeReview = { authorProviderMayReview: false, defaultProviders: ["openai"], fallbackWhenAuthorIsDefault: ["anthropic", "google"], classes: [] };
+    const out = await callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 81 }).then((r: any) => r.content[0].text, (e: Error) => `THREW: ${e.message}`);
+    expect(out).toMatch(/review rule does not accept this reviewer/);
+    expect(out).toMatch(/produced by google/);
+    expect(out).toMatch(/src\/linalg\.rs/);
+  });
+
+  it("accepts a docs-only change by the same reviewer, and a change by the default provider", async () => {
+    const ctx = leadCtx({ merges: { merge: async () => "merged" } } as any);
+    const HEAD = "f3f4".repeat(10);
+    const gh = ctx.gh as any;
+    gh.prs.set(82, { number: 82, author: "agent-swarm-shinaoka[bot]", labels: [], headSha: HEAD, reviewHeads: [HEAD], base: "main", state: "open" } as any);
+    gh.comments.set(82, [{ author: "agent-swarm-shinaoka[bot]", at: "2026-12-25T01:00:00Z", body: `Verdict: APPROVE ${HEAD}\nHead reviewed: ${HEAD}\n\nReviewed by: evo-w9 (claude-sonnet-evo): claude/anthropic/sonnet` }]);
+    gh.prFiles = async () => [{ filename: "README.md" }];
+    (ctx.cfg.project as any).mergeReview = { authorProviderMayReview: false, defaultProviders: ["openai"], classes: [{ name: "low-risk", providers: ["openai", "google", "anthropic"], paths: ["**/*.md"] }] };
+    expect((await callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 82 })).content[0].text).toBe("merged");
+  });
+});

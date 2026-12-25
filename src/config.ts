@@ -112,6 +112,8 @@ export interface ProjectConfig {
    * `low`. A kind that is not listed uses `reasoningEffort`; a run that holds several kinds takes the highest level.
    */
   reasoningByWake?: Record<string, ReasoningLevel>;
+  /** #252: the project's rule about which provider may give the final review (see `review-rule.ts`). */
+  mergeReview?: import("./review-rule.js").ReviewRule;
   /**
    * Providers that must not be used now, by provider id (`unavailable = ["opencode-go"]`): one whose quota is gone
    * answers 429 whatever the clock says. The owner flips it; a quota error is reported, not silently overridden (2026-12-10).
@@ -411,6 +413,32 @@ export function parseProject(text: string): ProjectConfig {
   const custom = t.models?.custom ? parseCustom(t.models.custom) : undefined;
   // Alternate providers of the same model: the agents pick whichever is off-peak at the time of the run (2026-12-07).
   const alternates = Array.isArray(t.models?.alternate) ? t.models.alternate.map((a: any) => parseCustom(a)) : [];
+  // #252: [merge.review] and its [[merge.review.class]] entries.
+  const mergeReview = (() => {
+    const mr = t.merge?.review;
+    if (mr === undefined) return undefined;
+    if (typeof mr !== "object" || mr === null) throw new Error("config: [merge.review] must be a table");
+    const strList = (v: unknown, what: string): string[] => {
+      if (v === undefined) return [];
+      if (!Array.isArray(v) || v.some((x) => typeof x !== "string" || !x.trim())) throw new Error(`config: ${what} must be a list of strings`);
+      return (v as string[]).map((x) => x.trim());
+    };
+    const klass = Array.isArray((mr as any).class) ? (mr as any).class : [];
+    return {
+      authorProviderMayReview: (mr as any).author_provider_may_review ?? true,
+      defaultProviders: strList((mr as any).default_providers, "merge.review.default_providers"),
+      ...(strList((mr as any).fallback_when_author_is_default, "merge.review.fallback_when_author_is_default").length
+        ? { fallbackWhenAuthorIsDefault: strList((mr as any).fallback_when_author_is_default, "merge.review.fallback_when_author_is_default") } : {}),
+      classes: klass.map((c: any, i: number) => {
+        if (typeof c?.name !== "string" || !c.name.trim()) throw new Error(`config: merge.review.class[${i}] needs a name`);
+        const providers = strList(c.providers, `merge.review.class ${c.name}.providers`);
+        if (!providers.length) throw new Error(`config: merge.review.class ${c.name} needs providers`);
+        const paths = strList(c.paths, `merge.review.class ${c.name}.paths`);
+        if (!paths.length) throw new Error(`config: merge.review.class ${c.name} needs paths`);
+        return { name: c.name.trim(), providers, paths, ...(strList(c.exclude, `merge.review.class ${c.name}.exclude`).length ? { exclude: strList(c.exclude, `merge.review.class ${c.name}.exclude`) } : {}), ...(strList(c.repositories, `merge.review.class ${c.name}.repositories`).length ? { repositories: strList(c.repositories, `merge.review.class ${c.name}.repositories`) } : {}) };
+      }),
+    };
+  })();
   const unavailable = Array.isArray(t.models?.unavailable) ? t.models.unavailable.map((x: any) => { if (typeof x !== "string" || !x.trim()) throw new Error("config: models.unavailable must be provider ids"); return x.trim(); }) : [];
   // #260: the reasoning level per wake kind. An unknown kind or level is refused at load, naming it.
   const reasoningByWake = (() => {
@@ -438,6 +466,7 @@ export function parseProject(text: string): ProjectConfig {
     ...(alternates.length ? { alternates } : {}),
     ...(unavailable.length ? { unavailable } : {}),
     ...(reasoningByWake ? { reasoningByWake } : {}),
+    ...(mergeReview ? { mergeReview } : {}),
     matrix: {
       backend,
       command: m.command ?? "koushi",

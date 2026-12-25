@@ -1,0 +1,70 @@
+import type { ProjectConfig } from "./config.js";
+
+/**
+ * #252: the project's rule about who may give the final review. The class of a PR comes from **the files it changes**, not
+ * from what a verdict says, so a numerical source file cannot pass as a document because the reviewer said "docs only".
+ */
+export interface ReviewClass {
+  name: string;
+  providers: string[];
+  /** Glob patterns: `docs/**`, `**\/*.md`. A file outside every pattern puts the PR in the default rule. */
+  paths: string[];
+  exclude?: string[];
+  repositories?: string[];
+}
+
+export interface ReviewRule {
+  /** When false, the provider that wrote the PR does not review it. */
+  authorProviderMayReview: boolean;
+  defaultProviders: string[];
+  fallbackWhenAuthorIsDefault?: string[];
+  classes: ReviewClass[];
+}
+
+/** A minimal glob: `**` spans directories, `*` stays inside one, a trailing `/**` takes everything under it. */
+function globToRe(g: string): RegExp {
+  let out = "";
+  for (let i = 0; i < g.length; i++) {
+    const c = g[i];
+    if (c === "*") {
+      if (g[i + 1] === "*") { out += ".*"; i++; if (g[i + 1] === "/") i++; } else out += "[^/]*";
+    } else if ("/\\+?^$.()[]{}|".includes(c)) out += `\\${c}`;
+    else out += c;
+  }
+  return new RegExp(`^${out}$`);
+}
+
+const matchesAny = (file: string, patterns: string[] | undefined): boolean => !!patterns?.some((p) => globToRe(p).test(file));
+
+/** Which class a change belongs to: every file must be inside the class's paths (and none of its excludes). */
+export function reviewClassOf(rule: ReviewRule | undefined, repo: string, files: string[]): ReviewClass | undefined {
+  if (!rule || !files.length) return undefined;
+  const repoName = repo.split("/").pop() ?? repo;
+  for (const c of rule.classes) {
+    if (c.repositories?.length && !c.repositories.some((r) => globToRe(r).test(repoName))) continue;
+    const ok = files.every((f) => matchesAny(f, c.paths) && !matchesAny(f, c.exclude));
+    if (ok) return c;
+  }
+  return undefined;
+}
+
+/**
+ * The providers that may review this change. `authorProviders` are the providers of the workers that wrote it; a person's PR
+ * has none, and the default rule applies.
+ */
+export function reviewProviders(rule: ReviewRule | undefined, o: { repo: string; files: string[]; authorProviders: string[] }): { providers: string[]; why: string; klass?: ReviewClass } {
+  if (!rule) return { providers: [], why: "no merge.review rule" };
+  const klass = reviewClassOf(rule, o.repo, o.files);
+  const allowed = klass ? klass.providers : rule.defaultProviders;
+  const authors = [...new Set(o.authorProviders.filter(Boolean))];
+  if (rule.authorProviderMayReview || !authors.length) {
+    return { providers: allowed, why: klass ? `the change is ${klass.name} (${allowed.join(", ")})` : `the default rule (${allowed.join(", ")})`, ...(klass ? { klass } : {}) };
+  }
+  // The author's provider may not review: the others of the allowed set, or the fallback when the author is the default one.
+  const rest = allowed.filter((p) => !authors.includes(p));
+  if (rest.length) return { providers: rest, why: `the author's provider (${authors.join(", ")}) may not review; ${klass ? klass.name : "default"}: ${rest.join(", ")}`, ...(klass ? { klass } : {}) };
+  // The fallback is for a **class** whose providers the author already holds (the author's provider is the default one); a
+  // source change under the default rule has no fallback: only the default provider may review it.
+  const fallback = klass ? (rule.fallbackWhenAuthorIsDefault ?? []).filter((p) => !authors.includes(p)) : [];
+  return { providers: fallback, why: klass ? `the ${klass.name} providers are all the author's (${authors.join(", ")}); fallback: ${fallback.join(", ") || "none"}` : `the default provider ${authors.join(", ")} wrote it, and it may not review itself (no fallback for a ${"source"} change)`, ...(klass ? { klass } : {}) };
+}

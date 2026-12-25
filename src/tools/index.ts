@@ -12,6 +12,7 @@ import { stepKey as keyOfStep } from "../ledger/ledger.js";
 import { GithubApi, checkTag } from "../github.js";
 import { LedgerError, LedgerView } from "../ledger/ledger.js";
 import { cycleThrough } from "../ledger/flows.js";
+import { reviewProviders } from "../review-rule.js";
 import { closingReferenceMissing } from "../ledger/stall.js";
 import { upstreamRequestMessage } from "../ledger/request.js";
 import { DEFAULT_PRIORITY, describeRequest, formatAnswer, formatCancel, formatRequest } from "../worker-requests.js";
@@ -1144,6 +1145,30 @@ const prMerge = (ctx: LeadContext) =>
             const cross = crossProvider(prov, implKind ? { kind: implKind } : undefined);
             if (!cross.ok && !a.why) {
               throw new Error(`refused: ${cross.why}. The verdict's "Reviewed by:" line is the program's record (worker, kind, CLI, provider, model); a review by the implementing provider is not a cross-provider review. Ask for a review by another provider, or pass "why" when the owner has accepted it.`);
+            }
+          }
+        }
+      }
+      // #252: the project's rule about which provider may review what. The class comes from the **changed files at the head**,
+      // the reviewer's provider from the verdict's own record, the author's from the worker records of the steps that wrote it.
+      {
+        const rule = ctx.cfg.project.mergeReview;
+        const approvedForRule = newest?.kind === "approve" ? newest : undefined;
+        if (rule && approvedForRule) {
+          const comment = approvedForRule.source === "comment"
+            ? [...verdictComments].reverse().find((c) => c.author === approvedForRule.by && verdictKind(c.body) && sameHead(verdictHead(c.body) ?? "", pr.headSha))
+            : undefined;
+          const prov = provenanceOf(comment?.body) ?? (approvedForRule.carry ? provenanceOf([...verdictComments].reverse().find((c) => sameHead(verdictHead(c.body) ?? "", approvedForRule.carry!.from))?.body) : undefined);
+          if (prov) {
+            const records = ctx.workerRecords ? await ctx.workerRecords().catch(() => []) : [];
+            const steps = ctx.ledger.steps().filter((x) => (x.handle?.repo === a.repo && x.handle?.pr === a.number) || (x.done_when.type === "pr_merged" && x.done_when.repo === a.repo && x.done_when.pr === a.number));
+            const authorProviders = steps.map((x) => (typeof x.handle?.worker === "string" ? records.find((r) => r.name === x.handle!.worker)?.kind : undefined))
+              .filter((k): k is string => typeof k === "string").map((k) => modelFamily(k).replace(/^pi-/, "").replace(/^claude-/, ""));
+            const files = ((await (ctx.gh as any).prFiles?.(a.repo, a.number).catch(() => [])) ?? []).map((f: any) => String(f.filename ?? f));
+            const decision = reviewProviders(rule, { repo: a.repo, files, authorProviders });
+            const reviewer = prov.provider;
+            if (decision.providers.length && !decision.providers.includes(reviewer) && !a.why) {
+              throw new Error(`refused: ${a.repo}#${a.number}'s review rule does not accept this reviewer: the review was produced by ${reviewer}, and ${decision.why}${files.length ? ` (${files.length} file(s): ${files.slice(0, 4).join(", ")}${files.length > 4 ? ", …" : ""})` : ""}. Ask for a review from ${decision.providers.join(" or ")}, or pass "why" when the owner has accepted this one.`);
             }
           }
         }
