@@ -99,3 +99,17 @@ describe("family_use in dispatch.toml (#269)", () => {
     expect(() => parseDispatch(kind("review"), { home: "/Users/x" })).toThrow(/family_use must be/);
   });
 });
+
+describe("a host-named request picks only that host (#290)", () => {
+  it("hostsNamed finds the host named, and machineOfSlot strips the slot", async () => {
+    const { Daemon } = await import("../src/daemon.js");
+    const d = Object.create(Daemon.prototype) as any;
+    expect(d.hostsNamed("evo slot only; no other host has the key")).toEqual(["evo"]);
+    expect(d.hostsNamed("run it on evo2")).toEqual(["evo2"]);
+    expect(d.hostsNamed("needs minisforum")).toEqual(["minisforum"]);
+    expect(d.hostsNamed("no host named")).toEqual([]);
+    expect(d.machineOfSlot("mac-w9")).toBe("mac");
+    expect(d.machineOfSlot("minisforum-w13")).toBe("minisforum");
+    expect(d.machineOfSlot("evo2-w4")).toBe("evo2");
+  });
+});

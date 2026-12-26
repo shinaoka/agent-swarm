@@ -631,3 +631,15 @@ describe("a free slot clears a stale look-again time (#269)", () => {
     expect(d.requests.get("$r9")!.until).toBeUndefined();
   });
 });
+
+describe("a request that names a host is not filled by another host (#290)", () => {
+  it("refuses a mac worker for an 'evo slot only' request", async () => {
+    const f = faux();
+    const { d, matrix } = boot(f);
+    d.requests.grant("mac-w9", "pi-deepseek-mac");
+    router(f, { parent: [f.call("dispatch_pending", {}), f.call("dispatch_answer", { id: "$r3", outcome: "started", worker: "mac-w9", thread: "$t" }), f.say("done")] });
+    await d.handleMention(arrive(matrix, "$r3", 1000, 5, "evo slot only: read the Slurm jobs", "p1.1", "@lead-a:x", "pi-deepseek"));
+    await d.lanes.idle();
+    expect(d.requests.get("$r3")!.closed).toBeUndefined();
+  });
+});

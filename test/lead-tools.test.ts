@@ -2062,3 +2062,25 @@ describe("a room the account cannot join falls back to #sir (#287)", () => {
     expect(ctx.ledger.step("p1.1")!.question_event).toBeTruthy();
   });
 });
+
+describe("a workspace member can be tagged (#289)", () => {
+  it("reads crates/<crate>/Cargo.toml when the root is a workspace", async () => {
+    const ctx = leadCtx();
+    ctx.ledger.createPlan({ title: "release", steps: [
+      { key: "a", title: "owner approves tlinalg 0.17.1", done_when: { type: "owner_confirms" } },
+      { key: "b", title: "publish", after: ["a"], done_when: { type: "package_published", registry: "crates", name: "tlinalg", version: "0.17.1" } },
+    ] }, "lead:demo");
+    ctx.ledger.setState("p1.1", "done", { actor: "program", evidence: "owner confirmed in $evT" } as any);
+    ctx.ledger.ownerEvents = (id: string) => id === "$evT";
+    ctx.ledger.ownerEventLookup = () => ({ time: "2026-12-26T04:00:00Z", body: "org/repo-a の 0.17.1 をタグしてよい" });
+    (ctx.gh as any).repoFile = async (_r: string, path: string) => {
+      if (path === "Cargo.toml") return '[workspace]\nmembers = ["crates/tlinalg"]\n[workspace.package]\nversion = "0.4.3"\n';
+      if (path === "crates/tlinalg/Cargo.toml") return '[package]\nname = "tlinalg"\nversion = "0.17.1"\n';
+      return undefined;
+    };
+    (ctx.gh as any).prChecks = async () => [];
+    (ctx.gh as any).tagExists = async () => false;
+    const out = String((await callTool(ctx, "gh", { action: "tag", repo: "org/repo-a", tag: "v0.17.1", sha: "abcdef1234567", step: "p1.1" })).content?.[0]?.text ?? "");
+    expect(out).toMatch(/tag v0\.17\.1 created/);
+  });
+});

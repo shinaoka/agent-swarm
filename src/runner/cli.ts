@@ -125,6 +125,9 @@ if (o.cli === "pi") {
   const toolsEntry = resolve(dirname(fileURLToPath(import.meta.url)), "../channel/cli.js");
   const mcpConfig = o.matrixTools ? JSON.stringify({ mcpServers: { matrix: { command: process.execPath, args: [toolsEntry, resolve(o.config)] } } }) : undefined;
   adapter = new ClaudeAdapter({ command: [o.command ?? "claude"], permissionMode: o.mode, allowedTools: o.tools, mcpConfig, extraArgs });
+  // #291: without this the claude slot's provenance file said unknown/unknown/unknown, and every claude verdict was refused by
+  // the merge gate. The model is the name the wrapper passes after `--` (`--model opus`), which is enough to attribute it.
+  provenance = { cli: "claude", model: modelArg(extraArgs) ?? "claude" };
 }
 
 const ac = new AbortController();

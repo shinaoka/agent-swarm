@@ -559,7 +559,27 @@ export class Daemon {
    * kinds whose `family_use` keeps them out: `none` always, `reviews` unless the request is a review, and then they come first.
    * The kind goes with the slot, because the dispatcher refuses a slot under another kind's name (`slot_kind_mismatch`).
    */
-  slotsFor(r: { kind: string; model?: string }, review = false): { slot: string; kind: string }[] {
+  /**
+   * #290: the machines a request's brief names ("evo slot only"). A slot on another host cannot do the work the request
+   * describes (no route to the cluster, no key), so those slots are not candidates.
+   */
+  hostsNamed(brief: string): string[] {
+    const b = String(brief ?? "").toLowerCase();
+    const found = new Set<string>();
+    for (const h of ["evo2", "evo", "minisforum", "mac", "primerose"]) {
+      if (new RegExp(`(^|[^a-z0-9])${h}([^a-z0-9]|$)`).test(b)) found.add(h);
+    }
+    // `evo2` also contains `evo`: a brief naming evo2 accepts only evo2 slots
+    if (found.has("evo2")) found.delete("evo");
+    return [...found];
+  }
+
+  /** The machine a slot runs on, from its name (`evo-w4`, `minisforum-w13`, `mac-w9`). */
+  machineOfSlot(slot: string): string {
+    return slot.replace(/-w\d+$/, "");
+  }
+
+  slotsFor(r: { kind: string; model?: string; brief?: string }, review = false): { slot: string; kind: string }[] {
     const direct = this.cfg.dispatchKinds[r.kind]?.slots;
     if (direct?.length) return direct.map((slot) => ({ slot, kind: r.kind }));
     const wanted = modelFamilyOfHint(r.model) ?? modelFamily(r.kind);
@@ -631,8 +651,14 @@ export class Daemon {
     // #177: the slots come from the kind in `dispatch.toml` (the same list the dispatcher starts), and the worker table only
     // says which of them is busy. Picking the first non-running line of the kind in the table used to name a slot that no
     // kind owns — an old worker's slot, or one only `machines.toml` listed — and the dispatcher refused it `[unknown_slot]`.
-    const family = this.slotsFor(r, this.isReview(r));
-    if (!family.length) return false;
+    const familyAll = this.slotsFor(r, this.isReview(r));
+    // #290: a brief that names a host restricts the candidates to that host; when none is free the request waits for the lane.
+    const hosts = this.hostsNamed(`${r.brief}\n${briefText}`);
+    const family = hosts.length ? familyAll.filter((x) => hosts.includes(this.machineOfSlot(x.slot))) : familyAll;
+    if (!family.length) {
+      if (hosts.length) this.log(`plain grant ${id} left to the lane: the request names ${hosts.join(", ")}, and no slot of that host serves ${r.kind}`);
+      return false;
+    }
     const running = new Set(table.split("\n").map((l) => l.split("\t")).filter((c) => c.length > 2 && c[2] === "running").map((c) => c[0]));
     const pick = family.find((s) => !running.has(s.slot));
     if (!pick) return false;

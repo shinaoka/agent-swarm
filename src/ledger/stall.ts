@@ -160,7 +160,9 @@ async function settleParked(ledger: Ledger, world: World, now: Date, maxDays: nu
         }
         const i = await world.gh.issue(repo, n).catch(() => undefined);
         if (i && i.state === "closed" && !(i as { isPullRequest?: boolean }).isPullRequest) {
-          settled.push(ledger.setState(s.id, "done", { actor: "program", evidence: `${repo}#${n} closed (read at ${now.toISOString()}): the step it parked on is settled in the world` }));
+          // #292: the evidence carries the answer it used (state and whether the close was completed), so a wrong settle can be
+          // told apart from a right one by reading the ledger.
+          settled.push(ledger.setState(s.id, "done", { actor: "program", evidence: `${repo}#${n} closed (state=closed${(i as { completed?: boolean }).completed ? ", completed" : ", not planned"}, read at ${now.toISOString()}): the step it parked on is settled in the world` }));
           continue;
         }
       } catch { /* an unreadable artifact does not settle a step */ }

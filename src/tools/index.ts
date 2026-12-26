@@ -502,7 +502,8 @@ const leadGh = (ctx: LeadContext) =>
       with_body: opt(Type.Boolean({ description: "pr: include the body (clipped to 2000 characters)" })),
       title: opt(Type.String()), kind: opt(Type.String({ description: "issue | pr, for edit and close" })), labels: opt(Type.Array(Type.String())),
       head: opt(Type.String({ description: "pr_create: the branch" })),
-      step: opt(Type.String({ description: "release tag: the ledger step whose owner_confirms is done for this repo and version (the gate on a tag)" })), base: opt(Type.String({ description: "pr_create: the target branch" })), draft: opt(Type.Boolean()), confirm: opt(Type.Boolean({ description: "release_create: true when you mean to publish" })), ref: opt(Type.String({ description: "with action checks: a branch or commit, when the question is about a head rather than a PR" })),
+      step: opt(Type.String({ description: "release tag: the ledger step whose owner_confirms is done for this repo and version (the gate on a tag)" })),
+      crate: opt(Type.String({ description: "release tag: the crate this tag releases, when the repository is a workspace (the version is read from crates/<crate>/Cargo.toml)" })), base: opt(Type.String({ description: "pr_create: the target branch" })), draft: opt(Type.Boolean()), confirm: opt(Type.Boolean({ description: "release_create: true when you mean to publish" })), ref: opt(Type.String({ description: "with action checks: a branch or commit, when the question is about a head rather than a PR" })),
       reason: opt(Type.String({ description: "close of an issue: completed | not planned" })), tag: opt(Type.String()), sha: opt(Type.String()), prerelease: opt(Type.Boolean()),
       assignee: opt(Type.String({ description: "assign: the login to assign the issue to" })),
       why: opt(Type.String({ description: "assign: the owner's reason, when the issue is not ai-ready yet but the owner said to take it" })),
@@ -691,10 +692,26 @@ const leadGh = (ctx: LeadContext) =>
           }
           if (await (ctx.gh as any).tagExists?.(r, tag).catch(() => false)) throw new Error(`refused: ${r} already has tag ${tag}: a tag is not pushed twice (delete it by hand if it was wrong)`);
           // The manifest at the commit must already say this version, or the tag points at a release that is not there.
-          const manifest = await repoReadOf(ctx)?.(r, "Cargo.toml", sha).catch(() => undefined);
+          // #289: in a workspace the root manifest carries `workspace.package.version` for the *unpublished* members, and the
+          // publishable version lives in `crates/<crate>/Cargo.toml`. Read the member the release names (a `crate` argument, or
+          // the plan's publish step at this version); fall back to the root and say which manifest was read.
+          const crateName = a.crate ?? (() => {
+            const planSteps = ctx.ledger.steps({ plan: st.plan });
+            const pub = planSteps.find((x) => x.done_when.type === "package_published" && (x.done_when as { version?: string }).version === version);
+            return pub && pub.done_when.type === "package_published" ? pub.done_when.name : undefined;
+          })();
+          const readManifest = async (path: string) => (await repoReadOf(ctx)?.(r, path, sha).catch(() => undefined));
+          let manifestPath = "Cargo.toml";
+          let manifest = await readManifest(manifestPath);
+          if (crateName && typeof manifest === "string" && /^\[workspace\]/m.test(manifest)) {
+            for (const candidate of [`crates/${crateName}/Cargo.toml`, `${crateName}/Cargo.toml`]) {
+              const t = await readManifest(candidate);
+              if (typeof t === "string") { manifest = t; manifestPath = candidate; break; }
+            }
+          }
           const manifestVersion = typeof manifest === "string" ? /^version\s*=\s*"([^"]+)"/m.exec(manifest)?.[1] : undefined;
           if (manifestVersion && manifestVersion !== version) {
-            throw new Error(`refused: ${r} at ${sha.slice(0, 8)} has version ${manifestVersion} in Cargo.toml, and the tag is ${tag}: the tag would point at a release that does not exist (merge the version PR first)`);
+            throw new Error(`refused: ${r} at ${sha.slice(0, 8)} has version ${manifestVersion} in ${manifestPath}, and the tag is ${tag}: the tag would point at a release that does not exist (merge the version PR first)`);
           }
           const checks = await ctx.gh.prChecks?.(r, sha).catch(() => []) ?? [];
           const bad = checks.filter((c) => c.bucket !== "pass");
@@ -2665,6 +2682,12 @@ export function dispatchTools(ctx: Pick<ToolContext, "cfg" | "matrix" | "threadL
           const got = startedKind ? modelFamily(startedKind) : wanted;
           if (startedKind && wanted && got !== wanted) {
             throw new Error(`refused: request ${r.id} asked for a ${r.kind} worker (${wanted}), and ${a.worker} is a ${startedKind} slot (${got}): the model is not interchangeable. Say "waiting" until a ${wanted} slot is free, or refuse; do not start a different model for this request.`);
+          }
+          // #290: a brief that names a host ("evo slot only") cannot be served by another host's worker.
+          const briefHosts = ["evo2", "evo", "minisforum", "mac", "primerose"].filter((h) => new RegExp(`(^|[^a-z0-9])${h}([^a-z0-9]|$)`).test(String(r.brief ?? "").toLowerCase()));
+          const workerHost = startedKind.replace(/-w\d+$/, "");
+          if (briefHosts.length && !briefHosts.includes(workerHost) && !(briefHosts.includes("evo") && workerHost === "evo2")) {
+            throw new Error(`refused: request ${r.id} asks for a slot on ${briefHosts.join(", ")}, and ${a.worker} is on ${workerHost}: that machine cannot reach what the request describes. Answer "waiting" (naming the host) until a ${briefHosts.join("/")} slot is free.`);
           }
           const kindNote = startedKind ? ` (kind ${startedKind}, model ${modelFamily(startedKind)})` : "";
           // The thread's id goes in the answer: without it the lead has no address for the thread the dispatcher opened (#53).

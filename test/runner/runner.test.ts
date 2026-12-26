@@ -387,3 +387,10 @@ describe("token-shaped strings are redacted in what the runner writes (#227)", (
     expect(logs.join("\n")).toContain("syt_[redacted]");
   });
 });
+
+describe("a claude slot records its provenance (#291)", () => {
+  it("cli.ts sets cli and model for the claude branch", () => {
+    const src = readFileSync(new URL("../../src/runner/cli.ts", import.meta.url), "utf8");
+    expect(src).toContain('provenance = { cli: "claude", model: modelArg(extraArgs) ?? "claude" }');
+  });
+});
