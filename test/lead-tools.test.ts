@@ -2131,3 +2131,19 @@ describe("a conflicting PR is refused before anything is armed (#293)", () => {
     expect(merged).toBe(0); // the merge port was never called, so nothing could be armed
   });
 });
+
+describe("a question that cannot be delivered is reported to the lead's room (#294)", () => {
+  it("posts the question and the error in the work room for the superagent to relay", async () => {
+    const ctx = leadCtx();
+    (ctx as any).workRoom = "!work:swarm.shinaoka";
+    ctx.ledger.createPlan({ title: "w", steps: [{ title: "q", kind: "decision", handle: { repo: "org/repo-a", issue: 3 }, done_when: { type: "owner_confirms" } }] }, "lead:demo");
+    (ctx.matrix as any).send = async (m: any) => {
+      if (m.roomId === "!work:swarm.shinaoka") return { eventId: "$reported" };
+      throw new Error("matrix 403 M_FORBIDDEN (M_FORBIDDEN)");
+    };
+    const out = String((await callTool(ctx, "task_update", { step: "p1.1", to: "needs_owner", question: "which scope?" })).content?.[0]?.text ?? "");
+    expect(out).toMatch(/question NOT posted/);
+    expect(out).toMatch(/reported in your work room/);
+    expect(ctx.ledger.step("p1.1")!.question_event).toBeUndefined();
+  });
+});

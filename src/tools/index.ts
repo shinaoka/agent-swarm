@@ -2345,6 +2345,17 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
               } catch (e) {
                 const why = (e as Error).message.slice(0, 200);
                 ledger.recordQuestion(s.id, { at: ctx.clock().toISOString(), error: why }, actor);
+                // #294: when the owner's room refuses the question, it must not stay invisible: post it in the lead's own work
+                // room, mentioning the superagent, so one of them can carry it. The step keeps the error either way.
+                try {
+                  const fallbackRoom = (ctx as { workRoom?: string }).workRoom ?? ctx.cfg.project.matrix.workRoom;
+                  if (fallbackRoom && ctx.matrix) {
+                    await ctx.matrix.send({ roomId: fallbackRoom, body: `Owner question could not be delivered (${why}) — ${actor.replace(/^lead:/, "")} ${s.id}: ${s.question}
+
+The superagent should relay it in #sir.`, mentions: ["@superagent:swarm.shinaoka"] });
+                    out.push("(the question was reported in your work room for the superagent to relay)");
+                  }
+                } catch { /* the report is best effort: the ledger error stands */ }
                 out.push(`question NOT posted (${why}): the owner has not seen it`);
               }
             }
