@@ -717,6 +717,37 @@ describe("the merge gate reads the repository's verdict check (#81)", () => {
   });
 });
 
+describe("the repository's check where the project names whose verdicts count (#189)", () => {
+  const HEAD = "d9260c1dac28d9e8c5465840ac474f6adb7e4d72";
+  const setup = () => {
+    const merged: any[] = [];
+    const ctx = leadCtx({ merges: { merge: async (a: any) => { merged.push(a); return "merged"; } } });
+    (ctx.cfg.project.github as any).bot = "demo-swarm";
+    const gh = ctx.gh as unknown as FakeGh;
+    (gh as any).prChecks = async () => [{ name: "verdict at head", bucket: "pass", state: "SUCCESS", link: "" }];
+    (gh as any).protection = async () => ({ requiredChecks: ["verdict at head"], requiredApprovals: 0, conversationResolution: false });
+    (gh as any).issueKind = async () => "pr";
+    const reviews = [{ author: "colleague", commit: HEAD, state: "COMMENTED", body: `Verdict: APPROVE ${HEAD}`, at: "2026-12-26T11:03:00Z" }];
+    gh.prs.set(130, { number: 130, author: "demo-swarm[bot]", labels: ["xreview:done"], headSha: HEAD, reviewHeads: [HEAD], reviews } as any);
+    return { ctx, gh, merged };
+  };
+
+  it("does not merge on the green check alone, and says why", async () => {
+    const { ctx, merged } = setup();
+    const no = await callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 130 }).catch((e: Error) => e.message);
+    expect(String(no)).toMatch(/has no APPROVE verdict at its current head/);
+    expect(String(no)).toMatch(/not the swarm's own/);
+    expect(merged).toEqual([]);
+  });
+
+  it("merges with a verdict of the project's own reviewer, at the head that was checked", async () => {
+    const { ctx, gh, merged } = setup();
+    gh.comments.set(130, [{ author: "demo-swarm[bot]", at: "2026-12-26T11:10:00Z", body: `Verdict: APPROVE ${HEAD}\nReviewed by: evo-w1 (agy-evo): agy/google/gemini` }]);
+    expect((await callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 130 })).content[0].text).toBe("merged");
+    expect(merged).toEqual([{ repo: "org/repo-a", pr: 130, head: HEAD }]);
+  });
+});
+
 describe("an owner-authored PR (#80)", () => {
   it("takes the verdict comment at the head plus xreview:done as the approval no agent can give", async () => {
     const ctx = leadCtx({ merges: { merge: async () => "merged" } });

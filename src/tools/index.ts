@@ -1134,7 +1134,9 @@ const prMerge = (ctx: LeadContext) =>
       // with only provisional verdicts at the head, the check's pass is not an approval.
       const provisionalAtHead = verdictComments.some((c) => { const h = verdictHead(c.body); return !!h && sameHead(h, pr.headSha) && verdictProvisional(c.body); })
         || (pr.reviews ?? []).some((r: any) => !!r.commit && sameHead(String(r.commit).toLowerCase(), pr.headSha) && verdictProvisional(String(r.body ?? "")));
-      const approvedAtHead = rejectedAtHead ? false : (newest?.kind === "approve" || (!newest && !provisionalAtHead && vCheck?.state === "pass"));
+      // The repository's check passes on the verdict of anyone with write access, whatever produced it. Where the project
+      // names whose verdicts count (#189), the check alone is therefore not an approval; a verdict of theirs is needed.
+      const approvedAtHead = rejectedAtHead ? false : (newest?.kind === "approve" || (!newest && !provisionalAtHead && !vTrusted && vCheck?.state === "pass"));
       // A PR the owner's own account authored cannot carry an approving review from anyone: every agent authenticates as
       // that login, and GitHub refuses an approval on your own PR. The verdict comment at the head carries the approval
       // there, and a refusal says so instead of asking for something no agent can produce (#80).
@@ -1229,14 +1231,14 @@ const prMerge = (ctx: LeadContext) =>
         const reqApprovals = prot?.requiredApprovals ?? 0;
         const said = [
           ownerAuthored ? "the author is the project's owner account, which no agent can approve (GitHub refuses a review on your own PR): a Verdict: APPROVE comment naming this head is the approval here" : "the PR is not the owner's own, so an APPROVE at the head is expected",
-          vCheck ? `the verdict at head check is ${vCheck.state}` : `no verdict at head check runs here`,
+          vCheck ? `the verdict at head check is ${vCheck.state}${vTrusted && vCheck.state === "pass" ? ", from a verdict that is not the swarm's own: it does not open this merge" : ""}` : `no verdict at head check runs here`,
           `${verdictComments.length} comment(s) read, ${atHead ? `one is a verdict (${atHead.by}, ${atHead.kind})` : "none is a verdict naming this head: " + (verdictComments.length ? verdictComments.slice(-4).map((c) => `${c.author} ${c.at}: ${JSON.stringify((c.body ?? "").split("\n").slice(0, 2).join(" / ").slice(0, 80))}`).join("; ") : "no comment was returned")}`,
           reqApprovals > 0 ? `${reqApprovals} approving review(s) required, ${pr.reviews?.length ?? 0} review(s) present` : "no approving review is required",
         ];
         throw new Error(`refused: ${a.repo}#${a.number} has no APPROVE verdict at its current head (${pr.headSha.slice(0, 8)}): ${said.join("; ")}. The verdict is a comment with "Verdict: APPROVE" and the head it reviewed, or the repository's verdict check passing. A review that is still running has not judged this head — wait for its verdict, or pass "why" when the owner has said to merge anyway.`);
       }
       }
-      const merged = await ctx.merges.merge({ repo: a.repo, pr: a.number });
+      const merged = await ctx.merges.merge({ repo: a.repo, pr: a.number, ...(pr?.headSha ? { head: pr.headSha } : {}) });
       ctx.auditMerge?.({ ...audit, result: "merged" });
       // #223: "queued for auto-merge" is not "done": the verdict at the head is on record, but the repository's required
       // `verdict at head` status may still be red (the xreview-labels run failed). Check it, refresh once, and report a

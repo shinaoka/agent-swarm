@@ -140,9 +140,16 @@ export interface GithubMerger {
   /** The repository's default merge method, as GitHub reports it for the caller. */
   defaultMergeMethod(repo: string): Promise<MergeMethod>;
   /** `gh pr merge` with `method`. GitHub's refusal is thrown with its own text (it names the missing check or review). */
-  mergePr(repo: string, n: number, method: MergeMethod): Promise<{ queued: boolean; why?: string } | void>;
+  mergePr(repo: string, n: number, method: MergeMethod, o?: MergeOptions): Promise<{ queued: boolean; why?: string } | void>;
 }
 export type MergeMethod = "merge" | "squash" | "rebase";
+
+export interface MergeOptions {
+  /** The head that was checked: GitHub refuses the merge when the PR has another one. */
+  head?: string;
+  /** Whether auto-merge may be armed when a branch policy says "not yet" (#293). */
+  auto?: boolean;
+}
 
 /** Where a login stands relative to a repository; `outside` is the only class that asks the owner (issue #64). */
 export interface ContributorClass {
@@ -740,8 +747,10 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
     if (!m) throw new Error(`could not read the merge method of ${repo}`);
     return m;
   }
-  async mergePr(repo: string, n: number, method: MergeMethod) {
-    try { await this.gh(["pr", "merge", String(n), "-R", checkRepo(repo), `--${method}`]); }
+  async mergePr(repo: string, n: number, method: MergeMethod, o: MergeOptions = {}) {
+    // The merge is bound to the head that was checked: a push between the check and the merge makes GitHub refuse it.
+    const atHead = o.head ? ["--match-head-commit", o.head] : [];
+    try { await this.gh(["pr", "merge", String(n), "-R", checkRepo(repo), `--${method}`, ...atHead]); }
     catch (e: any) {
       const why = String(e?.stderr ?? "").trim() || e.message;
       // The repository's default method can be refused for a head it cannot take (a branch carrying a merge commit cannot be
@@ -749,16 +758,18 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
       if (/can't be rebased|not mergeable|merge method.*not allowed/i.test(why)) {
         for (const other of ["squash", "merge"] as MergeMethod[]) {
           if (other === method) continue;
-          try { await this.gh(["pr", "merge", String(n), "-R", checkRepo(repo), `--${other}`]); return { queued: false, method: other }; }
+          try { await this.gh(["pr", "merge", String(n), "-R", checkRepo(repo), `--${other}`, ...atHead]); return { queued: false, method: other }; }
           catch { /* try the next method */ }
         }
       }
       // A merge refused by a branch policy is often just "not yet" (a check re-running, a rule about to be satisfied):
       // GitHub's auto-merge waits for it and merges without anyone watching. Enabling it is the honest answer to a
       // refusal that may clear by itself (2026-12-06: tenferro-rs#2964 sat blocked with every check green).
-      if (/base branch policy prohibits the merge|not mergeable/i.test(why)) {
+      // Auto-merge stays armed when the head moves (#293), so the caller allows it only where a new head closes the merge
+      // again, and it is never armed for a conflict: resolving one always makes a new head.
+      if (o.auto && /base branch policy prohibits the merge/i.test(why) && !/conflict/i.test(why)) {
         try {
-          await this.gh(["pr", "merge", String(n), "-R", checkRepo(repo), `--${method}`, "--auto"]);
+          await this.gh(["pr", "merge", String(n), "-R", checkRepo(repo), `--${method}`, "--auto", ...atHead]);
           return { queued: true, why };
         } catch { /* auto-merge refused too: the refusal below is the answer */ }
       }
@@ -767,8 +778,9 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
       // "the base branch policy prohibits the merge" and nothing named, all listed requirements met).
       let detail = "";
       try {
-        const j = (await this.apiJson(`repos/${checkRepo(repo)}/pulls/${n}/merge`, { method: "PUT", body: { merge_method: method } })) as any;
-        if (j && typeof j === "object" && !j.merged) detail = String(j.message ?? "");
+        const j = (await this.apiJson(`repos/${checkRepo(repo)}/pulls/${n}/merge`, { method: "PUT", body: { merge_method: method, ...(o.head ? { sha: o.head } : {}) } })) as any;
+        if (j && typeof j === "object" && j.merged === true) return { queued: false };
+        if (j && typeof j === "object") detail = String(j.message ?? "");
       } catch (e2: any) {
         const m = String(e2?.stderr ?? e2?.message ?? "").trim();
         if (m) detail = m;

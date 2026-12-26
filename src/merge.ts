@@ -1,5 +1,6 @@
 import { GithubApi, GithubMerger, GithubReader } from "./github.js";
 import { MergePort } from "./tools/context.js";
+import { VERDICT_CHECK } from "./verdicts.js";
 
 /**
  * `pr_merge`. The framework owns one rule here: the repository is one of the lead's own (upstream is a framework
@@ -10,19 +11,24 @@ export class OwnRepoMerger implements MergePort {
   /** `onMerged` records the merge (the lead's ledger does): a merge made elsewhere can then be told apart (#101). */
   constructor(private d: { repos: string[]; gh: GithubMerger & Partial<GithubApi & GithubReader>; onMerged?: (m: { repo: string; pr: number; head: string; mergeCommit?: string; method?: string }) => void }) {}
 
-  async merge(a: { repo: string; pr: number }): Promise<string> {
+  async merge(a: { repo: string; pr: number; head?: string }): Promise<string> {
     if (!this.d.repos.includes(a.repo)) throw new Error(`refused: ${a.repo} is not one of your own repositories; only those can be merged`);
     const method = await this.d.gh.defaultMergeMethod(a.repo);
+    // Auto-merge outlives the head it was armed for (#293). It is safe only where the branch requires the verdict at the
+    // head: a new head then has none and GitHub waits. Where that is not required, or cannot be read, nothing is armed.
+    const policy = await (this.d.gh as any).protection?.(a.repo).catch(() => undefined);
+    const auto = ((policy?.requiredChecks ?? []) as string[]).some((c) => VERDICT_CHECK.test(c));
     let r;
     try {
-      r = await this.d.gh.mergePr(a.repo, a.pr, method);
+      r = await this.d.gh.mergePr(a.repo, a.pr, method, { ...(a.head ? { head: a.head } : {}), auto });
     } catch (e) {
       // "base branch policy prohibits the merge" names nothing. GitHub stays the authority, but a refusal an agent cannot
       // attribute costs a run and a round trip: say which required context is red, pending or absent at this head (#68).
       const why = (e as Error).message ?? "";
       if (!/base branch policy|not mergeable|prohibits the merge/i.test(why)) throw e;
       const detail = await this.explainBlock(a.repo, a.pr).catch(() => "");
-      throw new Error(detail ? `${why}\n\nWhich requirement blocks (read from the branch's protection and the head's checks):\n${detail}` : why);
+      const next = "\n\nNothing was armed: when the requirement is met, call pr_merge again.";
+      throw new Error((detail ? `${why}\n\nWhich requirement blocks (read from the branch's protection and the head's checks):\n${detail}` : why) + next);
     }
     if (r && (r as any).method) return `merged ${a.repo}#${a.pr} by ${(r as any).method} (the repository's default method, ${method}, was refused)`;
     if (r && (r as any).queued) return `queued ${a.repo}#${a.pr} for auto-merge (${method}): the branch policy refuses the merge now, and GitHub merges it when the last requirement is met. The refusal said: ${(r as any).why.split("\n")[0]}`;
