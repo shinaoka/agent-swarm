@@ -104,9 +104,15 @@ describe("a host-named request picks only that host (#290)", () => {
   it("hostsNamed finds the host named, and machineOfSlot strips the slot", async () => {
     const { Daemon } = await import("../src/daemon.js");
     const d = Object.create(Daemon.prototype) as any;
+    // #296: only an explicit host request counts, and only for a host that has slots
+    d.cfg = { dispatchKinds: { "pi-evo": { slots: ["evo-w8"] }, "pi-deepseek-mac": { slots: ["mac-w9"] } } };
     expect(d.hostsNamed("evo slot only; no other host has the key")).toEqual(["evo"]);
-    expect(d.hostsNamed("run it on evo2")).toEqual(["evo2"]);
-    expect(d.hostsNamed("needs minisforum")).toEqual(["minisforum"]);
+    expect(d.hostsNamed("slot on evo")).toEqual(["evo"]);
+    // a bare mention is not a placement constraint (#296)
+    expect(d.hostsNamed("run it on evo")).toEqual([]);
+    // a mention of evo2 (reached over ssh, no slot of its own) is not a placement constraint
+    expect(d.hostsNamed("one cell per sbatch job on evo2")).toEqual([]);
+    expect(d.hostsNamed("needs minisforum")).toEqual([]);
     expect(d.hostsNamed("no host named")).toEqual([]);
     expect(d.machineOfSlot("mac-w9")).toBe("mac");
     expect(d.machineOfSlot("minisforum-w13")).toBe("minisforum");

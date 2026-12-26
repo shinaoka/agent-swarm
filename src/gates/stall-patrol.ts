@@ -23,7 +23,7 @@ import { VERDICT_CHECK as VERDICT_STATUS_NAME } from "../verdicts.js";
 export interface StallFinding {
   key: string;
   repo: string;
-  kind: "green-unmerged" | "untouched-ai-ready" | "conflict" | "red" | "draft-idle" | "merged-no-verdict" | "merged-no-pr-merge" | "verdict-status";
+  kind: "green-held" | "green-unmerged" | "untouched-ai-ready" | "conflict" | "red" | "draft-idle" | "merged-no-verdict" | "merged-no-pr-merge" | "verdict-status";
   number: number;
   ageHours: number;
   title: string;
@@ -95,6 +95,8 @@ type OpenGh = Pick<GithubApi, "listOpen"> & {
   issueComments?: (repo: string, n: number) => Promise<Array<{ author: string; at: string; body: string }>>;
   commitStatuses?: (repo: string, ref: string) => Promise<Array<{ name: string; state: string; bucket: string }>>;
   pr?: (repo: string, n: number) => Promise<{ reviews?: Array<{ author: string; state?: string; commit?: string; at?: string; body?: string }> }>;
+  /** #297: the PRs whose step carries an owner hold (`repo#N`), with the hold's text: a held PR is not "mergeable now". */
+  held?: () => Map<string, string>;
   /** #248: whether the repository produces the `verdict at head` status (a workflow file is the producer's source). */
   repoFile?: (repo: string, path: string, ref: string) => Promise<string>;
   comment?: (repo: string, n: number, body: string) => Promise<void>;
@@ -253,7 +255,13 @@ export async function findStalls(gh: OpenGh, repos: string[], o: StallOptions = 
         }
       }
       if (!p.draft && p.checks === "success" && verdicted && age >= th.greenHours) {
+        // #297: green and verdicted is not enough when the step that owns the PR carries an owner hold: report it as held.
+        const hold = gh.held?.().get(`${repo}#${p.number}`);
+        if (hold) {
+          out.push({ key: `held:${repo}#${p.number}`, repo, kind: "green-held", number: p.number, ageHours: age, title: p.title, action: `held by the owner: "${hold.slice(0, 120)}" — do not merge, and do not withdraw the hold; the owner releases it (task_update release_hold) — ${label}` });
+        } else {
         out.push({ key: `green:${repo}#${p.number}`, repo, kind: "green-unmerged", number: p.number, ageHours: age, title: p.title, action: `merge it (the lead with pr_merge; an outside contributor's PR is the owner's) — ${label}` });
+        }
       }
       if (!p.draft && p.mergeable === "CONFLICTING" && age >= th.conflictHours) {
         out.push({ key: `conflict:${repo}#${p.number}`, repo, kind: "conflict", number: p.number, ageHours: age, title: p.title, action: "rebase it on the base branch (a conflicting PR cannot be merged) — " + label });

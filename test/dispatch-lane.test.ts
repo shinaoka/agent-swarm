@@ -636,6 +636,7 @@ describe("a request that names a host is not filled by another host (#290)", () 
   it("refuses a mac worker for an 'evo slot only' request", async () => {
     const f = faux();
     const { d, matrix } = boot(f);
+    (d as any).cfg.dispatchKinds = { ...(d as any).cfg.dispatchKinds, "pi-deepseek-evo": { slots: ["evo-w8"] } };
     d.requests.grant("mac-w9", "pi-deepseek-mac");
     router(f, { parent: [f.call("dispatch_pending", {}), f.call("dispatch_answer", { id: "$r3", outcome: "started", worker: "mac-w9", thread: "$t" }), f.say("done")] });
     await d.handleMention(arrive(matrix, "$r3", 1000, 5, "evo slot only: read the Slurm jobs", "p1.1", "@lead-a:x", "pi-deepseek"));

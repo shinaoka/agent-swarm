@@ -25,6 +25,8 @@ export interface GateRunnerOptions {
   verdictAuthors?: (repo: string) => string[] | undefined;
   /** #188: whether pr_merge recorded this merged PR (merge-audit.jsonl, read by the daemon). */
   mergeAudit?: (repo: string, pr: number) => boolean;
+  /** #297: the PRs whose step carries an owner hold (`repo#N` → the hold's text). */
+  heldPrs?: () => Map<string, string>;
   /** The agent's memory: where `script:<name>` scripts are. */
   memory?: Memory;
   clock?: Clock;
@@ -79,6 +81,7 @@ export function makeGateRunner(configDir: string, gh: GithubApi & Partial<Pick<G
           readSeen: () => { try { return JSON.parse(readFileSync(o.memory!.path("gates/stall-patrol.json"), "utf8")) as Record<string, string>; } catch { return {}; } },
           writeSeen: (next) => { try { const p = o.memory!.path("gates/stall-patrol.json"); mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, JSON.stringify(next, null, 2) + "\n"); } catch { /* the next patrol reports again */ } },
           ...(o.verdictAuthors ? { verdictAuthors: o.verdictAuthors } : {}),
+          ...(o.heldPrs ? { held: o.heldPrs } : {}),
           ...(o.mergeAudit ? { mergeAudit: o.mergeAudit } : {}),
         })
           : ref.name === "github-patrol" ? githubPatrol(ref.args, gh, o.members ?? [])

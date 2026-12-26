@@ -141,6 +141,9 @@ export interface GithubMerger {
   defaultMergeMethod(repo: string): Promise<MergeMethod>;
   /** `gh pr merge` with `method`. GitHub's refusal is thrown with its own text (it names the missing check or review). */
   mergePr(repo: string, n: number, method: MergeMethod, o?: MergeOptions): Promise<{ queued: boolean; why?: string } | void>;
+  /** #293: whether auto-merge is armed on this PR, and the way to disarm it (GraphQL; a REST merge has no such switch). */
+  autoMerge?(repo: string, n: number): Promise<{ armed: boolean; head?: string; method?: string }>;
+  disableAutoMerge?(repo: string, n: number): Promise<boolean>;
 }
 export type MergeMethod = "merge" | "squash" | "rebase";
 
@@ -747,6 +750,25 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
     if (!m) throw new Error(`could not read the merge method of ${repo}`);
     return m;
   }
+  /** #293: `autoMergeRequest` is only visible in GraphQL; nothing in the swarm could read it before. */
+  async autoMerge(repo: string, n: number): Promise<{ armed: boolean; head?: string; method?: string }> {
+    const j = (await this.graphqlJson(`query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){autoMergeRequest{enabledAt mergeMethod} headRefOid}}}`, { owner: repo.split("/")[0], name: repo.split("/")[1], number: String(n) })) as any;
+    const req = j?.data?.repository?.pullRequest;
+    return { armed: !!req?.autoMergeRequest, ...(req?.headRefOid ? { head: String(req.headRefOid) } : {}), ...(req?.autoMergeRequest?.mergeMethod ? { method: String(req.autoMergeRequest.mergeMethod) } : {}) };
+  }
+
+  async disableAutoMerge(repo: string, n: number): Promise<boolean> {
+    const j = (await this.graphqlJson(`mutation($id:ID!){disablePullRequestAutoMerge(input:{pullRequestId:$id}){clientMutationId}}`, { id: await this.prNodeId(repo, n) })) as any;
+    return !!j?.data?.disablePullRequestAutoMerge;
+  }
+
+  private async prNodeId(repo: string, n: number): Promise<string> {
+    const j = (await this.graphqlJson(`query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){id}}}`, { owner: repo.split("/")[0], name: repo.split("/")[1], number: String(n) })) as any;
+    const id = j?.data?.repository?.pullRequest?.id;
+    if (!id) throw new Error(`no pull request ${repo}#${n}`);
+    return String(id);
+  }
+
   async mergePr(repo: string, n: number, method: MergeMethod, o: MergeOptions = {}) {
     // The merge is bound to the head that was checked: a push between the check and the merge makes GitHub refuse it.
     const atHead = o.head ? ["--match-head-commit", o.head] : [];

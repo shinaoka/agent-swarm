@@ -222,6 +222,12 @@ export class Daemon {
     this.book = new ScheduleBook({ memory: this.memory, clock: this.clock, agent: "superagent", cfg: () => this.cfg, repos: () => this.cfg.project.repositories, onChange: () => this.applyJobs(), log: this.log });
     const gateRunner = o.gateRunner ?? makeGateRunner(o.configDir, this.gh, {
       members: this.cfg.project.github.members, verdictAuthors: (repo: string) => trustedVerdictAuthors(this.cfg.project.github, hasOwnerToken(repo.split("/")[0])), mergeAudit: mergeAuditReader(join(o.projectStateDir ?? o.stateDir, "merge-audit.jsonl")), memory: this.memory, clock: this.clock, scratchRoot: join(o.stateDir, "gate-scratch"),
+      // #297: a PR whose step carries an owner hold is not "mergeable now", whatever the checks and the verdict say. The
+      // superagent's ledger holds every lead's steps as peers, so the holds are read here.
+      heldPrs: () => new Map(this.ledger.peers().flatMap((v) => v.steps()).filter((x) => x.hold).map((x) => {
+        const key = x.handle?.repo && typeof x.handle.pr === "number" ? `${x.handle.repo}#${x.handle.pr}` : x.done_when.type === "pr_merged" ? `${x.done_when.repo}#${x.done_when.pr}` : "";
+        return [key, x.hold!.text] as [string, string];
+      }).filter(([k]) => !!k)),
       limits: () => ({ timeoutMs: this.cfg.project.schedules.scriptTimeoutSeconds * 1000, maxBytes: this.cfg.project.schedules.scriptOutputBytes }),
       log: (line) => this.memory.append(`log/${dateOf(this.clock())}/scripts.md`, line + "\n"),
     });
@@ -565,13 +571,18 @@ export class Daemon {
    */
   hostsNamed(brief: string): string[] {
     const b = String(brief ?? "").toLowerCase();
-    const found = new Set<string>();
-    for (const h of ["evo2", "evo", "minisforum", "mac", "primerose"]) {
-      if (new RegExp(`(^|[^a-z0-9])${h}([^a-z0-9]|$)`).test(b)) found.add(h);
+    // #296: only a host that **has slots** can restrict placement, and only when the brief asks for that host explicitly
+    // ("evo slot only", "on evo", "minisforum only"). A mention of a destination the workers reach over ssh (evo2, which has no
+    // agent slot by design) is not a placement constraint.
+    const withSlots = new Set<string>();
+    for (const k of Object.values(this.cfg.dispatchKinds)) for (const slot of k.slots) withSlots.add(this.machineOfSlot(slot));
+    const out: string[] = [];
+    for (const h of withSlots) {
+      const named = new RegExp(`(^|[^a-z0-9])${h}([^a-z0-9]|$)`).test(b);
+      const explicit = new RegExp(`(^|[^a-z0-9])${h}(\\s+slot)?\\s+only\b|slot\\s+on\\s+${h}\\b|(^|[^a-z0-9])${h}([^a-z0-9]|$)[^.]{0,20}\\bslot\\b`).test(b);
+      if (named && explicit) out.push(h);
     }
-    // `evo2` also contains `evo`: a brief naming evo2 accepts only evo2 slots
-    if (found.has("evo2")) found.delete("evo");
-    return [...found];
+    return out;
   }
 
   /** The machine a slot runs on, from its name (`evo-w4`, `minisforum-w13`, `mac-w9`). */

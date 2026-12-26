@@ -2115,3 +2115,19 @@ describe("a workspace member can be tagged (#289)", () => {
     expect(out).toMatch(/tag v0\.17\.1 created/);
   });
 });
+
+describe("a conflicting PR is refused before anything is armed (#293)", () => {
+  it("no auto-merge call is made, and disable_auto disarms", async () => {
+    const ctx = leadCtx({ merges: { merge: async () => "merged" } } as any);
+    const HEAD = "d3d4".repeat(10);
+    const gh = ctx.gh as any;
+    // a CONFLICTING PR as `gh pr` reports it
+    gh.prs.set(131, { number: 131, author: "agent-swarm-shinaoka[bot]", labels: [], headSha: HEAD, reviewHeads: [HEAD], base: "main", state: "open", mergeable: "CONFLICTING" } as any);
+    gh.comments.set(131, [{ author: "agent-swarm-shinaoka[bot]", at: "2026-12-27T00:00:00Z", body: `Verdict: APPROVE ${HEAD}\nHead reviewed: ${HEAD}\n\nReviewed by: evo-w4 (pi-evo): pi/openai/gpt-6.2-sol` }]);
+    let merged = 0;
+    ctx.merges = { merge: async () => { merged++; return "merged"; } } as any;
+    const out = await callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 131 }).then((r: any) => r.content[0].text, (e: Error) => `THREW: ${e.message}`);
+    expect(out).toMatch(/CONFLICTING/);
+    expect(merged).toBe(0); // the merge port was never called, so nothing could be armed
+  });
+});

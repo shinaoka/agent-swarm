@@ -979,8 +979,14 @@ const workerRequestCancel = (ctx: LeadContext) =>
 
 const prMerge = (ctx: LeadContext) =>
   mk("pr_merge", "Merge a PR of your own repositories with the repository's own method. The program checks first: a cross-provider review must be done (no `xreview:requested` left), a review must cover the current head (or the `xreview:done` label, or a carried verdict the program can verify — see `review_carry`), and an external contributor's PR is never yours to merge — those belong to the owner. GitHub then enforces the repository's own rules and a refusal is returned with its reason. Upstream is never merged.",
-    Type.Object({ repo: Type.String(), number: Type.Integer(), why: opt(Type.String({ description: "one line for the PR's timeline when the merge is a deliberate exception (the owner said so)" })) }),
+    Type.Object({ repo: Type.String(), number: Type.Integer(), why: opt(Type.String({ description: "one line for the PR's timeline when the merge is a deliberate exception (the owner said so)" })), disable_auto: opt(Type.Boolean({ description: "disarm an auto-merge an earlier call armed, instead of merging (#293)" })) }),
     async (a) => {
+      // #293: an auto-merge armed by a refused merge could not be read or undone by any agent. `disable_auto` disarms it.
+      if (a.disable_auto) {
+        if (!(ctx.merges as any).disableAuto) throw new Error("this program cannot disarm auto-merge (no GraphQL writer)");
+        const done = await (ctx.merges as any).disableAuto(a.repo, a.number);
+        return `${done ? "disarmed" : "nothing to disarm"}: auto-merge on ${a.repo}#${a.number}`;
+      }
       // #188: one audit line per merge attempt, success or refusal: time, agent, repo, PR, head, verdict, labels, steps.
       const audit: Record<string, unknown> = { at: ctx.clock().toISOString(), agent: ctx.actor, route: "pr_merge", repo: a.repo, pr: a.number, thread: ctx.thread ?? null };
       try {
@@ -1237,6 +1243,11 @@ const prMerge = (ctx: LeadContext) =>
         ];
         throw new Error(`refused: ${a.repo}#${a.number} has no APPROVE verdict at its current head (${pr.headSha.slice(0, 8)}): ${said.join("; ")}. The verdict is a comment with "Verdict: APPROVE" and the head it reviewed, or the repository's verdict check passing. A review that is still running has not judged this head — wait for its verdict, or pass "why" when the owner has said to merge anyway.`);
       }
+      }
+      // #293: a PR GitHub cannot merge at all is refused **before** the merge port is called, so nothing is armed. An armed
+      // auto-merge outlives the head it was armed for, and no agent could read or disarm it before `disable_auto`.
+      if (pr?.mergeable === "CONFLICTING") {
+        throw new Error(`refused: ${a.repo}#${a.number} is CONFLICTING (it cannot be merged into ${pr.base}). Nothing was armed: resolve the conflict (merge the base into the branch, or rebase) and call pr_merge again. If an earlier call armed auto-merge, disarm it with pr_merge disable_auto=true.`);
       }
       const merged = await ctx.merges.merge({ repo: a.repo, pr: a.number, ...(pr?.headSha ? { head: pr.headSha } : {}) });
       ctx.auditMerge?.({ ...audit, result: "merged" });
@@ -2686,7 +2697,12 @@ export function dispatchTools(ctx: Pick<ToolContext, "cfg" | "matrix" | "threadL
             throw new Error(`refused: request ${r.id} asked for a ${r.kind} worker (${wanted}), and ${a.worker} is a ${startedKind} slot (${got}): the model is not interchangeable. Say "waiting" until a ${wanted} slot is free, or refuse; do not start a different model for this request.`);
           }
           // #290: a brief that names a host ("evo slot only") cannot be served by another host's worker.
-          const briefHosts = ["evo2", "evo", "minisforum", "mac", "primerose"].filter((h) => new RegExp(`(^|[^a-z0-9])${h}([^a-z0-9]|$)`).test(String(r.brief ?? "").toLowerCase()));
+          // #296: only an explicit request for a host constrains the answer ("evo slot only"), and never a host with no slots
+          // (evo2 is reached over ssh by the evo workers: a mention of it is not a placement constraint).
+          const slotHosts = new Set<string>();
+          for (const k of Object.values((ctx.cfg as any).dispatchKinds ?? {})) for (const sl of (k as any).slots ?? []) slotHosts.add(String(sl).replace(/-w\d+$/, ""));
+          const briefText = String(r.brief ?? "").toLowerCase();
+          const briefHosts = [...slotHosts].filter((h) => new RegExp(`(^|[^a-z0-9])${h}(\\s+slot)?\\s+only\\b|slot\\s+on\\s+${h}\\b`).test(briefText));
           const workerHost = startedKind.replace(/-w\d+$/, "");
           if (briefHosts.length && !briefHosts.includes(workerHost) && !(briefHosts.includes("evo") && workerHost === "evo2")) {
             throw new Error(`refused: request ${r.id} asks for a slot on ${briefHosts.join(", ")}, and ${a.worker} is on ${workerHost}: that machine cannot reach what the request describes. Answer "waiting" (naming the host) until a ${briefHosts.join("/")} slot is free.`);

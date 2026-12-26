@@ -11,6 +11,13 @@ export class OwnRepoMerger implements MergePort {
   /** `onMerged` records the merge (the lead's ledger does): a merge made elsewhere can then be told apart (#101). */
   constructor(private d: { repos: string[]; gh: GithubMerger & Partial<GithubApi & GithubReader>; onMerged?: (m: { repo: string; pr: number; head: string; mergeCommit?: string; method?: string }) => void }) {}
 
+  /** #293: disarm an auto-merge a previous call armed (no agent could undo it before). */
+  async disableAuto(repo: string, pr: number): Promise<boolean> {
+    const gh = this.d.gh as any;
+    if (typeof gh.disableAutoMerge !== "function") throw new Error("this program cannot disable auto-merge (no GraphQL writer)");
+    return !!(await gh.disableAutoMerge(repo, pr));
+  }
+
   async merge(a: { repo: string; pr: number; head?: string }): Promise<string> {
     if (!this.d.repos.includes(a.repo)) throw new Error(`refused: ${a.repo} is not one of your own repositories; only those can be merged`);
     const method = await this.d.gh.defaultMergeMethod(a.repo);
@@ -18,6 +25,12 @@ export class OwnRepoMerger implements MergePort {
     // head: a new head then has none and GitHub waits. Where that is not required, or cannot be read, nothing is armed.
     const policy = await (this.d.gh as any).protection?.(a.repo).catch(() => undefined);
     const auto = ((policy?.requiredChecks ?? []) as string[]).some((c) => VERDICT_CHECK.test(c));
+    // #293: arming auto-merge for a PR GitHub cannot merge at all (a conflict) leaves a live entry that merges a *new* head
+    // with no verdict, and nothing in the swarm could read or disarm it. Refuse first, before anything is armed.
+    const now = await (this.d.gh as any).pr?.(a.repo, a.pr).catch(() => undefined);
+    if (now?.mergeable === "CONFLICTING") {
+      throw new Error(`refused: ${a.repo}#${a.pr} is CONFLICTING (it cannot be merged into its base). Nothing was armed: resolve the conflict (push a merge of the base, or rebase) and call pr_merge again. If an earlier call armed auto-merge, disarm it with pr_merge disable_auto=true.`);
+    }
     let r;
     try {
       r = await this.d.gh.mergePr(a.repo, a.pr, method, { ...(a.head ? { head: a.head } : {}), auto });

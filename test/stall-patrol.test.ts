@@ -288,3 +288,19 @@ describe("the patrol does not refresh a repository without the xreview-labels wo
     expect(items.some((i) => i.kind === "verdict-status")).toBe(false);
   });
 });
+
+describe("a PR whose step carries an owner hold is held, not mergeable (#297)", () => {
+  it("reports it as held with the owner's words", async () => {
+    const HEAD = "ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12";
+    const gh = {
+      listOpen: async () => { throw new Error("x"); },
+      graphqlJson: async () => ({ data: { search: { nodes: [{ __typename: "PullRequest", state: "OPEN", repository: { nameWithOwner: "org/repo" }, number: 470, title: "t", isDraft: false, updatedAt: ago(6), mergeable: "MERGEABLE", reviewDecision: "", author: { login: "a" }, labels: { nodes: [{ name: "xreview:done" }] }, headRefOid: HEAD, comments: { nodes: [{ author: { login: "agent-swarm-shinaoka[bot]" }, body: `Verdict: APPROVE ${HEAD}\nHead reviewed: ${HEAD}`, createdAt: ago(7) }] }, reviews: { nodes: [] }, commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS", contexts: { nodes: [] } } } }] }, closingIssuesReferences: { nodes: [] } }] } } }),
+      held: () => new Map([["org/repo#470", "merge は owner が diff を読むまでしない"]]),
+      repoFile: async () => { throw new Error("404"); },
+    } as any;
+    const items = await findStalls(gh, ["org/repo"], { now: NOW });
+    const held = items.find((i) => i.kind === "green-held");
+    expect(held?.action).toMatch(/held by the owner: "merge は owner が diff を読むまでしない"/);
+    expect(items.some((i) => i.kind === "green-unmerged")).toBe(false);
+  });
+});
