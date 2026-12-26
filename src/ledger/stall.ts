@@ -143,10 +143,24 @@ async function settleParked(ledger: Ledger, world: World, now: Date, maxDays: nu
     if (key) {
       const [repo, n] = [key.slice(0, key.lastIndexOf("#")), Number(key.slice(key.lastIndexOf("#") + 1))];
       try {
+        // #288: the key may name a **PR**. The issue read returns a closed PR as `state: "closed"` whether or not it was
+        // merged, and settling on that marked work done whose change is nowhere. A PR settles only when it is merged; an
+        // issue settles when it is closed.
+        const pr = await world.gh.pr?.(repo, n).catch(() => undefined);
+        if (pr) {
+          if (pr.state === "merged") {
+            settled.push(ledger.setState(s.id, "done", { actor: "program", evidence: `${repo}#${n} merged (read at ${now.toISOString()}): the step it parked on is settled in the world` }));
+            continue;
+          }
+          if (pr.state === "closed") {
+            // Closed unmerged is not the completion of a `pr_merged` step: the lead drops it with a reason, and the note says why.
+            continue;
+          }
+          continue;
+        }
         const i = await world.gh.issue(repo, n).catch(() => undefined);
-        const closed = !!i && (i.state === "closed" || (i as any).merged === true);
-        if (closed) {
-          settled.push(ledger.setState(s.id, "done", { actor: "program", evidence: `${repo}#${n} is ${(i as any).merged ? "merged" : "closed"} (read at ${now.toISOString()}): the step it parked on is settled in the world` }));
+        if (i && i.state === "closed" && !(i as { isPullRequest?: boolean }).isPullRequest) {
+          settled.push(ledger.setState(s.id, "done", { actor: "program", evidence: `${repo}#${n} closed (read at ${now.toISOString()}): the step it parked on is settled in the world` }));
           continue;
         }
       } catch { /* an unreadable artifact does not settle a step */ }

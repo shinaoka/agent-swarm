@@ -170,3 +170,30 @@ describe("a dropped step is never a stall finding (#255)", () => {
     expect(rep.stalled.filter((x) => x.id === steps[0].id)).toEqual([]);
   });
 });
+
+describe("a closed unmerged PR does not settle a step (#288)", () => {
+  it("keeps the waiting step open, and says why", async () => {
+    const root = tmp();
+    const ledger = new Ledger(root, () => new Date("2026-12-26T01:40:00Z"), { scope: "lead:core" });
+    const memory = new Memory(root); memory.init();
+    const { steps } = ledger.createPlan({ title: "w", steps: [{ key: "a", title: "tenferro-rs#3378", kind: "pr", handle: { repo: "org/repo", pr: 3378 }, done_when: { type: "pr_merged", repo: "org/repo", pr: 3378 } }] }, "lead:core");
+    ledger.setState(steps[0].id, "waiting", { actor: "lead:core", waiting_on: "the PR", until: "2026-12-27T00:00:00Z" });
+    const gh = new FakeGh();
+    gh.prs.set(3378, pr({ number: 3378, state: "closed", checks: "none" }));
+    const rep = await stallCheck(ledger, { gh: gh as any, packages: { published: async () => false } as any, gate: async () => 0 }, memory, { activeSilentHours: 6, prReadyHours: 6, ciRedHours: 1, instructionMinutes: 10, questionHours: 3 }, new Date("2026-12-26T01:41:00Z"));
+    expect(rep.finished.some((s) => s.id === steps[0].id)).toBe(false);
+    expect(ledger.step(steps[0].id)!.state).toBe("waiting");
+  });
+
+  it("settles on a merged PR", async () => {
+    const root = tmp();
+    const ledger = new Ledger(root, () => new Date("2026-12-26T01:40:00Z"), { scope: "lead:core" });
+    const memory = new Memory(root); memory.init();
+    const { steps } = ledger.createPlan({ title: "w", steps: [{ key: "a", title: "org/repo#5", kind: "pr", handle: { repo: "org/repo", pr: 5 }, done_when: { type: "pr_merged", repo: "org/repo", pr: 5 } }] }, "lead:core");
+    ledger.setState(steps[0].id, "waiting", { actor: "lead:core", waiting_on: "the PR", until: "2026-12-27T00:00:00Z" });
+    const gh = new FakeGh();
+    gh.prs.set(5, pr({ number: 5, state: "merged" as any }));
+    const rep = await stallCheck(ledger, { gh: gh as any, packages: { published: async () => false } as any, gate: async () => 0 }, memory, { activeSilentHours: 6, prReadyHours: 6, ciRedHours: 1, instructionMinutes: 10, questionHours: 3 }, new Date("2026-12-26T01:41:00Z"));
+    expect(rep.finished.some((s) => s.id === steps[0].id)).toBe(true);
+  });
+});

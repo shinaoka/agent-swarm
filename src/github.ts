@@ -266,7 +266,9 @@ const toPrRest = (repo: string, p: any, reviews: unknown, runs: Array<{ bucket: 
   const mergeable = p?.mergeable_state === "dirty" || p?.mergeable === false ? "CONFLICTING" : p?.mergeable === true ? "MERGEABLE" : "UNKNOWN";
   return {
     repo, number: p?.number, title: String(p?.title ?? ""), url: String(p?.html_url ?? ""),
-    state: merged ? "merged" : String(p?.state ?? "") === "closed" ? "closed" : "open",
+    // #288: REST says "closed" for a merged PR too. `merged`/`merged_at` is the only evidence that the change is on the
+    // target branch, so a closed PR without them is `closed`, never `merged`.
+    state: (p?.merged === true || p?.merged_at || merged) ? "merged" : String(p?.state ?? "").toLowerCase() === "closed" ? "closed" : "open",
     draft: !!p?.draft, headSha: String(p?.head?.sha ?? ""),
     ...(p?.merge_commit_sha ? { mergeCommit: String(p.merge_commit_sha) } : {}),
     author: String(p?.user?.login ?? ""), labels: (Array.isArray(p?.labels) ? p.labels : []).map((l: any) => l?.name).filter(Boolean).sort(),

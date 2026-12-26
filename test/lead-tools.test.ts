@@ -1998,11 +1998,10 @@ describe("a needs_owner question falls back to #sir when the direct room refuses
     // the run began in the owner's DM: the question is asked there, and a 403 on it falls back to #sir
     (ctx as any).dmRoom = "!dm:swarm.shinaoka";
     ctx.ledger.createPlan({ title: "w", steps: [{ title: "q", kind: "decision", handle: { repo: "org/repo-a", issue: 3 }, done_when: { type: "owner_confirms" } }] }, "lead:demo");
-    let n = 0;
     const real = (ctx.matrix as any).send.bind(ctx.matrix);
+    // the DM refuses (a plain 403: the account was never in it), #sir accepts
     (ctx.matrix as any).send = async (m: any) => {
-      n++;
-      if (n <= 2) throw new Error("matrix 403 M_FORBIDDEN (M_FORBIDDEN)");
+      if (m.roomId === "!dm:swarm.shinaoka") throw new Error("matrix 403 M_FORBIDDEN (M_FORBIDDEN)");
       return real(m);
     };
     (ctx.matrix as any).rejoin = async () => {};
@@ -2042,5 +2041,24 @@ describe("an unreadable provider is overridable by why (#283)", () => {
     expect(refused).toMatch(/an unrecorded provider/);
     // `why` is the documented escape hatch and now reaches this refusal
     expect((await callTool(ctx, "pr_merge", { repo: "org/repo-a", number: 121, why: "the owner accepted this verdict (its slot lost its provenance)" })).content[0].text).toBe("merged");
+  });
+});
+
+describe("a room the account cannot join falls back to #sir (#287)", () => {
+  it("does not attempt a join; posts in the owner room and records the event", async () => {
+    const ctx = leadCtx();
+    (ctx as any).dmRoom = "!dm:swarm.shinaoka";
+    ctx.ledger.createPlan({ title: "w", steps: [{ title: "q", kind: "decision", handle: { repo: "org/repo-a", issue: 3 }, done_when: { type: "owner_confirms" } }] }, "lead:demo");
+    let rejoined = 0;
+    (ctx.matrix as any).rejoin = async () => { rejoined++; };
+    const real = (ctx.matrix as any).send.bind(ctx.matrix);
+    (ctx.matrix as any).send = async (m: any) => {
+      if (m.roomId === "!dm:swarm.shinaoka") throw new Error("matrix 403 M_FORBIDDEN (M_FORBIDDEN: cannot join a room that is not public)");
+      return real(m);
+    };
+    const out = String((await callTool(ctx, "task_update", { step: "p1.1", to: "needs_owner", question: "which scope?" })).content?.[0]?.text ?? "");
+    expect(out).toMatch(/posted in #sir instead/);
+    expect(rejoined).toBe(0); // a room the account was never in is not worth a join
+    expect(ctx.ledger.step("p1.1")!.question_event).toBeTruthy();
   });
 });

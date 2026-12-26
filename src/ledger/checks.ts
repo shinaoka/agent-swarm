@@ -45,7 +45,11 @@ export async function checkCondition(d: DoneWhen, world: World, ledger: Ledger, 
         const n = d.pr || (typeof step?.handle?.pr === "number" ? step.handle.pr : 0);
         if (!n) return { met: false, note: "the step names no PR (done_when.pr is 0 and the handle has none): set it with task_update done_when" };
         const pr = await world.gh.pr(d.repo, n);
-        return pr.state === "merged" ? { met: true, evidence: `${d.repo}#${n} merged, commit ${pr.mergeCommit ?? "unknown"}` } : { met: false, note: `PR is ${pr.state}` };
+        // #288: `state: "closed"` covers both "merged" and "closed without a merge" in the REST shape. A PR closed unmerged is
+        // **not** on the target branch: the step stays open (the lead drops it with a reason) and the note says which it is.
+        if (pr.state === "merged") return { met: true, evidence: `${d.repo}#${n} merged, commit ${pr.mergeCommit ?? "unknown"}` };
+        if (pr.state === "closed") return { met: false, note: `PR ${d.repo}#${n} was closed unmerged: the work is not on the target branch — drop the step with a reason, or open a fresh PR` };
+        return { met: false, note: `PR is ${pr.state}` };
       }
       case "issue_closed": {
         const i = await world.gh.issue(d.repo, d.issue);

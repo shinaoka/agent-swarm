@@ -2284,9 +2284,22 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
                 } catch (e) {
                   // #244: "sender's membership `leave` is not `join`" is the account having lapsed out of the room (403
                   // M_FORBIDDEN). Re-join as ourselves and try once: the question is the point of the step, not the room.
-                  if (!/M_FORBIDDEN|membership .*leave|not `join`|not in the room/i.test(String((e as Error).message ?? "")) || !ctx.matrix.rejoin) throw e;
-                  // #274: a DM room the bot cannot write to is not a reason to lose the question: re-join and retry here, then
-                  // fall back to the owner's shared room (#sir), which always takes the program's writes.
+                  // #274/#287: only a lapsed membership (`leave`) is worth re-joining: a room the account was never in is not
+                  // public, and `join` answers "cannot join a room that is not public" — the question then goes to #sir, which
+                  // already has the program as a member.
+                  const msg = String((e as Error).message ?? "");
+                  const lapsed = /membership .*leave|not `join`/i.test(msg);
+                  const cannotJoin = /cannot join a room that is not public|not a member|M_FORBIDDEN/i.test(msg);
+                  if (!lapsed && !cannotJoin) throw e;
+                  if (!ctx.matrix.rejoin || !lapsed) {
+                    const fallback = ctx.cfg.project.matrix.ownerRoom;
+                    if (fallback === room) throw e;
+                    sent = await ctx.matrix.send({ roomId: fallback, body: `${body}\n\n(this question could not be posted in the conversation it was asked in: ${msg.slice(0, 120)})`, mentions: [ctx.cfg.project.matrix.ownerId] });
+                    out.push(`(the direct room refused the question; posted in #sir instead)`);
+                    ledger.recordQuestion(s.id, { event: sent.eventId, at: ctx.clock().toISOString() }, actor);
+                    out.push(`question posted to the owner (${sent.eventId})`);
+                    return out.join("\n");
+                  }
                   try {
                     await ctx.matrix.rejoin(room);
                     sent = await say();
