@@ -125,7 +125,8 @@ export type LeadReader = Pick<GithubReader, "prDiff" | "prDiscussion" | "ciLogs"
 
 /** `pr_merge`: own repository, then GitHub's rules decide. Wired by the merge part (item 3). */
 export interface MergePort {
-  merge(a: { repo: string; pr: number }): Promise<string>;
+  /** `head`: the head the gate checked; the merge is refused when the PR has moved on. */
+  merge(a: { repo: string; pr: number; head?: string }): Promise<string>;
 }
 
 /**

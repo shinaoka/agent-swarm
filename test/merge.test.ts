@@ -146,3 +146,65 @@ describe("a required status the protection read did not list (#212)", () => {
     expect(err).not.toMatch(/every required context is green/);
   });
 });
+
+describe("auto-merge and the head (#293)", () => {
+  const POLICY = "X Pull request #5 is not mergeable: the base branch policy prohibits the merge.";
+  const CONFLICT = "X Pull request #5 is not mergeable: the merge commit cannot be cleanly created (merge conflict).";
+  const HEAD = "0bc1293610f918da260d1c15916cb94f1a21d7f0";
+  /** A runner that refuses the plain merge with `why`, answers the reads, and accepts `--auto`. */
+  const cli = (why: string, rest?: () => string) => {
+    const calls: string[][] = [];
+    const gh = new GhCli(1000, async (a) => {
+      calls.push(a);
+      if (a[0] === "pr" && a.includes("--auto")) return "";
+      if (a[0] === "pr") throw Object.assign(new Error("Command failed"), { stderr: why });
+      if (a.includes("graphql")) return JSON.stringify({ data: { repository: { viewerDefaultMergeMethod: "SQUASH" } } });
+      if (rest) return rest();
+      throw Object.assign(new Error("Command failed"), { stderr: "HTTP 405" });
+    });
+    return { gh, calls, armed: () => calls.filter((c) => c.includes("--auto")) };
+  };
+
+  it("arms auto-merge for a policy refusal only when the caller allows it, bound to the head", async () => {
+    const yes = cli(POLICY);
+    expect(await yes.gh.mergePr("org/own", 5, "squash", { head: HEAD, auto: true })).toMatchObject({ queued: true });
+    expect(yes.armed()).toEqual([["pr", "merge", "5", "-R", "org/own", "--squash", "--auto", "--match-head-commit", HEAD]]);
+    for (const o of [undefined, { head: HEAD }, { head: HEAD, auto: false }]) {
+      const no = cli(POLICY);
+      await expect(no.gh.mergePr("org/own", 5, "squash", o)).rejects.toThrow(/base branch policy/);
+      expect(no.armed()).toEqual([]);
+    }
+  });
+
+  it("never arms auto-merge for a conflict", async () => {
+    const { gh, armed } = cli(CONFLICT);
+    await expect(gh.mergePr("org/own", 5, "squash", { head: HEAD, auto: true })).rejects.toThrow(/cannot be cleanly created/);
+    expect(armed()).toEqual([]);
+  });
+
+  it("names the checked head in every merge call", async () => {
+    const { gh, calls } = cli(CONFLICT);
+    await gh.mergePr("org/own", 5, "squash", { head: HEAD }).catch(() => {});
+    const merges = calls.filter((c) => c[0] === "pr");
+    expect(merges.length).toBeGreaterThan(1); // the default method, then the fallbacks
+    for (const c of merges) expect(c.slice(-2)).toEqual(["--match-head-commit", HEAD]);
+  });
+
+  it("allows auto-merge only where the branch requires the verdict at the head", async () => {
+    const seen: any[] = [];
+    const run = async (protection: any) => {
+      const gh = { defaultMergeMethod: async () => "squash" as const, mergePr: async (_r: string, _n: number, _m: string, o: any) => { seen.push(o); }, ...(protection ? { protection } : {}) };
+      await new OwnRepoMerger({ repos: ["org/repo"], gh: gh as any }).merge({ repo: "org/repo", pr: 9, head: HEAD });
+      return seen.pop();
+    };
+    expect(await run(async () => ({ requiredChecks: ["test", "verdict at head"] }))).toEqual({ head: HEAD, auto: true });
+    expect(await run(async () => ({ requiredChecks: ["test"] }))).toEqual({ head: HEAD, auto: false });
+    expect(await run(async () => { throw new Error("403"); })).toEqual({ head: HEAD, auto: false });
+    expect(await run(undefined)).toEqual({ head: HEAD, auto: false });
+  });
+
+  it("tells the lead that nothing was armed", async () => {
+    const gh = { defaultMergeMethod: async () => "squash" as const, mergePr: async () => { throw new Error(POLICY); }, protection: async () => ({ requiredChecks: ["test"], requiredApprovals: 0 }), pr: async () => ({ headSha: HEAD }) };
+    await expect(new OwnRepoMerger({ repos: ["org/repo"], gh: gh as any }).merge({ repo: "org/repo", pr: 9 })).rejects.toThrow(/Nothing was armed/);
+  });
+});
