@@ -2137,8 +2137,9 @@ describe("a question that cannot be delivered is reported to the lead's room (#2
     const ctx = leadCtx();
     (ctx as any).workRoom = "!work:swarm.shinaoka";
     ctx.ledger.createPlan({ title: "w", steps: [{ title: "q", kind: "decision", handle: { repo: "org/repo-a", issue: 3 }, done_when: { type: "owner_confirms" } }] }, "lead:demo");
+    const reports: any[] = [];
     (ctx.matrix as any).send = async (m: any) => {
-      if (m.roomId === "!work:swarm.shinaoka") return { eventId: "$reported" };
+      if (m.roomId === "!work:swarm.shinaoka") { reports.push(m); return { eventId: "$reported" }; }
       throw new Error("matrix 403 M_FORBIDDEN (M_FORBIDDEN)");
     };
     const out = String((await callTool(ctx, "task_update", { step: "p1.1", to: "needs_owner", question: "which scope?" })).content?.[0]?.text ?? "");
@@ -2146,6 +2147,12 @@ describe("a question that cannot be delivered is reported to the lead's room (#2
     expect(out).toMatch(/reported in your work room for the superagent to relay to #sir/);
     expect(out).toMatch(/the superagent must relay it in #sir/);
     expect(ctx.ledger.step("p1.1")!.question_event).toBeUndefined();
+    // #301: one message, carrying the step id and the question, the superagent and the owner mentioned
+    expect(reports).toHaveLength(1);
+    expect(reports[0].body).toContain("p1.1");
+    expect(reports[0].body).toContain("which scope?");
+    expect(reports[0].mentions).toContain("@superagent:swarm.shinaoka");
+    expect(reports[0].mentions).toContain("@owner:x");
   });
 });
 

@@ -394,6 +394,11 @@ export class AppserviceMatrix implements MatrixPort {
     return undefined;
   }
 
+  /** #301: the rooms this agent's own account has joined. */
+  async rooms(): Promise<string[]> {
+    return this.joinedRooms(this.o.userId);
+  }
+
   /** The rooms a user of the namespace has joined. */
   async joinedRooms(userId: string): Promise<string[]> {
     const r = await this.request("GET", "/_matrix/client/v3/joined_rooms", { as: userId });

@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { StreamFn } from "@mariozechner/pi-agent-core";
 import { Model } from "@mariozechner/pi-ai";
 import { providerLabel, resolveModel, resolveWithPlan } from "./model.js";
+import { roomProblems } from "./room-check.js";
 import { SendGuard, isAcknowledgement, leadingMentions } from "./chatter.js";
 import { CustomModel, LoadedConfig, ScheduleJob, leadUserId, loadConfig, scheduleProblems, workRoomsOf } from "./config.js";
 import { ScheduleBook } from "./agent-schedules.js";
@@ -917,6 +918,8 @@ export class Daemon {
   async start(): Promise<void> {
     this.log(`serving "${this.cfg.project.name}", rules ${this.cfg.rulesHash.slice(0, 12)}`);
     this.log(`model: ${providerLabel(this.cfg.project)}`);
+    // #301: name a missing membership at startup (the owner's room, each lead's work room).
+    await this.checkRooms();
     // A GitHub App's installation token, for the organisations that allow no personal token (2026-12-08): primed at
     // startup and refreshed while the program runs.
     const owners = [...new Set(this.cfg.project.repositories.map((r) => r.split("/")[0]))];
@@ -926,6 +929,20 @@ export class Daemon {
     if (missed.length) this.log(`caught up jobs: ${missed.join(", ")}`);
     this.stopTicks = (this.o.interval ?? ((fn, ms) => { const t = setInterval(fn, ms); return () => clearInterval(t); }))(() => { void this.tickSafe(); }, 30_000);
     void this.feedLoop();
+  }
+
+  /** #301: the superagent must be a member of the owner's room (its questions and reports) and of each lead's work room. */
+  private async checkRooms(): Promise<void> {
+    const m = this.o.matrix;
+    if (!m?.rooms) return;
+    try {
+      const rooms = await m.rooms();
+      const problems = roomProblems({
+        who: "superagent", rooms, ownerRoom: this.cfg.project.matrix.ownerRoom, ownerDelivery: "owner",
+        workRooms: Object.values(this.cfg.leads).map((l) => l.workRoom).filter((r): r is string => !!r),
+      });
+      for (const p of problems) this.log(`ERROR room: ${p}`);
+    } catch (e) { this.log(`room check skipped: ${(e as Error).message.slice(0, 120)}`); }
   }
 
   /**

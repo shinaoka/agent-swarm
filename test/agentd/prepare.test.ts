@@ -1130,7 +1130,85 @@ describe("a verdict with no provider is not posted (#283)", () => {
 
 describe("a verdict without provenance is replaced at the same head (#285)", () => {
   it("the slot's duplicate guard counts only attributed verdicts", () => {
-    expect(REVIEW_POST).toContain('select((.body // "") | test("Reviewed by:"))');
+    // the emitted shell keeps the escaped quotes of the jq filter (#302: the template used to eat them)
+    expect(REVIEW_POST).toContain('select((.body // \\"\\") | test(\\"Reviewed by:\\"))');
     expect(REVIEW_POST).toMatch(/leaves the head unusable: this one replaces it/);
+  });
+});
+
+describe("the slot's review-post on a real call (#302)", () => {
+  const HEAD = "aaaaaaaabbbbbbbbccccccccddddddddeeeeeeee";
+  const run = (o: { body?: string; provenance?: string; seen?: number; status?: string; verdict?: string } = {}) => {
+    const dir = mkdtempSync(join(tmpdir(), "rp302-"));
+    const bin = join(dir, ".agent", "bin");
+    const fake = join(dir, "fake");
+    const cap = join(dir, "cap");
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(fake, { recursive: true });
+    mkdirSync(cap, { recursive: true });
+    writeFileSync(join(bin, "review-post"), REVIEW_POST, { mode: 0o755 });
+    writeFileSync(join(dir, ".agent", "kind"), "claude-opus-evo\n");
+    writeFileSync(join(dir, ".agent", "verdict-provenance.json"), o.provenance ?? JSON.stringify({ worker: "evo-w9", kind: "claude-opus-evo", cli: "claude", provider: "anthropic", model: "opus" }));
+    const bodyFile = join(dir, "body.md");
+    writeFileSync(bodyFile, o.body ?? "Looks good.\n");
+    writeFileSync(join(fake, "gh"), `#!/bin/sh
+jqexpr=""; body=""; prev=""
+for a in "$@"; do
+  case "$prev" in --jq) jqexpr="$a" ;; --body-file) body="$a" ;; esac
+  prev="$a"
+done
+case "$*" in
+  *"pr view"*"headRefOid"*) echo "${HEAD}"; exit 0 ;;
+  *"pr review"*) echo "review $*" >> "${cap}/calls"; exit 0 ;;
+  *"pr comment"*)
+    echo "comment $*" >> "${cap}/calls"
+    [ -n "$body" ] && cp "$body" "${cap}/comment.md"
+    exit 0 ;;
+  *"comments?per_page"*)
+    case "$jqexpr" in *length*) echo "${o.seen ?? 0}" ;; *) echo "" ;; esac
+    exit 0 ;;
+  *"reviews"*) echo ""; exit 0 ;;
+  *"commits/"*"status"*) echo "${o.status ?? "success"}"; exit 0 ;;
+esac
+exit 0
+`, { mode: 0o755 });
+    const r = spawnSync("sh", [join(bin, "review-post"), "org/repo", "344", o.verdict ?? "APPROVE", bodyFile], { cwd: dir, env: { ...process.env, PATH: `${fake}:${process.env.PATH ?? ""}` }, encoding: "utf8" });
+    const calls = existsSync(join(cap, "calls")) ? readFileSync(join(cap, "calls"), "utf8") : "";
+    const comment = existsSync(join(cap, "comment.md")) ? readFileSync(join(cap, "comment.md"), "utf8") : "";
+    return { status: r.status, out: `${r.stdout ?? ""}`, err: `${r.stderr ?? ""}`, calls, comment };
+  };
+
+  it("a green head (lower-case success) posts with no /xreview-refresh and no warning", () => {
+    const r = run({ status: "success" });
+    expect(r.status, r.err).toBe(0);
+    expect(r.out).toContain("posted APPROVE at aaaaaaaa on org/repo#344");
+    expect(r.err).not.toContain("warning:");
+    expect(r.calls).not.toContain("/xreview-refresh");
+    expect(r.comment).toContain(`Verdict: APPROVE ${HEAD}`);
+    expect(r.comment).toContain("Head reviewed: aaaaaaaabbbbbbbbccccccccddddddddeeeeeeee");
+    expect(r.comment).toContain("Reviewed by: evo-w9 (claude-opus-evo): claude/anthropic/opus");
+  });
+
+  it("refuses a second verdict at the head the duplicate check counted", () => {
+    const r = run({ seen: 1 });
+    expect(r.status).toBe(2);
+    expect(r.err).toContain("already has a APPROVE verdict at aaaaaaaa");
+    expect(r.calls).not.toContain("comment");
+  });
+
+  it("uses the worker's own Reviewed by line verbatim when the body carries one", () => {
+    const own = "Reviewed by: evo-w9 (claude-opus-evo): claude-code/anthropic/claude-opus-5-6";
+    const r = run({ body: `Model: anthropic/claude-opus-5-6\n\n${own}\n\nLooks good.\n` });
+    expect(r.status, r.err).toBe(0);
+    expect(r.comment).toContain(own);
+    expect(r.comment).not.toContain("claude/anthropic/opus");
+    expect(r.comment.match(/Reviewed by:/g)).toHaveLength(1);
+  });
+
+  it("refuses a body Reviewed by line naming another provider", () => {
+    const r = run({ body: "Reviewed by: evo-w9 (claude-opus-evo): claude/openai/gpt-6.2-sol\n\nbody\n" });
+    expect(r.status).toBe(6);
+    expect(r.err).toContain("names another provider than this slot's record");
+    expect(r.calls).not.toContain("comment");
   });
 });

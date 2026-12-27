@@ -98,6 +98,25 @@ case "$prov" in
     echo "refused: the provenance template did not expand ($prov): the slot's review-post is out of date (agentd prepare writes it); report this to your lead — the verdict was not posted" >&2
     exit 3 ;;
 esac
+# #302: the reviewer's own string wins. A worker writes "Reviewed by: <worker> (<kind>): <cli>/<provider>/<model>" in its
+# verdict body; the script uses that line verbatim — after checking its provider is the one the runner recorded (the
+# provenance file is the program's record, so a body that names another provider is refused, not trusted).
+worker_prov=""
+if [ -f "$body" ]; then
+  worker_prov=$(grep -m1 '^[[:space:]]*Reviewed by:' "$body" 2>/dev/null | sed 's/^[[:space:]]*//' || true)
+fi
+if [ -n "$worker_prov" ]; then
+  want_provider=""
+  [ -f .agent/verdict-provenance.json ] && want_provider=$(jq -r '.provider // ""' .agent/verdict-provenance.json 2>/dev/null || true)
+  if [ -z "$want_provider" ] || [ "$want_provider" = "unknown" ]; then
+    echo "refused: the slot's verdict provenance has no provider, and the body's own Reviewed by line cannot be checked against it: report this to your lead (the lead posts the verdict), the verdict was not posted" >&2
+    exit 5
+  fi
+  case "$(printf '%s' "$worker_prov" | tr 'A-Z' 'a-z')" in
+    *"$want_provider"*) prov="$worker_prov" ;;
+    *) echo "refused: the Reviewed by line in the body names another provider than this slot's record (the runner recorded $want_provider): $worker_prov. Do not post the verdict; report this to your lead." >&2; exit 6 ;;
+  esac
+fi
 # One verdict per head and kind: a second verdict of the same kind is refused, but a *different* kind at the same head
 # supersedes it (a reviewer that changes its mind must reach the PR: #240 — a CHANGES_REQUESTED that never got posted left
 # the APPROVE as the newest verdict).
@@ -116,7 +135,7 @@ case "$(printf '%s' "$want_model" | tr '[:upper:]' '[:lower:]')" in
     esac ;;
 esac
 # #285: a verdict without a "Reviewed by:" line (posted with plain gh) leaves the head unusable: this one replaces it.
-seen_head=$(gh api "repos/$repo/issues/$pr/comments?per_page=100" --jq "[.[] | select((.body // \"\") | test(\"Verdict: \" + \"$verdict\")) | select(.body | test(\"Head reviewed: $short|Head: $short\")) | select((.body // \"\") | test(\"Reviewed by:\"))] | length" 2>/dev/null || echo 0)
+seen_head=$(gh api "repos/$repo/issues/$pr/comments?per_page=100" --jq "[.[] | select((.body // \\\"\\\") | test(\\\"Verdict: \\\" + \\\"$verdict\\\")) | select(.body | test(\\\"Head reviewed: $short|Head: $short\\\")) | select((.body // \\\"\\\") | test(\\\"Reviewed by:\\\"))] | length" 2>/dev/null || echo 0)
 case "$seen_head" in ''|*[!0-9]*) seen_head=0 ;; esac
 if [ "$seen_head" -gt 0 ]; then
   echo "refused: $repo#$pr already has a $verdict verdict at $short: one verdict per head and kind. A different verdict (a reviewer that changed its mind) supersedes it and is accepted; this one is a duplicate." >&2
@@ -124,7 +143,7 @@ if [ "$seen_head" -gt 0 ]; then
 fi
 tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
-{ printf 'Verdict: %s %s\nHead reviewed: %s\n\n' "$verdict" "$head" "$head"; [ -n "$prov" ] && printf '%s\n\n' "$prov"; cat "$body"; } > "$tmp"
+{ printf 'Verdict: %s %s\nHead reviewed: %s\n\n' "$verdict" "$head" "$head"; [ -n "$prov" ] && printf '%s\n\n' "$prov"; grep -v '^[[:space:]]*Reviewed by:' "$body" || true; } > "$tmp"
 if [ "\${DRY:-0}" = 1 ]; then echo "would post $verdict at $short on $repo#$pr"; exit 0; fi
 gh pr comment "$pr" -R "$repo" --body-file "$tmp" >/dev/null
 event=comment
@@ -135,7 +154,9 @@ gh pr review "$pr" -R "$repo" --"$event" --body "Verdict: $verdict at $head (see
 # policy reads. If the status did not follow (the xreview-labels run failed or did not run), refresh it once and warn.
 if [ "$verdict" = APPROVE ]; then
   read_status() {
-    gh api "repos/$repo/commits/$head/status" --jq '[.statuses[] | select(.context | test("verdict[ _-]*(at[ _-]*head|check)"; "i")) | .state] | first // "MISSING"' 2>/dev/null || echo MISSING
+    # #302: the commit-status API answers lower-case (success); the comparisons below are upper-case.
+    st=$(gh api "repos/$repo/commits/$head/status" --jq '[.statuses[] | select(.context | test("verdict[ _-]*(at[ _-]*head|check)"; "i")) | .state] | first // "MISSING"' 2>/dev/null || echo MISSING)
+    printf '%s' "$st" | tr 'a-z' 'A-Z'
   }
   state=$(read_status)
   if [ "$state" != "SUCCESS" ]; then

@@ -2342,7 +2342,10 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
                   try {
                     const fallbackRoom = (ctx as { workRoom?: string }).workRoom ?? ctx.cfg.project.matrix.workRoom;
                     if (fallbackRoom && ctx.matrix) {
-                      await ctx.matrix.send({ roomId: fallbackRoom, body: `Owner question could not be delivered (${why}) — ${String(actor).replace(/^lead:/, "")} ${s.id}: ${s.question}\n\nThis is a Matrix membership problem, not a delivery to retry: the superagent should relay the question to the owner in #sir.`, mentions: ["@superagent:swarm.shinaoka"] });
+                      // #301: one message carries the step and the question; the superagent receives it and the owner is
+                      // mentioned too (the owner is in every lead's work room), so the question reaches them even while the
+                      // membership is wrong.
+                      await ctx.matrix.send({ roomId: fallbackRoom, body: `Owner question could not be delivered (${why}) — ${String(actor).replace(/^lead:/, "")} ${s.id}: ${s.question}\n\nThis is a Matrix membership problem, not a delivery to retry: the superagent should relay the question to the owner in #sir.`, mentions: ["@superagent:swarm.shinaoka", ctx.cfg.project.matrix.ownerId] });
                       out.push("(the question was reported in your work room for the superagent to relay to #sir)");
                     }
                   } catch { /* the report is best effort: the ledger error stands */ }

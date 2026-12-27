@@ -46,6 +46,8 @@ export interface MatrixPort {
   /** #298: the two-member room this account shares with the owner (a lead's DM), so a question reaches the owner even when
    * the run was not woken in that DM. Absent or undefined: no such room. */
   ownerDm?(ownerId: string): Promise<string | undefined>;
+  /** #301: the rooms this account has joined, for the startup check that names a missing membership. */
+  rooms?(): Promise<string[]>;
   /** Bring the transport up before the first `waitForMentions` (the appservice starts listening); absent for the others. */
   start?(): Promise<void>;
   stop?(): Promise<void>;

@@ -26,6 +26,7 @@ import { writeCutOffHandoff } from "./handoff.js";
 import { defaultResolveModel } from "./daemon.js";
 import { leadPrompt } from "./prompt.js";
 import { agentSessionKey, providerLabel, resolveWithPlan, sessionIdFor } from "./model.js";
+import { roomProblems } from "./room-check.js";
 import { relayedFrom } from "./matrix/relay.js";
 import { RunGate, mayWake, stage, trickleAllowed, type WakeKind } from "./run-gate.js";
 import { levelForKinds } from "./reasoning-by-wake.js";
@@ -1080,12 +1081,31 @@ export class LeadDaemon {
     ensureDir(this.o.stateDir);
     this.log(`lead "${this.lead.name}" of "${this.cfg.project.name}", memory ${this.memory.root}, daily cap $${(leadBudget(this.cfg.project, this.lead.id).dailyCost ?? 0).toFixed(2)}`);
     this.log(`model: ${providerLabel(this.cfg.project)}`);
+    // #301: name a missing membership at startup, not at the first failed send.
+    await this.checkRooms();
     // #166: the App's installation tokens for the owners this lead reads (the key is on this Mac); refreshed while it runs.
     const owners = [...new Set([...this.lead.repos, ...this.lead.upstream].map((r) => r.split("/")[0]))];
     this.stopAppTokens = await primeAppTokens(owners, { log: (m) => this.log(m) }).catch((e) => { this.log(`GitHub App: ${(e as Error).message}`); return () => {}; });
     await this.scheduler.catchUp();
     this.stopTicks = (this.o.interval ?? ((fn, ms) => { const t = setInterval(fn, ms); return () => clearInterval(t); }))(() => { void this.tickSafe(); }, 30_000);
     void this.feedLoop();
+  }
+
+  /** #301: the work room and the room a needs_owner question goes to must be rooms this account has joined. */
+  private async checkRooms(): Promise<void> {
+    const m = this.o.matrix;
+    if (!m?.rooms) return;
+    try {
+      const rooms = await m.rooms();
+      const ownerDm = await m.ownerDm?.(this.cfg.project.matrix.ownerId).catch(() => undefined);
+      const who = `lead-${this.lead.id}`;
+      const problems = roomProblems({
+        who, rooms, ownerRoom: this.cfg.project.matrix.ownerRoom, ...(ownerDm ? { ownerDm } : {}),
+        workRooms: this.lead.workRoom ? [this.lead.workRoom] : [],
+        ownerDelivery: ownerDm ? "dm" : "owner",
+      });
+      for (const p of problems) this.log(`ERROR room: ${p}`);
+    } catch (e) { this.log(`room check skipped: ${(e as Error).message.slice(0, 120)}`); }
   }
 
   async stop(): Promise<void> {
