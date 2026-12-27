@@ -19,7 +19,7 @@ import { leadLedgers } from "./ledger/peers.js";
 import { modelFamily, modelFamilyOfHint } from "./worker-kinds.js";
 import { LedgerView } from "./ledger/ledger.js";
 import { RunGate, mayWake, stage, trickleAllowed, type WakeKind } from "./run-gate.js";
-import { PROBE_EVERY_MS, probeProvider, readHealth, recovered, writeHealth } from "./provider-health.js";
+import { PROBE_EVERY_MS, probeProvider, readHealth, recovered, usableAgainFor, writeHealth } from "./provider-health.js";
 import { stallCheck } from "./ledger/stall.js";
 import { MatrixPort, Mention } from "./matrix/types.js";
 import { agentKind } from "./matrix/wake.js";
@@ -917,7 +917,9 @@ export class Daemon {
 
   async start(): Promise<void> {
     this.log(`serving "${this.cfg.project.name}", rules ${this.cfg.rulesHash.slice(0, 12)}`);
-    this.log(`model: ${providerLabel(this.cfg.project)}`);
+    // #304: the startup line names the provider with the stored recoveries honoured (the leads read the same file).
+    this.usableAgain = usableAgainFor(this.cfg.project, readHealth(this.o.projectStateDir ?? this.o.stateDir), this.clock());
+    this.log(`model: ${providerLabel({ ...this.cfg.project, usableAgain: this.usableAgain })}`);
     // #301: name a missing membership at startup (the owner's room, each lead's work room).
     await this.checkRooms();
     // A GitHub App's installation token, for the organisations that allow no personal token (2026-12-08): primed at
@@ -977,14 +979,16 @@ export class Daemon {
    * `project.usableAgain`, so the switch is automatic in both directions.
    */
   private async probeProviders(): Promise<void> {
-    const listed = this.cfg.project.unavailable ?? [];
+    // #304: a provider the owner moved away from is not probed: the probe exists to notice a quota reset, not to undo a switch.
+    const retired = this.cfg.project.retired ?? [];
+    const listed = (this.cfg.project.unavailable ?? []).filter((x) => !retired.some((r) => r.toLowerCase() === x.toLowerCase()));
     if (!listed.length) return;
     // One file for the whole project: a probe by any agent is seen by all of them, and by `providers-apply.sh` on the
     // worker side, so "recovered" means the same thing everywhere.
     const dir = this.o.projectStateDir ?? this.o.stateDir;
     const health = readHealth(dir);
     // Read before probing: a recovery another agent found is honoured at this tick, not at the next one.
-    this.usableAgain = recovered(health, listed, this.clock());
+    this.usableAgain = usableAgainFor(this.cfg.project, health, this.clock());
     const now = this.clock();
     // Never probed counts as due: `Date.parse("")` is NaN, and `NaN >= x` is false, which made the list never probed.
     const due = listed.filter((p) => {
@@ -1002,7 +1006,7 @@ export class Daemon {
       if (r.ok) await this.tellOwner(`provider ${name} answers again (six-hourly probe): it is back in the choice — no configuration change needed.`).catch(() => {});
     }
     writeHealth(dir, health);
-    this.usableAgain = recovered(health, listed, now);
+    this.usableAgain = usableAgainFor(this.cfg.project, health, now);
   }
 
   /** One line to the owner's room: the program's own note, not a run's message. */

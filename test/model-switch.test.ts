@@ -74,3 +74,33 @@ describe("a provider that answered the probe is used even though it is listed (#
     expect(chooseCustom(opencode, [ollama], at(13), ["opencode-go"], ["opencode-go"])?.provider).toBe("opencode-go");
   });
 });
+
+describe("a provider the owner moved away from is retired (#304)", () => {
+  const command = spec("commandcode", []);
+  const ollama = spec("ollama-cloud", []);
+  const fireworks = { ...spec("fireworks", []), model: "accounts/fireworks/models/deepseek-v4p1-flash-1214" };
+
+  it("is never chosen, also when a stored probe says it is healthy", () => {
+    const chosen = chooseCustom(command, [ollama, fireworks], at(20), ["commandcode", "ollama-cloud"], ["ollama-cloud"], ["ollama-cloud"]);
+    expect(chosen?.provider).toBe("fireworks");
+  });
+
+  it("a spec naming a retired provider is rewritten to the chosen one", () => {
+    const picked = resolveWithPlan("ollama-cloud/deepseek-v4.1-flash", { custom: command, alternates: [ollama, fireworks], unavailable: ["commandcode", "ollama-cloud"], retired: ["ollama-cloud"] }, at(20), { KEY: "x" });
+    expect(picked.provider).toBe("fireworks");
+  });
+
+  it("the superagent and the leads choose the same provider from the same state", async () => {
+    const { usableAgainFor } = await import("../src/provider-health.js");
+    const { providerLabel } = await import("../src/model.js");
+    const project = { custom: command, alternates: [ollama, fireworks], unavailable: ["commandcode", "ollama-cloud"], retired: ["ollama-cloud"] };
+    // a stored healthy probe for the retired provider: it is ignored by both
+    const health = { "ollama-cloud": { at: at(19).toISOString(), ok: true }, commandcode: { at: at(19).toISOString(), ok: true } };
+    const usableAgain = usableAgainFor(project, health, at(20));
+    expect(usableAgain).toEqual(["commandcode"]);
+    const superagent = providerLabel({ ...project, usableAgain }, at(20));
+    const lead = resolveWithPlan(project.custom.model, { ...project, usableAgain }, at(20), { KEY: "x" });
+    expect(superagent).toBe("commandcode/deepseek-v4.1-flash");
+    expect(`${lead.provider}/${lead.id}`).toBe(superagent);
+  });
+});

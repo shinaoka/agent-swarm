@@ -51,16 +51,38 @@ export const PRUNE_AFTER_PREPARE_MS = 72 * 3600_000;
 export const REVIEW_POST = `#!/bin/sh
 # Post one review verdict on a PR from a worker slot. The verdict is one per head: a review or a verdict comment at this head
 # refuses a second one, which is the rule the reviewer subagent's review_post enforces for a subagent.
-#   review-post <owner/name> <pr> <APPROVE|REJECT|COMMENTS> <body-file>
+#   review-post <owner/name> <pr> <APPROVE|CHANGES_REQUESTED|REJECT|COMMENTS> <body-file> [<head>]
 set -eu
-repo=\${1:?usage: review-post owner/name pr APPROVE|REJECT|COMMENTS body-file}
-pr=\${2:?usage: review-post owner/name pr APPROVE|REJECT|COMMENTS body-file}
-verdict=\${3:?usage: review-post owner/name pr APPROVE|REJECT|COMMENTS body-file}
-body=\${4:?usage: review-post owner/name pr APPROVE|REJECT|COMMENTS body-file}
-case "$verdict" in APPROVE|REJECT|COMMENTS) ;; *) echo "verdict must be APPROVE, REJECT or COMMENTS" >&2; exit 1 ;; esac
+repo=\${1:?usage: review-post owner/name pr APPROVE|CHANGES_REQUESTED body-file [head]}
+pr=\${2:?usage: review-post owner/name pr APPROVE|CHANGES_REQUESTED body-file [head]}
+verdict=\${3:?usage: review-post owner/name pr APPROVE|CHANGES_REQUESTED body-file [head]}
+body=\${4:?usage: review-post owner/name pr APPROVE|CHANGES_REQUESTED body-file [head]}
+# #303: the caller names the verdict word. CHANGES_REQUESTED is the rule's word (REJECT is the older alias); the Verdict
+# line is written with the canonical token, the form the xreview gate parses.
+case "$verdict" in
+  APPROVE) token=APPROVE ;;
+  CHANGES_REQUESTED|REJECT) token=CHANGES_REQUESTED ;;
+  COMMENTS) token=COMMENTS ;;
+  *) echo "verdict must be APPROVE, CHANGES_REQUESTED or COMMENTS" >&2; exit 1 ;;
+esac
 [ -f "$body" ] || { echo "no such body file: $body" >&2; exit 1; }
-head=$(gh pr view "$pr" -R "$repo" --json headRefOid --jq .headRefOid)
-[ -n "$head" ] || { echo "could not read the head of $repo#$pr" >&2; exit 1; }
+# #303: read the PR with REST, not gh pr view (GraphQL; the slots read through REST). The full 40-hex head may be given by
+# the caller as the fifth argument or REVIEW_HEAD; when given it must be the PR's head now — a verdict about an older head
+# would not count at the gate.
+pr_head=$(gh api "repos/$repo/pulls/$pr" --jq '.head.sha // empty' 2>/dev/null || true)
+[ -n "$pr_head" ] || { echo "could not read the head of $repo#$pr" >&2; exit 1; }
+pr_head=$(printf '%s' "$pr_head" | tr 'A-F' 'a-f')
+head_arg=\${5:-\${REVIEW_HEAD:-}}
+if [ -n "$head_arg" ]; then
+  case "$head_arg" in
+    *[!0-9a-fA-F]*) echo "refused: the head must be the full 40-hex commit, not $head_arg" >&2; exit 1 ;;
+  esac
+  [ "\${#head_arg}" -eq 40 ] || { echo "refused: the head must be the full 40-hex commit, not $head_arg" >&2; exit 1; }
+  head=$(printf '%s' "$head_arg" | tr 'A-F' 'a-f')
+  [ "$head" = "$pr_head" ] || { echo "refused: the PR's head is now $pr_head, the verdict names $head: review the current head (or leave the head argument out to use the PR's head)" >&2; exit 1; }
+else
+  head=$pr_head
+fi
 short=$(printf '%s' "$head" | cut -c1-8)
 seen=$(gh api "repos/$repo/pulls/$pr/reviews" --jq "[.[] | select(.commit_id == \\"$head\\") | select((.body // \\"\\") | test(\\"provisional|truncated\\"; \\"i\\") | not) | .user.login] | unique | join(\\",\\")")
 if [ -n "$seen" ]; then
@@ -135,24 +157,24 @@ case "$(printf '%s' "$want_model" | tr '[:upper:]' '[:lower:]')" in
     esac ;;
 esac
 # #285: a verdict without a "Reviewed by:" line (posted with plain gh) leaves the head unusable: this one replaces it.
-seen_head=$(gh api "repos/$repo/issues/$pr/comments?per_page=100" --jq "[.[] | select((.body // \\\"\\\") | test(\\\"Verdict: \\\" + \\\"$verdict\\\")) | select(.body | test(\\\"Head reviewed: $short|Head: $short\\\")) | select((.body // \\\"\\\") | test(\\\"Reviewed by:\\\"))] | length" 2>/dev/null || echo 0)
+seen_head=$(gh api "repos/$repo/issues/$pr/comments?per_page=100" --jq "[.[] | select((.body // \\\"\\\") | test(\\\"Verdict: \\\" + \\\"$token\\\")) | select(.body | test(\\\"Head reviewed: $short|Head: $short\\\")) | select((.body // \\\"\\\") | test(\\\"Reviewed by:\\\"))] | length" 2>/dev/null || echo 0)
 case "$seen_head" in ''|*[!0-9]*) seen_head=0 ;; esac
 if [ "$seen_head" -gt 0 ]; then
-  echo "refused: $repo#$pr already has a $verdict verdict at $short: one verdict per head and kind. A different verdict (a reviewer that changed its mind) supersedes it and is accepted; this one is a duplicate." >&2
+  echo "refused: $repo#$pr already has a $token verdict at $short: one verdict per head and kind. A different verdict (a reviewer that changed its mind) supersedes it and is accepted; this one is a duplicate." >&2
   exit 2
 fi
 tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
-{ printf 'Verdict: %s %s\nHead reviewed: %s\n\n' "$verdict" "$head" "$head"; [ -n "$prov" ] && printf '%s\n\n' "$prov"; grep -v '^[[:space:]]*Reviewed by:' "$body" || true; } > "$tmp"
-if [ "\${DRY:-0}" = 1 ]; then echo "would post $verdict at $short on $repo#$pr"; exit 0; fi
+{ printf 'Verdict: %s at %s\nHead reviewed: %s\n\n' "$token" "$head" "$head"; [ -n "$prov" ] && printf '%s\n\n' "$prov"; grep -v '^[[:space:]]*Reviewed by:' "$body" || true; } > "$tmp"
+if [ "\${DRY:-0}" = 1 ]; then echo "would post $token at $short on $repo#$pr"; exit 0; fi
 gh pr comment "$pr" -R "$repo" --body-file "$tmp" >/dev/null
 event=comment
-[ "$verdict" = APPROVE ] && event=approve
-[ "$verdict" = REJECT ] && event=request-changes
-gh pr review "$pr" -R "$repo" --"$event" --body "Verdict: $verdict at $head (see the comment above)" >/dev/null 2>&1 || true
+[ "$token" = APPROVE ] && event=approve
+[ "$token" = CHANGES_REQUESTED ] && event=request-changes
+gh pr review "$pr" -R "$repo" --"$event" --body "Verdict: $token at $head (see the comment above)" >/dev/null 2>&1 || true
 # #223: the verdict comment is what the review gate reads; the repository's "verdict at head" status is what the branch
 # policy reads. If the status did not follow (the xreview-labels run failed or did not run), refresh it once and warn.
-if [ "$verdict" = APPROVE ]; then
+if [ "$token" = APPROVE ]; then
   read_status() {
     # #302: the commit-status API answers lower-case (success); the comparisons below are upper-case.
     st=$(gh api "repos/$repo/commits/$head/status" --jq '[.statuses[] | select(.context | test("verdict[ _-]*(at[ _-]*head|check)"; "i")) | .state] | first // "MISSING"' 2>/dev/null || echo MISSING)
@@ -170,7 +192,7 @@ if [ "$verdict" = APPROVE ]; then
     [ "$state" = "SUCCESS" ] || echo "warning: the verdict is posted; the repository's verdict at head status is $state after one /xreview-refresh — report this (the branch policy blocks the merge)" >&2
   fi
 fi
-echo "posted $verdict at $short on $repo#$pr"
+echo "posted $token at $short on $repo#$pr"
 
 `;
 

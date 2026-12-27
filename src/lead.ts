@@ -2,7 +2,7 @@ import { appendFileSync, existsSync, readdirSync, readFileSync, realpathSync, wr
 import { dirname, join, resolve } from "node:path";
 import { StreamFn } from "@mariozechner/pi-agent-core";
 import { Model } from "@mariozechner/pi-ai";
-import { LeadConfig, LoadedConfig, ScheduleJob, leadBudget, leadUserId, loadConfig, loadLead, scheduleProblems } from "./config.js";
+import { LeadConfig, LoadedConfig, ProjectConfig, ScheduleJob, leadBudget, leadUserId, loadConfig, loadLead, scheduleProblems } from "./config.js";
 import { ScheduleBook } from "./agent-schedules.js";
 import { primeAppTokens } from "./gh-app-prime.js";
 import { GateRunner, gateExitCode, makeGateRunner } from "./gates/run.js";
@@ -26,6 +26,7 @@ import { writeCutOffHandoff } from "./handoff.js";
 import { defaultResolveModel } from "./daemon.js";
 import { leadPrompt } from "./prompt.js";
 import { agentSessionKey, providerLabel, resolveWithPlan, sessionIdFor } from "./model.js";
+import { readHealth, usableAgainFor } from "./provider-health.js";
 import { roomProblems } from "./room-check.js";
 import { relayedFrom } from "./matrix/relay.js";
 import { RunGate, mayWake, stage, trickleAllowed, type WakeKind } from "./run-gate.js";
@@ -362,7 +363,9 @@ export class LeadDaemon {
     // The same per-run provider choice as the superagent's: a provider whose quota is gone must be skipped here too, or
     // every lead run stops on a 429 and records nothing but the prompt (measured 2026-12-11: the superagent was healthy and
     // the leads produced empty runs for hours because only the superagent's resolver had learned `unavailable`).
-    this.resolve = o.resolveModel ?? ((spec) => resolveWithPlan(spec, this.cfg.project, this.clock()));
+    // #304: the leads read the same provider-health file as the superagent, so a recovered (or retired) provider is seen
+    // identically by both: one file, one choice.
+    this.resolve = o.resolveModel ?? ((spec) => resolveWithPlan(spec, this.planConfig(), this.clock()));
     this.fingerprint = base.fingerprint;
     this.book = new ScheduleBook({ memory: this.memory, clock: this.clock, agent: `lead:${o.lead}`, cfg: () => this.cfg, repos: () => this.lead.repos, onChange: () => this.applyJobs(), log: this.log });
     const gateRunner = o.gateRunner ?? makeGateRunner(o.configDir, this.gh, {
@@ -1077,10 +1080,17 @@ export class LeadDaemon {
 
   // ---- life cycle ---------------------------------------------------------------
 
+  /** #304: the project's provider choice with the shared probe results taken into account (and retired providers excluded). */
+  private planConfig(): ProjectConfig {
+    const dir = this.o.projectStateDir ?? this.o.stateDir;
+    const usableAgain = usableAgainFor(this.cfg.project, readHealth(dir), this.clock());
+    return { ...this.cfg.project, ...(usableAgain.length ? { usableAgain } : {}) } as ProjectConfig;
+  }
+
   async start(): Promise<void> {
     ensureDir(this.o.stateDir);
     this.log(`lead "${this.lead.name}" of "${this.cfg.project.name}", memory ${this.memory.root}, daily cap $${(leadBudget(this.cfg.project, this.lead.id).dailyCost ?? 0).toFixed(2)}`);
-    this.log(`model: ${providerLabel(this.cfg.project)}`);
+    this.log(`model: ${providerLabel(this.planConfig())}`);
     // #301: name a missing membership at startup, not at the first failed send.
     await this.checkRooms();
     // #166: the App's installation tokens for the owners this lead reads (the key is on this Mac); refreshed while it runs.

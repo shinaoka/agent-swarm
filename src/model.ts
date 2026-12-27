@@ -86,7 +86,7 @@ export function atPeak(c: CustomModel, now: Date = new Date()): boolean {
  * The provider to use now: the one that is off-peak. `primary` wins when both are (its rates are the ones the config
  * documents), and a peak on both takes the primary as well rather than failing a run.
  */
-export function chooseCustom(primary: CustomModel | undefined, alternates: CustomModel[] = [], now: Date = new Date(), unavailable: string[] = [], usableAgain: string[] = []): CustomModel | undefined {
+export function chooseCustom(primary: CustomModel | undefined, alternates: CustomModel[] = [], now: Date = new Date(), unavailable: string[] = [], usableAgain: string[] = [], retired: string[] = []): CustomModel | undefined {
   const all = [primary, ...alternates].filter(Boolean) as CustomModel[];
   if (all.length < 2) return primary;
   // A provider whose quota is gone answers 429 whatever the clock says: it is not a candidate at all (#90 follow-up,
@@ -94,8 +94,10 @@ export function chooseCustom(primary: CustomModel | undefined, alternates: Custo
   // `usableAgain` is the automatic half: a provider whose quota was gone and that answered the six-hourly probe comes back
   // without anyone editing the list (owner, 2026-12-11).
   const back = new Set(usableAgain.map((x) => x.toLowerCase()));
+  const gone = new Set(retired.map((x) => x.toLowerCase()));
   const down = new Set(unavailable.map((x) => x.toLowerCase()).filter((x) => !back.has(x)));
-  const usable = all.filter((c) => !down.has(c.provider.toLowerCase()));
+  // #304: a retired provider is never chosen, whatever a stored probe says ("a healthy result is stored" is not a choice).
+  const usable = all.filter((c) => !down.has(c.provider.toLowerCase()) && !gone.has(c.provider.toLowerCase()));
   if (!usable.length) return primary; // nothing is known-good: try the configured one rather than fail here
   const off = usable.find((c) => !atPeak(c, now));
   return off ?? usable[0];
@@ -113,19 +115,22 @@ export const isQuotaError = (text: string | undefined): boolean =>
 /** The provider and model id a run will use right now, for the startup log: the usage page names the model, and a stale pin is
  * invisible without it (2026-12-27: the agents ran `deepseek-v4.1-flash:1017` for weeks because the untagged name resolved to
  * the October snapshot). */
-export function providerLabel(cfg: { custom?: CustomModel; alternates?: CustomModel[]; unavailable?: string[] }, now: Date = new Date()): string {
-  const c = chooseCustom(cfg.custom, cfg.alternates ?? [], now, cfg.unavailable ?? []);
+export function providerLabel(cfg: { custom?: CustomModel; alternates?: CustomModel[]; unavailable?: string[]; retired?: string[]; usableAgain?: string[] }, now: Date = new Date()): string {
+  const c = chooseCustom(cfg.custom, cfg.alternates ?? [], now, cfg.unavailable ?? [], cfg.usableAgain ?? [], cfg.retired ?? []);
   return c ? `${c.provider}/${c.model}` : "(no configured provider)";
 }
 
 export function providerPlan(
-  cfg: { custom?: CustomModel; alternates?: CustomModel[]; unavailable?: string[] },
+  cfg: { custom?: CustomModel; alternates?: CustomModel[]; unavailable?: string[]; retired?: string[]; usableAgain?: string[] },
   now: Date = new Date(),
 ): { provider: string; reason: "off-peak" | "unavailable-skip" | "only-choice" | "primary" } {
   const primary = cfg.custom;
   const all = [primary, ...(cfg.alternates ?? [])].filter(Boolean) as CustomModel[];
-  const down = new Set((cfg.unavailable ?? []).map((x) => x.toLowerCase()));
-  const chosen = chooseCustom(primary, cfg.alternates ?? [], now, cfg.unavailable ?? [], (cfg as any).usableAgain ?? []);
+  const back = new Set((cfg.usableAgain ?? []).map((x) => x.toLowerCase()));
+  const gone = new Set((cfg.retired ?? []).map((x) => x.toLowerCase()));
+  // #304: the provider named here is the one with recovered providers honoured and retired providers excluded.
+  const down = new Set([...(cfg.unavailable ?? []).map((x) => x.toLowerCase()).filter((x) => !back.has(x)), ...gone]);
+  const chosen = chooseCustom(primary, cfg.alternates ?? [], now, cfg.unavailable ?? [], cfg.usableAgain ?? [], cfg.retired ?? []);
   if (!chosen) return { provider: "(none)", reason: "primary" };
   if (all.length < 2) return { provider: chosen.provider, reason: "only-choice" };
   if (down.size && all.every((c) => down.has(c.provider.toLowerCase()))) return { provider: chosen.provider, reason: "primary" };
@@ -144,11 +149,11 @@ export function providerPlan(
  */
 export function resolveWithPlan(
   spec: string,
-  cfg: { custom?: CustomModel; alternates?: CustomModel[]; unavailable?: string[] },
+  cfg: { custom?: CustomModel; alternates?: CustomModel[]; unavailable?: string[]; retired?: string[]; usableAgain?: string[] },
   now: Date = new Date(),
   env: NodeJS.ProcessEnv = process.env,
 ): Model<any> {
-  const chosen = chooseCustom(cfg.custom, cfg.alternates ?? [], now, cfg.unavailable ?? []);
+  const chosen = chooseCustom(cfg.custom, cfg.alternates ?? [], now, cfg.unavailable ?? [], cfg.usableAgain ?? [], cfg.retired ?? []);
   const i = spec.indexOf("/");
   // A **bare** name (`deepseek-v4.1-flash`) is the project's model, not a provider: every configured provider serves it and
   // the run's choice answers it. Providers spell it differently (`deepseek/deepseek-v4.1-flash` for Command Code), so
@@ -156,7 +161,7 @@ export function resolveWithPlan(
   // agents on ollama-cloud after Command Code became the primary (2026-12-11).
   if (i <= 0) return chosen ? buildCustomModel(chosen, env) : resolveModel(spec, undefined, env);
   const named = spec.slice(0, i);
-  const down = new Set((cfg.unavailable ?? []).map((x) => x.toLowerCase()).filter((x) => !new Set(((cfg as any).usableAgain ?? []).map((v: string) => v.toLowerCase())).has(x)));
+  const down = new Set([...(cfg.unavailable ?? []).map((x) => x.toLowerCase()).filter((x) => !new Set((cfg.usableAgain ?? []).map((v: string) => v.toLowerCase())).has(x)), ...(cfg.retired ?? []).map((x) => x.toLowerCase())]);
   // `provider/model` names a provider on purpose: honour it, unless that provider is out of quota, in which case the run's
   // choice answers it (a subagent role must not pin an exhausted provider).
   if (down.has(named.toLowerCase())) return chosen ? buildCustomModel(chosen, env) : resolveModel(spec, undefined, env);

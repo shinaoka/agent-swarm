@@ -499,7 +499,8 @@ describe("the slot's review-post command (#103)", () => {
     expect(script).toContain(`[ -n "$prov" ] && printf '%s\n\n' "$prov"`);
     // the posting path is still there after the guards (the provenance work once dropped it)
     expect(script).toContain('gh pr comment "$pr" -R "$repo" --body-file "$tmp"');
-    expect(script).toContain("--body \"Verdict: $verdict at $head (see the comment above)\"");
+    expect(script).toContain("--body \"Verdict: $token at $head (see the comment above)\"");
+    expect(script).toContain(`Verdict: %s at %s`);
   });
 });
 
@@ -1138,7 +1139,7 @@ describe("a verdict without provenance is replaced at the same head (#285)", () 
 
 describe("the slot's review-post on a real call (#302)", () => {
   const HEAD = "aaaaaaaabbbbbbbbccccccccddddddddeeeeeeee";
-  const run = (o: { body?: string; provenance?: string; seen?: number; status?: string; verdict?: string } = {}) => {
+  const run = (o: { body?: string; provenance?: string; seen?: number; status?: string; verdict?: string; head?: string; prHead?: string } = {}) => {
     const dir = mkdtempSync(join(tmpdir(), "rp302-"));
     const bin = join(dir, ".agent", "bin");
     const fake = join(dir, "fake");
@@ -1158,7 +1159,8 @@ for a in "$@"; do
   prev="$a"
 done
 case "$*" in
-  *"pr view"*"headRefOid"*) echo "${HEAD}"; exit 0 ;;
+  *"/pulls/"*) case "$jqexpr" in *"head.sha"*) echo "${o.prHead ?? HEAD}" ;; esac; exit 0 ;;
+  *"pr view"*) echo "GRAPHQL-CALLED" >&2; exit 7 ;;
   *"pr review"*) echo "review $*" >> "${cap}/calls"; exit 0 ;;
   *"pr comment"*)
     echo "comment $*" >> "${cap}/calls"
@@ -1172,7 +1174,8 @@ case "$*" in
 esac
 exit 0
 `, { mode: 0o755 });
-    const r = spawnSync("sh", [join(bin, "review-post"), "org/repo", "344", o.verdict ?? "APPROVE", bodyFile], { cwd: dir, env: { ...process.env, PATH: `${fake}:${process.env.PATH ?? ""}` }, encoding: "utf8" });
+    const args = [join(bin, "review-post"), "org/repo", "344", o.verdict ?? "APPROVE", bodyFile, ...(o.head ? [o.head] : [])];
+    const r = spawnSync("sh", args, { cwd: dir, env: { ...process.env, PATH: `${fake}:${process.env.PATH ?? ""}` }, encoding: "utf8" });
     const calls = existsSync(join(cap, "calls")) ? readFileSync(join(cap, "calls"), "utf8") : "";
     const comment = existsSync(join(cap, "comment.md")) ? readFileSync(join(cap, "comment.md"), "utf8") : "";
     return { status: r.status, out: `${r.stdout ?? ""}`, err: `${r.stderr ?? ""}`, calls, comment };
@@ -1184,7 +1187,7 @@ exit 0
     expect(r.out).toContain("posted APPROVE at aaaaaaaa on org/repo#344");
     expect(r.err).not.toContain("warning:");
     expect(r.calls).not.toContain("/xreview-refresh");
-    expect(r.comment).toContain(`Verdict: APPROVE ${HEAD}`);
+    expect(r.comment).toContain(`Verdict: APPROVE at ${HEAD}`);
     expect(r.comment).toContain("Head reviewed: aaaaaaaabbbbbbbbccccccccddddddddeeeeeeee");
     expect(r.comment).toContain("Reviewed by: evo-w9 (claude-opus-evo): claude/anthropic/opus");
   });
@@ -1210,5 +1213,26 @@ exit 0
     expect(r.status).toBe(6);
     expect(r.err).toContain("names another provider than this slot's record");
     expect(r.calls).not.toContain("comment");
+  });
+
+  it("posts CHANGES_REQUESTED (the gate's word) and reads the head through REST, never gh pr view (#303)", () => {
+    const r = run({ verdict: "CHANGES_REQUESTED" });
+    expect(r.status, r.err).toBe(0);
+    expect(r.err).not.toContain("GRAPHQL-CALLED");
+    expect(r.comment).toContain(`Verdict: CHANGES_REQUESTED at ${HEAD}`);
+    expect(r.calls).toContain("--request-changes");
+  });
+
+  it("accepts the full head from the caller and refuses one that is not the PR's head now (#303)", () => {
+    const ok = run({ head: HEAD });
+    expect(ok.status, ok.err).toBe(0);
+    expect(ok.comment).toContain(`Verdict: APPROVE at ${HEAD}`);
+    const stale = run({ head: "1".repeat(40) });
+    expect(stale.status).toBe(1);
+    expect(stale.err).toContain("the PR's head is now");
+    const short = run({ head: "abc123" });
+    expect(short.status).toBe(1);
+    expect(short.err).toContain("full 40-hex");
+    expect(short.calls).not.toContain("comment");
   });
 });

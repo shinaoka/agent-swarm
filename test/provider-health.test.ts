@@ -32,3 +32,14 @@ describe("a provider that answers again comes back by itself", () => {
     expect(recovered(readHealth(dir), ["opencode-go"], at(1))).toEqual([]);
   });
 });
+
+describe("a retired provider is never recovered by a probe (#304)", () => {
+  it("usableAgainFor leaves it out even when it answered", async () => {
+    const { usableAgainFor } = await import("../src/provider-health.js");
+    const at = (n: number) => new Date(Date.UTC(2026, 11, 7, n, 30));
+    const health = { "ollama-cloud": { at: at(1).toISOString(), ok: true }, "opencode-go": { at: at(1).toISOString(), ok: true } };
+    const project = { unavailable: ["ollama-cloud", "opencode-go"], retired: ["ollama-cloud"] };
+    expect(usableAgainFor(project, health, at(2))).toEqual(["opencode-go"]);
+    expect(usableAgainFor(project, health, new Date(at(1).getTime() + PROBE_EVERY_MS + 60_000))).toEqual([]);
+  });
+});

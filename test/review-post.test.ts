@@ -12,12 +12,13 @@ describe("review-post: the jq filter survives the shell (#150)", () => {
     writeFileSync(script, REVIEW_POST);
     chmodSync(script, 0o755);
     const log = join(dir, "gh.log");
-    // a fake gh: records its arguments, answers the two reads the script makes
+    // a fake gh: records its arguments, answers the REST reads the script makes (#303: the head comes from the pulls API)
     writeFileSync(join(dir, "gh"), `#!/bin/sh
 for a in "$@"; do printf 'ARG: %s\\n' "$a" >> ${log}; done
-case "$1 $2" in
-  "pr view") echo "2fc2414800000000000000000000000000000000";;
-  *) echo "";;
+case "$2" in
+  */pulls/*/reviews) echo "" ;;
+  */pulls/*) echo "2fc2414800000000000000000000000000000000" ;;
+  *) echo "" ;;
 esac
 `);
     chmodSync(join(dir, "gh"), 0o755);

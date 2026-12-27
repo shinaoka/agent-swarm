@@ -49,10 +49,24 @@ export async function probeProvider(c: CustomModel, env: NodeJS.ProcessEnv = pro
 }
 
 /** Providers that are listed as unavailable but answered a probe recently enough to be tried again. */
-export function recovered(h: Record<string, ProviderHealth>, unavailable: string[], now: Date = new Date()): string[] {
+export function recovered(h: Record<string, ProviderHealth>, unavailable: string[], now: Date = new Date(), retired: string[] = []): string[] {
+  const gone = new Set(retired.map((x) => x.toLowerCase()));
   return unavailable.filter((p) => {
+    if (gone.has(p.toLowerCase())) return false; // #304: retired is never brought back by a probe
     const s = h[p.toLowerCase()] ?? h[p];
     if (!s?.ok) return false;
     return now.getTime() - Date.parse(s.at) < PROBE_EVERY_MS;
   });
+}
+
+/**
+ * #304: the recovered-provider list both the superagent and the leads use, from the shared probe file and the project's
+ * two lists. `unavailable` is quota-gone (a healthy probe brings it back); `retired` is the owner's move away (never probed,
+ * never brought back, also when a healthy result for it is still stored).
+ */
+export function usableAgainFor(project: { unavailable?: string[]; retired?: string[] }, health: Record<string, ProviderHealth>, now: Date = new Date()): string[] {
+  const retired = project.retired ?? [];
+  const gone = new Set(retired.map((x) => x.toLowerCase()));
+  const listed = (project.unavailable ?? []).filter((x) => !gone.has(x.toLowerCase()));
+  return recovered(health, listed, now, retired);
 }

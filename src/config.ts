@@ -125,6 +125,11 @@ export interface ProjectConfig {
    * answers 429 whatever the clock says. The owner flips it; a quota error is reported, not silently overridden (2026-12-10).
    */
   unavailable?: string[];
+  /**
+   * #304 (owner, 2026-12-28): providers the owner has **moved away from**. They are never chosen and never probed, even when
+   * a stored probe says they answer — `unavailable` keeps its meaning (quota gone; the six-hourly probe brings it back).
+   */
+  retired?: string[];
   matrix: {
     /** Which implementation of the Matrix port: the Koushi long-poll, or the project's own server as an appservice. */
     backend: "koushi" | "appservice";
@@ -448,6 +453,12 @@ export function parseProject(text: string): ProjectConfig {
     };
   })();
   const unavailable = Array.isArray(t.models?.unavailable) ? t.models.unavailable.map((x: any) => { if (typeof x !== "string" || !x.trim()) throw new Error("config: models.unavailable must be provider ids"); return x.trim(); }) : [];
+  const retired = (() => {
+    const raw = t.models?.retired;
+    if (raw === undefined) return [];
+    if (!Array.isArray(raw)) throw new Error("config: models.retired must be a list of provider ids");
+    return raw.map((x: any) => { if (typeof x !== "string" || !x.trim()) throw new Error("config: models.retired must be provider ids"); return x.trim(); });
+  })();
   // #260: the reasoning level per wake kind. An unknown kind or level is refused at load, naming it.
   const reasoningByWake = (() => {
     const raw = t.models?.reasoning_by_wake;
@@ -473,6 +484,7 @@ export function parseProject(text: string): ProjectConfig {
     ...(custom ? { custom } : {}),
     ...(alternates.length ? { alternates } : {}),
     ...(unavailable.length ? { unavailable } : {}),
+    ...(retired.length ? { retired } : {}),
     ...(reasoningByWake ? { reasoningByWake } : {}),
     ...(mergeReview ? { mergeReview } : {}),
     matrix: {
