@@ -10,6 +10,7 @@ import type { LedgerView } from "./ledger/ledger.js";
 import type { Step } from "./ledger/types.js";
 import { MatrixPort } from "./matrix/types.js";
 import { levelForKinds } from "./reasoning-by-wake.js";
+import { agentSessionKey, sessionIdFor } from "./model.js";
 import { ThreadLog } from "./matrix/threadlog.js";
 import { Memory } from "./memory.js";
 import { writeCutOffHandoff } from "./handoff.js";
@@ -249,8 +250,9 @@ export function makeRunFn(d: SessionDeps): (lane: string, first: InboundItem[], 
       keep();
       typingTimer = setInterval(keep, 20_000);
     }
+    const runModel = d.resolveModel(cfg.project.model);
     const outcome: RunOutcome = await executeRun({
-      id, model: d.resolveModel(cfg.project.model), streamFn: d.streamFn, tools,
+      id, model: runModel, streamFn: d.streamFn, tools,
       systemPrompt: systemPrompt(cfg.project, cfg.rules, cfg.rulesHash, memoryText(d)),
       context: buildContext(d, thread, first, first.find((i) => i.roomId)?.roomId, d.clock(), cfg.project.timezone,
         [lane === DISPATCH_LANE && d.requests ? dispatchContext(cfg.machines, d.requests, cfg.project.timezone, cfg.dispatchKinds) : "", d.portfolio ? portfolioText(d.portfolio()) : ""].filter(Boolean).join("\n\n") || undefined, cfg.project.stall.instructionStaleHours), first, inbox,
@@ -264,8 +266,12 @@ export function makeRunFn(d: SessionDeps): (lane: string, first: InboundItem[], 
       ...(cfg.project.reasoningByWake || cfg.project.custom?.reasoningEffort
         ? { reasoningFor: (kinds: string[]) => levelForKinds(cfg.project, kinds) }
         : {}),
-      // The conversation id: the thread the run answers (a DM or a work-room thread), so its turns share one session.
-      ...(cfg.project.custom?.sessionHeader ? { sessionId: thread ?? id, sessionHeader: cfg.project.custom.sessionHeader } : {}),
+      // #300: the session key of this agent when **the model that answers** asks for one (Fireworks prompt-cache affinity, or
+      // a provider's own session header); a provider with neither gets nothing.
+      ...(() => {
+        const s = sessionIdFor(runModel, agentSessionKey(cfg.project.name, "superagent"));
+        return s ? { sessionId: s.sessionId, ...(s.sessionHeader ? { sessionHeader: s.sessionHeader } : {}) } : {};
+      })(),
       maxTurns: cfg.project.budget.turnsPerRun,
       onCost: (c) => d.spend.add(c), costOf: costFnFor(cfg.project.custom),
       halt: () => undefined, // the cost ceiling does not halt a run

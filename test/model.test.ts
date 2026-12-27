@@ -104,3 +104,48 @@ describe("the startup label names the provider and the model it will use (#owner
     expect(providerLabel({ custom: { ...custom, provider: "x" }, alternates: [], unavailable: ["x"] })).toBe("x/deepseek-v4.1-flash:1214");
   });
 });
+
+describe("the session-affinity option and the agent key (#300)", () => {
+  it("session_affinity sets compat.sendSessionAffinityHeaders; without it there is none", () => {
+    const on = parseProject(custom("session_affinity = true")).custom!;
+    const m = buildCustomModel(on, env);
+    expect((m.compat as any)?.sendSessionAffinityHeaders).toBe(true);
+    const off = buildCustomModel(parseProject(custom()).custom!, env);
+    expect((off.compat as any)?.sendSessionAffinityHeaders).toBeUndefined();
+    expect((off.compat as any)?.thinkingFormat).toBeUndefined();
+  });
+
+  it("one key per agent, the same across its runs and different between agents; a provider without either gets none", async () => {
+    const { agentSessionKey, sessionIdFor } = await import("../src/model.js");
+    const a1 = agentSessionKey("shinaoka-projects", "lead:koushi");
+    const a2 = agentSessionKey("shinaoka-projects", "lead:koushi");
+    const b = agentSessionKey("shinaoka-projects", "lead:hpc");
+    expect(a1).toBe(a2);
+    expect(a1).not.toBe(b);
+    expect(a1).toMatch(/^[0-9a-f]{32}$/);
+    // no room, thread or person in it
+    expect(a1).not.toContain("koushi");
+    const fw = buildCustomModel(parseProject(custom("session_affinity = true")).custom!, env);
+    expect(sessionIdFor(fw, a1)).toEqual({ sessionId: a1 });
+    const cc = buildCustomModel(parseProject(custom('session_header = "CommandCode-Session-Id"')).custom!, env);
+    expect(sessionIdFor(cc, a1)).toEqual({ sessionId: a1, sessionHeader: "CommandCode-Session-Id" });
+    const plain = buildCustomModel(parseProject(custom()).custom!, env);
+    expect(sessionIdFor(plain, a1)).toBeUndefined();
+  });
+
+  it("the transport sends x-session-affinity with the key for an affinity provider", async () => {
+    const { streamSimple } = await import("@mariozechner/pi-ai");
+    const m = buildCustomModel(parseProject(custom("session_affinity = true")).custom!, env);
+    const seen: Array<Headers> = [];
+    globalThis.fetch = (async (_url: any, init: any) => { seen.push(new Headers(init.headers)); return new Response(JSON.stringify({ id: "x", object: "chat.completion", created: 0, model: "m", choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }), { status: 200, headers: { "content-type": "application/json" } }); }) as any;
+    const { agentSessionKey } = await import("../src/model.js");
+    const key = agentSessionKey("shinaoka-projects", "superagent");
+    await streamSimple(m, { messages: [{ role: "user", content: "hi", timestamp: Date.now() }] } as any, { apiKey: "k", sessionId: key, maxTokens: 8 }).result();
+    expect(seen[0].get("x-session-affinity")).toBe(key);
+    // without the option, the same request carries no affinity header
+    const off = buildCustomModel(parseProject(custom()).custom!, env);
+    globalThis.fetch = (async (_url: any, init: any) => { seen.push(new Headers(init.headers)); return new Response(JSON.stringify({ id: "x", object: "chat.completion", created: 0, model: "m", choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }), { status: 200, headers: { "content-type": "application/json" } }); }) as any;
+    await streamSimple(off, { messages: [{ role: "user", content: "hi", timestamp: Date.now() }] } as any, { apiKey: "k", sessionId: key, maxTokens: 8 }).result();
+    expect(seen[1].get("x-session-affinity")).toBeNull();
+  });
+});

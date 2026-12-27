@@ -54,3 +54,24 @@ describe("a review request is not gated by ai-ready (#176)", () => {
     expect(reviewOnly("anything", { doneWhen: "review_passed" })).toBe(true);
   });
 });
+
+describe("the ai-ready gate reads the step's handle issue, not a Closes example in the text (#299)", () => {
+  it("a Closes line in the details that is an example does not refuse an ai-ready step", async () => {
+    const asked: number[] = [];
+    const gh = { issue: async (_r: string, n: number) => { asked.push(n); return { number: n, state: "open", labels: ["ai-ready"], isPullRequest: false } as any; } } as any;
+    // the real text: "a line `Closes #3433`-style: exactly `Closes #3429`", step handle issue 3429
+    const text = "body has a line `Closes #3433`-style: exactly `Closes #3429`";
+    expect(await missingAiReady(gh, "tensor4all/tenferro-rs", text, { repo: "tensor4all/tenferro-rs", n: 3429 })).toEqual([]);
+    expect(asked).toEqual([3429]); // #3433 was never read
+  });
+
+  it("refuses the step's issue and names the other issue it did not check", async () => {
+    const gh = { issue: async (_r: string, n: number) => ({ number: n, state: "open", labels: n === 3429 ? ["bug"] : ["ai-ready"], isPullRequest: false }) as any } as any;
+    const missing = await missingAiReady(gh, "tensor4all/tenferro-rs", "Closes #3433-style: exactly Closes #3429", { repo: "tensor4all/tenferro-rs", n: 3429 });
+    expect(missing).toHaveLength(1);
+    expect(missing[0].n).toBe(3429);
+    const refusal = aiReadyRefusal(missing);
+    expect(refusal).toMatch(/#3429.*not ai-ready/);
+    expect(refusal).toMatch(/also names tensor4all\/tenferro-rs#3433, which is not the step's issue/);
+  });
+});

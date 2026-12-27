@@ -1,8 +1,11 @@
 import { Model, getApiProviders, getModel } from "@mariozechner/pi-ai";
+import { createHash } from "node:crypto";
 import { CustomModel } from "./config.js";
 
 /** The environment variable each custom model's key comes from, by the Model object built for it. */
 const keyEnv = new WeakMap<object, string>();
+/** #300: the session-affinity settings of the custom model that was built, by the Model object. */
+const sessionMeta = new WeakMap<object, { sessionAffinity: boolean; sessionHeader?: string }>();
 
 /** The spec (`provider/model-id`) a custom model answers to. */
 export const customSpec = (c: CustomModel): string => `${c.provider}/${c.model}`;
@@ -23,13 +26,34 @@ export function buildCustomModel(c: CustomModel, env: NodeJS.ProcessEnv = proces
     // asked for: without this the endpoint reasons by default and the agents pay output tokens for it.
     reasoning: c.thinkingFormat ? true : c.reasoning, input: c.input, cost: c.cost, contextWindow: c.contextWindow, maxTokens: c.maxTokens,
     ...(c.headers ? { headers: c.headers } : {}),
-    ...(c.thinkingFormat ? { compat: { thinkingFormat: c.thinkingFormat as any } } : {}),
+    ...(c.thinkingFormat || c.sessionAffinity ? { compat: { ...(c.thinkingFormat ? { thinkingFormat: c.thinkingFormat as any } : {}), ...(c.sessionAffinity ? { sendSessionAffinityHeaders: true } : {}) } } : {}),
     // #260: on the openai thinking format pi-ai sends nothing for the off level unless the model maps it; without the map
     // a run that asks for "off" would leave the endpoint reasoning by default (Ollama Cloud: default level high).
     ...(c.thinkingOffValue ? { thinkingLevelMap: { off: c.thinkingOffValue } } : {}),
   };
   keyEnv.set(m, c.apiKeyEnv);
+  sessionMeta.set(m, { sessionAffinity: !!c.sessionAffinity, ...(c.sessionHeader ? { sessionHeader: c.sessionHeader } : {}) });
   return m;
+}
+
+/**
+ * #300: the session key of one agent, the same for all its runs and different between agents: a hash of the project and the
+ * agent name, with no room, thread or person in it. The provider routes the prompt cache by it, so one agent's runs (and
+ * the shared prefix of system prompt, rules and memory) stay on one replica.
+ */
+export function agentSessionKey(project: string, agent: string): string {
+  return createHash("sha256").update(`${project}\n${agent}`).digest("hex").slice(0, 32);
+}
+
+/**
+ * #300: what a run sends as its session id for **the model that answers**: the agent's key when that provider asks for one
+ * (`session_affinity`) or has a header of its own (`session_header`), and the header only for the provider that configures it.
+ * A provider with neither (Ollama Cloud) gets neither.
+ */
+export function sessionIdFor(model: Model<any>, agentKey: string): { sessionId: string; sessionHeader?: string } | undefined {
+  const m = sessionMeta.get(model);
+  if (!m || (!m.sessionAffinity && !m.sessionHeader)) return undefined;
+  return { sessionId: agentKey, ...(m.sessionHeader ? { sessionHeader: m.sessionHeader } : {}) };
 }
 
 /** The API key for a custom model, or undefined for a model pi-ai resolves itself. */

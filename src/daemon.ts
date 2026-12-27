@@ -242,6 +242,7 @@ export class Daemon {
     this.subagents = new SubagentRunner({
       // Read at each start: a role added to the configuration is found without a restart.
       get cfg() { return self.cfg; }, memory: this.memory, ledger: this.ledger, gh: this.gh, reader: this.gh, clock: this.clock, spend: this.spend,
+      agent: "superagent",
       resolveModel: resolve, streamFn: o.streamFn, log: this.log,
       // A subagent that says nothing for this long is abandoned and its budget slot released (#109). The worker's turn
       // watchdog uses the same ten minutes; a subagent's one job is smaller, so it gets a little longer.

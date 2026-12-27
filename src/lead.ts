@@ -25,7 +25,7 @@ import { Memory } from "./memory.js";
 import { writeCutOffHandoff } from "./handoff.js";
 import { defaultResolveModel } from "./daemon.js";
 import { leadPrompt } from "./prompt.js";
-import { providerLabel, resolveWithPlan } from "./model.js";
+import { agentSessionKey, providerLabel, resolveWithPlan, sessionIdFor } from "./model.js";
 import { relayedFrom } from "./matrix/relay.js";
 import { RunGate, mayWake, stage, trickleAllowed, type WakeKind } from "./run-gate.js";
 import { levelForKinds } from "./reasoning-by-wake.js";
@@ -385,6 +385,7 @@ export class LeadDaemon {
     this.lanes = new Lanes((lane, first, inbox) => this.run(lane, first, inbox), this.log, true);
     this.subagents = new SubagentRunner({
       cfg: this.cfg, memory: this.memory, ledger: this.ledger, gh: this.gh, reader: this.gh, clock: this.clock, spend: this.spend,
+      agent: `lead:${this.lead.id}`,
       resolveModel: this.resolve, streamFn: o.streamFn, log: this.log,
       deliver: (thread, item, lane) => this.lanes.dispatch(lane ?? (thread ? `thread:${thread}` : "job:system"), item),
     });
@@ -1028,8 +1029,9 @@ export class LeadDaemon {
     }
     const cross = this.sincePreviousRun(thread, first, started);
     this.markRunStart(started);
+    const runModel = this.resolve(this.lead.model);
     const outcome = await executeRun({
-      id, model: this.resolve(this.lead.model), streamFn: this.o.streamFn, tools: buildLeadTools(ctx),
+      id, model: runModel, streamFn: this.o.streamFn, tools: buildLeadTools(ctx),
       systemPrompt: leadPrompt(cfg.project, this.lead, cfg.rules, cfg.rulesHash, memoryText({ memory: this.memory })),
       context: this.context(thread, first, cross), first, inbox,
       idleMs: 0, // answer and end; a follow-up is a new mention and a new run
@@ -1039,7 +1041,10 @@ export class LeadDaemon {
       acked: () => true,
       handoverFraction: cfg.project.handoverFraction,
       ...(cfg.project.reasoningByWake || cfg.project.custom?.reasoningEffort ? { reasoningFor: (kinds: string[]) => levelForKinds(cfg.project, kinds) } : {}),
-      ...(cfg.project.custom?.sessionHeader ? { sessionId: thread ?? id, sessionHeader: cfg.project.custom.sessionHeader } : {}),
+      ...(() => {
+        const sid = sessionIdFor(runModel, agentSessionKey(cfg.project.name, `lead:${this.lead.id}`));
+        return sid ? { sessionId: sid.sessionId, ...(sid.sessionHeader ? { sessionHeader: sid.sessionHeader } : {}) } : {};
+      })(),
       ...(cfg.project.handoffNudge ? { handoffStale: () => { const m = this.memory.mtime("handoff.md"); return m > 0 && m < started.getTime(); } } : {}),
       maxTurns: cfg.project.budget.turnsPerRun,
       onTool: () => { toolCalls++; },

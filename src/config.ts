@@ -36,6 +36,12 @@ export interface CustomModel {
    */
   sessionHeader?: string;
   /**
+   * #300: the provider routes prompt-cache hits by a session key (`x-session-affinity`): without one, the same prompt can
+   * miss between replicas and costs 50 times the cached price. Sets pi-ai's `compat.sendSessionAffinityHeaders`. Off by
+   * default; Ollama Cloud needs none.
+   */
+  sessionAffinity?: boolean;
+  /**
    * How the endpoint switches thinking off: pi-ai's `thinkingFormat` for the wire format ("deepseek" sends
    * `thinking: {type: "disabled"}`). With it set and no reasoning effort, a model that reasons by default stops doing so —
    * measured 2026-12-05, reasoning was 4 of every 5 output tokens the agents paid for.
@@ -254,6 +260,7 @@ function req<T>(v: T | undefined, what: string): T {
 }
 
 function parseCustom(c: any): CustomModel {
+  if (c.session_affinity !== undefined && typeof c.session_affinity !== "boolean") throw new Error("config: models.custom.session_affinity must be true or false");
   const num = (v: unknown, what: string, dflt?: number): number => {
     const x = v ?? dflt;
     if (typeof x !== "number" || !Number.isFinite(x) || x < 0) throw new Error(`config: models.custom.${what} must be a non-negative number`);
@@ -276,6 +283,7 @@ function parseCustom(c: any): CustomModel {
     ...(cost.windows !== undefined ? { costWindows: parseCostWindows(cost.windows) } : {}),
     ...(c.headers !== undefined ? { headers: parseHeaders(c.headers) } : {}),
     ...(typeof c.session_header === "string" && c.session_header ? { sessionHeader: c.session_header } : {}),
+    ...(c.session_affinity === true ? { sessionAffinity: true } : {}),
     ...(typeof c.thinking_format === "string" && c.thinking_format ? { thinkingFormat: c.thinking_format } : {}),
     ...(typeof c.thinking_off_value === "string" && c.thinking_off_value ? { thinkingOffValue: c.thinking_off_value } : {}),
     ...(typeof c.reasoning_effort === "string" && c.reasoning_effort ? { reasoningEffort: c.reasoning_effort } : {}),

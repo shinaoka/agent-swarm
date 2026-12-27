@@ -9,6 +9,8 @@ export interface NotReady {
   repo: string;
   n: number;
   labels: string[];
+  /** #299: another issue the request text named (`Closes #n`) that is not the step's issue, and so was not checked. */
+  note?: string;
 }
 
 /**
@@ -38,7 +40,12 @@ export function issueRefs(text: string, target?: { repo?: string; n: number }): 
  */
 export async function missingAiReady(gh: Pick<GithubApi, "issue">, repo: string, text: string, target?: { repo?: string; n: number }): Promise<NotReady[]> {
   const out: NotReady[] = [];
-  for (const ref of issueRefs(text, target)) {
+  // #299: when the step's handle names an issue, that issue is the one the check reads. The `Closes #n` lines in the request
+  // text are instructions for the PR body and can be examples ("a line `Closes #3433`-style: exactly `Closes #3429`"):
+  // reading them refused a request whose step's issue was ai-ready.
+  const refs = target?.n ? [{ ...(target.repo ? { repo: target.repo } : {}), n: target.n }] : issueRefs(text);
+  const mentioned = target?.n ? issueRefs(text).filter((m) => m.n !== target.n || (!!m.repo && !!target.repo && m.repo !== target.repo)) : [];
+  for (const ref of refs) {
     const r = ref.repo ?? repo;
     if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(r)) continue;
     const issue = await gh.issue(r, ref.n).catch(() => undefined);
@@ -47,7 +54,10 @@ export async function missingAiReady(gh: Pick<GithubApi, "issue">, repo: string,
     // the request (#156). Only an open issue can need the label.
     if ((issue as { isPullRequest?: boolean }).isPullRequest || issue.state === "closed") continue;
     if (issue.labels.includes("ai-ready")) continue;
-    out.push({ repo: r, n: ref.n, labels: issue.labels });
+    out.push({
+      repo: r, n: ref.n, labels: issue.labels,
+      ...(mentioned.length ? { note: `the step's handle names ${target!.repo ?? r}#${target!.n}: that is the issue checked; the text also names ${mentioned.map((m) => `${m.repo ?? r}#${m.n}`).join(", ")}, which is not the step's issue and was not checked` } : {}),
+    });
   }
   return out;
 }
@@ -79,5 +89,6 @@ export function reviewOnly(text: string, step?: { kind?: string; doneWhen?: stri
 /** The refusal text a worker request gets at the lane, naming the issue, its labels, and what the lead can do. */
 export function aiReadyRefusal(missing: NotReady[]): string {
   const who = missing.map((m) => `${m.repo}#${m.n} (${m.labels.length ? `labels: ${m.labels.join(", ")}` : "no labels"})`).join("; ");
-  return `refused: ${who} ${missing.length === 1 ? "is" : "are"} not ai-ready: the program does not start an implementation worker on an issue the owner has not marked ai-ready. Ask the owner for the label, or pick an ai-ready issue; do not resend the same request with the same brief (the worker would end its turn without a line).`;
+  const notes = [...new Set(missing.map((m) => m.note).filter((x): x is string => !!x))];
+  return `refused: ${who} ${missing.length === 1 ? "is" : "are"} not ai-ready: the program does not start an implementation worker on an issue the owner has not marked ai-ready. Ask the owner for the label, or pick an ai-ready issue; do not resend the same request with the same brief (the worker would end its turn without a line).${notes.length ? ` (${notes.join("; ")})` : ""}`;
 }
