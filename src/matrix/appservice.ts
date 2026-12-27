@@ -378,6 +378,22 @@ export class AppserviceMatrix implements MatrixPort {
     await this.request("POST", "/_matrix/client/v3/logout/all", { as: userId, body: {}, retry: true });
   }
 
+  /**
+   * #298: the lead's direct room with the owner (a room of exactly two members, the lead and the owner). The lead's
+   * needs_owner questions go there: the lead cannot post to #sir (only the owner and the superagent are its members), and
+   * posting to the room the account was never in answers 403 "cannot join a room that is not public".
+   */
+  async ownerDm(ownerId: string): Promise<string | undefined> {
+    for (const r of await this.joinedRooms(this.o.userId).catch(() => [])) {
+      try {
+        const res = await this.request("GET", `/_matrix/client/v3/rooms/${enc(r)}/joined_members`, { as: this.o.userId });
+        const members = Object.keys(res?.joined ?? {});
+        if (members.length === 2 && members.includes(ownerId)) return r;
+      } catch { /* try the next room */ }
+    }
+    return undefined;
+  }
+
   /** The rooms a user of the namespace has joined. */
   async joinedRooms(userId: string): Promise<string[]> {
     const r = await this.request("GET", "/_matrix/client/v3/joined_rooms", { as: userId });

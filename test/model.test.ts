@@ -95,3 +95,12 @@ describe("a custom model's extra headers", () => {
     expect(m.baseUrl).toBe("https://opencode.ai/inference/go/openai/v1");
   });
 });
+
+describe("the startup label names the provider and the model it will use (#owner 2026-12-27)", () => {
+  it("a pinned snapshot is what the label says", async () => {
+    const { providerLabel } = await import("../src/model.js");
+    const custom = { provider: "ollama-cloud", model: "deepseek-v4.1-flash:1214", api: "openai-completions", baseUrl: "https://ollama.com/v1", apiKeyEnv: "K", contextWindow: 1, maxTokens: 1, reasoning: true, input: ["text" as const], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
+    expect(providerLabel({ custom, alternates: [], unavailable: [] })).toBe("ollama-cloud/deepseek-v4.1-flash:1214");
+    expect(providerLabel({ custom: { ...custom, provider: "x" }, alternates: [], unavailable: ["x"] })).toBe("x/deepseek-v4.1-flash:1214");
+  });
+});

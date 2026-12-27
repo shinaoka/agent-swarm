@@ -2302,61 +2302,60 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
             // message that may never be written. The event id is recorded on the step, and the patrol reports a question
             // that never reached #sir (or went unanswered) instead of leaving it silently in the ledger.
             if (s.state === "needs_owner" && s.question && ctx.matrix) {
-              // #274: the question goes where the owner is reading this run (their DM), and #sir is the fallback: a DM the
-              // program cannot write to must not lose the question.
-              const room = (ctx as { dmRoom?: string }).dmRoom ?? ctx.cfg.project.matrix.ownerRoom;
+              // #298: the question goes to the owner's **direct room with this lead** (the lead cannot post to #sir: only the
+              // owner and the superagent are its members). The run's own DM when it was woken there; otherwise the lead's
+              // DM is found among its joined rooms. #sir is tried next (a superagent posts there), and when nothing can be
+              // delivered the question is reported in the lead's work room for the superagent to relay.
+              const ownerId = ctx.cfg.project.matrix.ownerId;
+              let room = (ctx as { dmRoom?: string }).dmRoom;
+              if (!room && String(actor).startsWith("lead:")) room = await ctx.matrix.ownerDm?.(ownerId).catch(() => undefined);
+              if (!room) room = ctx.cfg.project.matrix.ownerRoom;
               const body = `lead ${actor.replace(/^lead:/, "")} needs your decision on ${s.id} (${s.plan}): ${s.question}\n\nWhen you answer, the lead records it and moves the step on.`;
-              const say = async () => ctx.matrix.send({ roomId: room, body, mentions: [ctx.cfg.project.matrix.ownerId] });
-              try {
-                let sent;
-                try {
-                  sent = await say();
-                } catch (e) {
-                  // #244: "sender's membership `leave` is not `join`" is the account having lapsed out of the room (403
-                  // M_FORBIDDEN). Re-join as ourselves and try once: the question is the point of the step, not the room.
-                  // #274/#287: only a lapsed membership (`leave`) is worth re-joining: a room the account was never in is not
-                  // public, and `join` answers "cannot join a room that is not public" — the question then goes to #sir, which
-                  // already has the program as a member.
+              const say = async (r: string, extra?: string) => ctx.matrix.send({ roomId: r, body: extra ? `${body}\n\n${extra}` : body, mentions: [ownerId] });
+              let lastError = "";
+              const attempt = async (r: string): Promise<{ eventId: string } | undefined> => {
+                try { return await say(r); } catch (e) {
                   const msg = String((e as Error).message ?? "");
-                  const lapsed = /membership .*leave|not `join`/i.test(msg);
-                  const cannotJoin = /cannot join a room that is not public|not a member|M_FORBIDDEN/i.test(msg);
-                  if (!lapsed && !cannotJoin) throw e;
-                  if (!ctx.matrix.rejoin || !lapsed) {
-                    const fallback = ctx.cfg.project.matrix.ownerRoom;
-                    if (fallback === room) throw e;
-                    sent = await ctx.matrix.send({ roomId: fallback, body: `${body}\n\n(this question could not be posted in the conversation it was asked in: ${msg.slice(0, 120)})`, mentions: [ctx.cfg.project.matrix.ownerId] });
-                    out.push(`(the direct room refused the question; posted in #sir instead)`);
-                    ledger.recordQuestion(s.id, { event: sent.eventId, at: ctx.clock().toISOString() }, actor);
-                    out.push(`question posted to the owner (${sent.eventId})`);
-                    return out.join("\n");
+                  lastError = msg;
+                  // #244: "sender's membership `leave` is not `join`" is the account having lapsed out of the room: re-join and
+                  // retry once. Any other refusal (not a member, cannot join a room that is not public) is not worth a join.
+                  // `cannot join` contains the substring `not join`: the test needs the `membership` word, or a room the account was
+                  // never in is treated as lapsed and re-joined (#298).
+                  if (/membership[^)]*leave/i.test(msg) && ctx.matrix.rejoin) {
+                    try { await ctx.matrix.rejoin(r); return await say(r); } catch (e2) { lastError = String((e2 as Error).message ?? e2); }
                   }
-                  try {
-                    await ctx.matrix.rejoin(room);
-                    sent = await say();
-                  } catch (e2) {
-                    const fallback = ctx.cfg.project.matrix.ownerRoom;
-                    if (fallback === room) throw e2;
-                    sent = await ctx.matrix.send({ roomId: fallback, body: `${body}\n\n(this question could not be posted in the conversation it was asked in: ${String((e2 as Error).message).slice(0, 120)})`, mentions: [ctx.cfg.project.matrix.ownerId] });
-                    out.push(`(the direct room refused the question; posted in #sir instead)`);
-                  }
+                  return undefined;
                 }
-                ledger.recordQuestion(s.id, { event: sent.eventId, at: ctx.clock().toISOString() }, actor);
-                out.push(`question posted to the owner (${sent.eventId})`);
+              };
+              try {
+                let sent = await attempt(room);
+                let postedIn = room;
+                if (!sent) {
+                  const fallback = ctx.cfg.project.matrix.ownerRoom;
+                  if (fallback !== room) { sent = await attempt(fallback); postedIn = fallback; }
+                }
+                if (!sent) {
+                  // #294/#298: nothing delivered: say so on the step and report the question (with the error and the step id)
+                  // in the lead's work room, where the superagent is a member and relays it to #sir.
+                  const why = lastError.slice(0, 200);
+                  ledger.recordQuestion(s.id, { at: ctx.clock().toISOString(), error: why }, actor);
+                  try {
+                    const fallbackRoom = (ctx as { workRoom?: string }).workRoom ?? ctx.cfg.project.matrix.workRoom;
+                    if (fallbackRoom && ctx.matrix) {
+                      await ctx.matrix.send({ roomId: fallbackRoom, body: `Owner question could not be delivered (${why}) — ${String(actor).replace(/^lead:/, "")} ${s.id}: ${s.question}\n\nThis is a Matrix membership problem, not a delivery to retry: the superagent should relay the question to the owner in #sir.`, mentions: ["@superagent:swarm.shinaoka"] });
+                      out.push("(the question was reported in your work room for the superagent to relay to #sir)");
+                    }
+                  } catch { /* the report is best effort: the ledger error stands */ }
+                  out.push(`question NOT delivered (${why}): the owner has not seen it; the superagent must relay it in #sir`);
+                } else {
+                  if (postedIn !== room) out.push(`(the direct room refused the question; posted in #sir instead)`);
+                  ledger.recordQuestion(s.id, { event: sent.eventId, at: ctx.clock().toISOString() }, actor);
+                  out.push(`question posted to the owner (${sent.eventId})`);
+                }
               } catch (e) {
                 const why = (e as Error).message.slice(0, 200);
                 ledger.recordQuestion(s.id, { at: ctx.clock().toISOString(), error: why }, actor);
-                // #294: when the owner's room refuses the question, it must not stay invisible: post it in the lead's own work
-                // room, mentioning the superagent, so one of them can carry it. The step keeps the error either way.
-                try {
-                  const fallbackRoom = (ctx as { workRoom?: string }).workRoom ?? ctx.cfg.project.matrix.workRoom;
-                  if (fallbackRoom && ctx.matrix) {
-                    await ctx.matrix.send({ roomId: fallbackRoom, body: `Owner question could not be delivered (${why}) — ${actor.replace(/^lead:/, "")} ${s.id}: ${s.question}
-
-The superagent should relay it in #sir.`, mentions: ["@superagent:swarm.shinaoka"] });
-                    out.push("(the question was reported in your work room for the superagent to relay)");
-                  }
-                } catch { /* the report is best effort: the ledger error stands */ }
-                out.push(`question NOT posted (${why}): the owner has not seen it`);
+                out.push(`question NOT delivered (${why}): the owner has not seen it; the superagent must relay it in #sir`);
               }
             }
             // #224: a closed step takes its work with it (its open request and its worker), so a dropped step cannot start

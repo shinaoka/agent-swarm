@@ -25,7 +25,7 @@ import { Memory } from "./memory.js";
 import { writeCutOffHandoff } from "./handoff.js";
 import { defaultResolveModel } from "./daemon.js";
 import { leadPrompt } from "./prompt.js";
-import { resolveWithPlan } from "./model.js";
+import { providerLabel, resolveWithPlan } from "./model.js";
 import { relayedFrom } from "./matrix/relay.js";
 import { RunGate, mayWake, stage, trickleAllowed, type WakeKind } from "./run-gate.js";
 import { levelForKinds } from "./reasoning-by-wake.js";
@@ -1074,6 +1074,7 @@ export class LeadDaemon {
   async start(): Promise<void> {
     ensureDir(this.o.stateDir);
     this.log(`lead "${this.lead.name}" of "${this.cfg.project.name}", memory ${this.memory.root}, daily cap $${(leadBudget(this.cfg.project, this.lead.id).dailyCost ?? 0).toFixed(2)}`);
+    this.log(`model: ${providerLabel(this.cfg.project)}`);
     // #166: the App's installation tokens for the owners this lead reads (the key is on this Mac); refreshed while it runs.
     const owners = [...new Set([...this.lead.repos, ...this.lead.upstream].map((r) => r.split("/")[0]))];
     this.stopAppTokens = await primeAppTokens(owners, { log: (m) => this.log(m) }).catch((e) => { this.log(`GitHub App: ${(e as Error).message}`); return () => {}; });

@@ -2,7 +2,7 @@ import { readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node
 import { join } from "node:path";
 import { StreamFn } from "@mariozechner/pi-agent-core";
 import { Model } from "@mariozechner/pi-ai";
-import { resolveModel, resolveWithPlan } from "./model.js";
+import { providerLabel, resolveModel, resolveWithPlan } from "./model.js";
 import { SendGuard, isAcknowledgement, leadingMentions } from "./chatter.js";
 import { CustomModel, LoadedConfig, ScheduleJob, leadUserId, loadConfig, scheduleProblems, workRoomsOf } from "./config.js";
 import { ScheduleBook } from "./agent-schedules.js";
@@ -915,6 +915,7 @@ export class Daemon {
 
   async start(): Promise<void> {
     this.log(`serving "${this.cfg.project.name}", rules ${this.cfg.rulesHash.slice(0, 12)}`);
+    this.log(`model: ${providerLabel(this.cfg.project)}`);
     // A GitHub App's installation token, for the organisations that allow no personal token (2026-12-08): primed at
     // startup and refreshed while the program runs.
     const owners = [...new Set(this.cfg.project.repositories.map((r) => r.split("/")[0]))];

@@ -1660,7 +1660,7 @@ describe("a needs_owner question is posted to the owner by the program (#231)", 
     ctx.ledger.createPlan({ title: "work", steps: [{ title: "s", done_when: { type: "pr_merged", repo: "org/repo-a", pr: 1 } }] }, "lead:demo");
     (ctx.matrix as any).send = async () => { throw new Error("matrix down"); };
     const out = String((await callTool(ctx, "task_update", { step: "p1.1", to: "needs_owner", question: "which scope?" })).content?.[0]?.text ?? "");
-    expect(out).toMatch(/question NOT posted \(matrix down\)/);
+    expect(out).toMatch(/question NOT delivered \(matrix down\)/);
     expect(ctx.ledger.step("p1.1")!.question_event).toBeUndefined();
   });
 });
@@ -2142,8 +2142,47 @@ describe("a question that cannot be delivered is reported to the lead's room (#2
       throw new Error("matrix 403 M_FORBIDDEN (M_FORBIDDEN)");
     };
     const out = String((await callTool(ctx, "task_update", { step: "p1.1", to: "needs_owner", question: "which scope?" })).content?.[0]?.text ?? "");
-    expect(out).toMatch(/question NOT posted/);
-    expect(out).toMatch(/reported in your work room/);
+    expect(out).toMatch(/question NOT delivered/);
+    expect(out).toMatch(/reported in your work room for the superagent to relay to #sir/);
+    expect(out).toMatch(/the superagent must relay it in #sir/);
+    expect(ctx.ledger.step("p1.1")!.question_event).toBeUndefined();
+  });
+});
+
+
+describe("a lead's needs_owner question goes to its DM with the owner (#298)", () => {
+  it("finds the two-member room and posts there, without a join", async () => {
+    const ctx = leadCtx();
+    ctx.ledger.createPlan({ title: "w", steps: [{ title: "q", kind: "decision", handle: { repo: "org/repo-a", issue: 3 }, done_when: { type: "owner_confirms" } }] }, "lead:demo");
+    let askedDm = 0;
+    let joined = 0;
+    const real = (ctx.matrix as any).send.bind(ctx.matrix);
+    (ctx.matrix as any).send = async (m: any) => { if (m.roomId === "!dm-owner:swarm.shinaoka") askedDm++; return real(m); };
+    (ctx.matrix as any).rejoin = async () => { joined++; };
+    (ctx.matrix as any).ownerDm = async () => "!dm-owner:swarm.shinaoka";
+    // a run NOT woken in the DM: no ctx.dmRoom, so the lead finds its own DM
+    const out = String((await callTool(ctx, "task_update", { step: "p1.1", to: "needs_owner", question: "which scope?" })).content?.[0]?.text ?? "");
+    expect(askedDm).toBe(1);
+    expect(joined).toBe(0);
+    expect(out).toMatch(/question posted to the owner/);
+    expect(ctx.ledger.step("p1.1")!.question_event).toBeTruthy();
+  });
+
+  it("when neither the DM nor #sir takes it, the step records not delivered and the work room carries the fallback", async () => {
+    const ctx = leadCtx();
+    (ctx as any).workRoom = "!work:swarm.shinaoka";
+    ctx.ledger.createPlan({ title: "w", steps: [{ title: "q", kind: "decision", handle: { repo: "org/repo-a", issue: 3 }, done_when: { type: "owner_confirms" } }] }, "lead:demo");
+    (ctx.matrix as any).ownerDm = async () => "!dm-owner:swarm.shinaoka";
+    const tried: string[] = [];
+    (ctx.matrix as any).send = async (m: any) => {
+      tried.push(m.roomId);
+      if (m.roomId === "!work:swarm.shinaoka") return { eventId: "$reported" };
+      throw new Error("matrix 403 M_FORBIDDEN (Auth check failed: cannot join a room that is not `public`)");
+    };
+    const out = String((await callTool(ctx, "task_update", { step: "p1.1", to: "needs_owner", question: "which scope?" })).content?.[0]?.text ?? "");
+    expect(tried.slice(0, 2)).toEqual(["!dm-owner:swarm.shinaoka", "!owner:x"]);
+    expect(out).toMatch(/question NOT delivered .*cannot join a room that is not `public`/);
+    expect(out).toMatch(/reported in your work room for the superagent to relay to #sir/);
     expect(ctx.ledger.step("p1.1")!.question_event).toBeUndefined();
   });
 });

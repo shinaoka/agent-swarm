@@ -86,6 +86,14 @@ export const isQuotaError = (text: string | undefined): boolean =>
  * `deploy/bin/provider-check.sh` compares the workers' answer with it. `reason` says why, so a mismatch is readable
  * (#2026-12-11: the switch was applied to the superagent only and the leads silently ran on the exhausted provider).
  */
+/** The provider and model id a run will use right now, for the startup log: the usage page names the model, and a stale pin is
+ * invisible without it (2026-12-27: the agents ran `deepseek-v4.1-flash:1017` for weeks because the untagged name resolved to
+ * the October snapshot). */
+export function providerLabel(cfg: { custom?: CustomModel; alternates?: CustomModel[]; unavailable?: string[] }, now: Date = new Date()): string {
+  const c = chooseCustom(cfg.custom, cfg.alternates ?? [], now, cfg.unavailable ?? []);
+  return c ? `${c.provider}/${c.model}` : "(no configured provider)";
+}
+
 export function providerPlan(
   cfg: { custom?: CustomModel; alternates?: CustomModel[]; unavailable?: string[] },
   now: Date = new Date(),
