@@ -326,6 +326,21 @@ describe("requests during a run, and answers", () => {
     await tool.execute("c", { id: "$R", outcome: "started", worker: "w1" } as never);
     expect(book.get("$R")!.closed).toMatchObject({ outcome: "started" });
   });
+
+  it("accepts started for a live worker of the request's step that this run did not spawn (#305)", async () => {
+    // the grant book is in memory: a restart loses it while the worker keeps serving the request
+    const book = new RequestBook(tmp());
+    const matrix = new FakeMatrix();
+    const cfg = loadConfig(makeConfigDir());
+    book.add({ id: "$R", lead: "lead-a", kind: "agy-evo", repo: "tensor4all/strided-rs", step: "p787.44", priority: 5, brief: "b", sender: "@lead-a:x", at: minutes(0).toISOString() });
+    const workers = { list: async () => "evo-w1\tagy-evo\trunning\tevo\ttensor4all/strided-rs p787.44\t/home/a/workers/evo-w1\tstarted 2026-12-27T22:10:53.984Z\nevo-w2\tagy-evo\trunning\tevo\ttensor4all/tcontract-rs p787.45\t/home/a/workers/evo-w2\tstarted 2026-12-27T22:11:00.240Z" };
+    const tool = dispatchTools({ cfg, matrix: matrix as any, threadLog: new ThreadLog(tmp()), clock: () => minutes(1), lane: "dispatch", workers: workers as any }, book).find((t) => t.name === "dispatch_answer")!;
+    // another step's worker is still refused (the answer is not a way around the grant check)
+    await expect(tool.execute("c", { id: "$R", outcome: "started", worker: "evo-w2" } as never)).rejects.toThrow(/not a worker the dispatcher started/);
+    await tool.execute("c", { id: "$R", outcome: "started", worker: "evo-w1" } as never);
+    expect(book.get("$R")!.closed).toMatchObject({ outcome: "started" });
+    expect(book.wasGranted("evo-w1")).toBe(true);
+  });
 });
 
 describe("a worker ends", () => {

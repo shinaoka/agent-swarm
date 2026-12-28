@@ -72,9 +72,32 @@ export function publishApprovalSteps(body: string, planSteps: Step[]): string[] 
   return out;
 }
 
+/**
+ * #306: the sections of a message that name a lead ("For lead-hpc, ..."), cut at the next lead mention. A message that
+ * names leads is read per lead: a different lead's section cannot bind this lead's step, even when the step id is the same
+ * (p60.1 exists in two leads' ledgers). A message that names no lead keeps the #207 E behaviour (a bare step id matches).
+ */
+function leadSections(body: string, leadId: string): string[] | undefined {
+  const marks: Array<{ lead: string; at: number }> = [];
+  for (const m of body.matchAll(/\blead(?:[:\-]\s*|\s+)([a-z0-9][a-z0-9-]*)/gi)) marks.push({ lead: m[1].toLowerCase(), at: m.index ?? 0 });
+  if (!marks.length) return undefined;
+  const mine = marks.filter((m) => m.lead === leadId.toLowerCase());
+  return mine.map((m) => {
+    const next = marks.find((x) => x.at > m.at);
+    return body.slice(m.at, next ? next.at : body.length);
+  });
+}
+
 /** #207 E/B: does the owner's message name this step (its id), or what its plan publishes? */
-export function ownerMessageAboutStep(body: string, step: Step, planSteps: Step[]): boolean {
-  if (new RegExp(`(^|[^\\w.])${step.id.replace(/\./g, "\\.")}($|[^\\w])`).test(body)) return true;
+export function ownerMessageAboutStep(body: string, step: Step, planSteps: Step[], leadId?: string): boolean {
+  const idRe = new RegExp(`(^|[^\\w.])${step.id.replace(/\./g, "\\.")}($|[^\\w])`);
+  if (leadId) {
+    const sections = leadSections(body, leadId);
+    if (sections !== undefined) {
+      return sections.some((t) => idRe.test(t) || (step.done_when.type === "owner_confirms" && namesPlanPublish(t, planSteps)));
+    }
+  }
+  if (idRe.test(body)) return true;
   return step.done_when.type === "owner_confirms" && namesPlanPublish(body, planSteps);
 }
 

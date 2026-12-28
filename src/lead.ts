@@ -650,7 +650,7 @@ export class LeadDaemon {
       this.sharedOwnerUnseen.delete(id);
       if (!e) continue;
       maxT = Math.max(maxT, Date.parse(e.time) || 0);
-      const hit = open.find((s) => ownerMessageAboutStep(e.body, s, this.ledger.steps({ plan: s.plan })));
+      const hit = open.find((s) => ownerMessageAboutStep(e.body, s, this.ledger.steps({ plan: s.plan }), this.lead.id));
       if (hit) lines.push(`- owner event ${id} (${e.time}): ${e.body.replace(/\s+/g, " ").slice(0, 300)} — names your step ${hit.id} "${hit.title}"`);
     }
     this.sharedOwnerCursor = Math.max(this.sharedOwnerCursor ?? 0, maxT);

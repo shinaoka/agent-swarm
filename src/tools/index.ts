@@ -2676,7 +2676,26 @@ export function workerTools(w: WorkerPort & { ledger?: { workerRequests(): Array
  * the program, in the room and thread of the request, mentioning the lead: the model chooses the outcome and the
  * words of the reason, not where it is said or whom it wakes.
  */
-export function dispatchTools(ctx: Pick<ToolContext, "cfg" | "matrix" | "threadLog" | "clock" | "dispatchState" | "lane">, book: RequestBook): AgentTool<any>[] {
+/**
+ * #305: a live worker of the request's step, from the worker table. The row is `name kind state machine "repo step" cwd started`.
+ * The request's step names the work; the repo disambiguates a step id that two leads happen to share.
+ */
+async function liveWorkerOn(workers: ToolContext["workers"], name: string, step: string | undefined, repo: string | undefined): Promise<{ kind: string } | undefined> {
+  if (!workers || !step) return undefined;
+  let text = "";
+  try { text = await workers.list(); } catch { return undefined; }
+  for (const line of text.split("\n")) {
+    const [n, kind, state, , work] = line.split("\t");
+    if (n !== name || state !== "running") continue;
+    const [wr, ws] = (work ?? "").split(" ");
+    if (ws !== step && !(work ?? "").endsWith(` ${step}`)) continue;
+    if (repo && wr && wr !== repo) continue;
+    return { kind };
+  }
+  return undefined;
+}
+
+export function dispatchTools(ctx: Pick<ToolContext, "cfg" | "matrix" | "threadLog" | "clock" | "dispatchState" | "lane" | "workers">, book: RequestBook): AgentTool<any>[] {
   return [
     mk("dispatch_pending", "The open worker requests, most urgent first (priority, then age). Includes the ones you told to wait. The first line says when the dispatch lane last ran and whether this run is the dispatch lane (only the lane has worker_spawn and dispatch_answer; another run can only wake it).", Type.Object({}),
       () => {
@@ -2699,7 +2718,18 @@ export function dispatchTools(ctx: Pick<ToolContext, "cfg" | "matrix" | "threadL
         let msg: string;
         if (a.outcome === "started") {
           if (!a.worker) throw new Error("started needs the worker's name");
-          if (!book.wasGranted(a.worker)) throw new Error(`${a.worker} is not a worker the dispatcher started for you: call worker_spawn and give the name it returned`);
+          if (!book.wasGranted(a.worker)) {
+            // #305: a worker started before this program restarted (the grant book is in memory, and the plain-grant
+            // path does not fill it) is still serving the request: if a live worker of this step is running, `started`
+            // is the right answer, and the grant is recorded now so the rest of the checks see it.
+            const live = await liveWorkerOn(ctx.workers, a.worker, r.step, r.repo);
+            const liveFamily = live ? modelFamily(live.kind) : undefined;
+            const wantedFamily = modelFamilyOfHint(r.model) ?? modelFamily(r.kind);
+            if (!live || (wantedFamily && liveFamily && liveFamily !== wantedFamily)) {
+              throw new Error(`${a.worker} is not a worker the dispatcher started for you: call worker_spawn and give the name it returned`);
+            }
+            book.grant(a.worker, live.kind);
+          }
           // #242: the request's kind is authoritative for the **model**. A GPT request (`pi-mac`) may move to another
           // machine's GPT slot (`pi-evo`), never to a DeepSeek slot; an opus request is not a sonnet slot. The kind the
           // worker actually started with is named in the answer, so the lead never believes a different model ran.
