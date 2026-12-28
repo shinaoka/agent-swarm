@@ -1,4 +1,5 @@
-import { GithubApi, PackageRegistry } from "../github.js";
+import { PackageRegistry, type PrMeta } from "../github.js";
+import type { ObservationApi } from "../read-cache.js";
 import { Observation } from "./derive.js";
 import { Kinds } from "./kinds.js";
 import { Ledger } from "./ledger.js";
@@ -7,7 +8,7 @@ import { DoneWhen, Step } from "./types.js";
 export interface CheckResult { met: boolean; evidence?: string; note?: string }
 
 export interface World {
-  gh: GithubApi;
+  gh: ObservationApi;
   packages: PackageRegistry;
   /** Run a project gate script; resolves to its exit code. */
   gate: (script: string) => Promise<number>;
@@ -185,6 +186,50 @@ export async function settleSteps(ledger: Ledger, world: World): Promise<Step[]>
   return finished;
 }
 
+/** Separate required failures from progress. Missing contexts and failed reads never prove success.
+ * This snapshot drives scheduling only. The merge gate reads its own evidence. */
+async function observePr(gh: ObservationApi, repo: string, number: number, p: PrMeta): Promise<NonNullable<Observation["pr"]>> {
+  const result: NonNullable<Observation["pr"]> = {
+    repo, number, headSha: p.headSha, state: p.state, draft: p.draft, checks: p.checks, reviewDecision: p.reviewDecision,
+    closes: p.closes, ...(p.mergedBy ? { mergedBy: p.mergedBy } : {}), ...(p.mergedAt ? { mergedAt: p.mergedAt } : {}),
+  };
+  const policy = await gh.protection?.(repo).catch(() => undefined);
+  const wrongBranch = !!(p.base && policy?.branch && p.base !== policy.branch);
+  const incomplete = !!gh.protection && (!policy || !!policy.error || wrongBranch);
+  // #80/#226: one policy source may still give us a known requirement if another is inaccessible.
+  const required = wrongBranch ? [] : [...new Set([...(policy?.requiredChecks ?? []),
+    ...(policy?.rules ?? []).flatMap(r => r.required ?? [])])];
+  if (required.length) {
+    const [runs, statuses] = await Promise.all([
+      gh.prChecks?.(repo, p.headSha).catch(() => undefined),
+      gh.commitStatuses?.(repo, p.headSha).catch(() => undefined),
+    ]);
+    const rows = [...(runs ?? []), ...(statuses ?? [])];
+    result.requiredChecks = required;
+    result.requiredRed = []; result.requiredGreen = []; result.requiredPending = []; result.requiredUnknown = [];
+    for (const name of required) {
+      const buckets = rows.filter(r => r.name === name).map(r => r.bucket);
+      // #84: absent draft review contexts are inapplicable.
+      if (!buckets.length && p.draft && /verdict[ _-]*at[ _-]*head|xreview/i.test(name)) continue;
+      if (buckets.includes("fail")) result.requiredRed.push(name);
+      else if (buckets.includes("pending")) result.requiredPending.push(name);
+      else if (buckets.length && buckets.every(b => b === "pass")) result.requiredGreen.push(name);
+      else result.requiredUnknown.push(name);
+    }
+  } else if (incomplete) {
+    result.requiredRed = []; // A rollup failure cannot identify a required failure here.
+  }
+  // Do not hide a missing review, a prior-head approval, a conflict or an unknown required check.
+  const currentApproval = p.reviewDecision === "APPROVED" && (p.reviews
+    ? p.reviews.some(r => r.state === "APPROVED" && r.commit === p.headSha)
+    : !p.reviewHeads?.length || p.reviewHeads.includes(p.headSha));
+  result.waitForCI = !!p.headSha && p.state === "open" && !p.draft && currentApproval &&
+    p.mergeable !== "CONFLICTING" && p.checks === "pending" && !incomplete &&
+    !result.requiredRed?.length && !result.requiredUnknown?.length &&
+    (!required.length || !!result.requiredPending?.length);
+  return result;
+}
+
 /**
  * Look at the world for every open step and keep what was seen (in memory) for `derive`: the PR on GitHub, the issue,
  * whether the worker runs. A failed look keeps the last one. Nothing is written to the ledger.
@@ -200,21 +245,8 @@ export async function observeSteps(ledger: Ledger, world: World, kinds: Kinds, n
       if (observe.includes("pr") && typeof h.pr === "number") {
         try {
           const p = await world.gh.pr(h.repo, h.pr);
-          // The required contexts decide whether the PR is blocked, not the rollup: a non-required check that fails on
-          // every PR of the repository made a correctly waiting step read as "CI is red" (#80).
-          const required = await (world.gh as any).protection?.(h.repo).then((x: any) => x?.requiredChecks ?? []).catch(() => undefined);
-          let detail: { requiredRed?: string[]; requiredGreen?: string[]; requiredChecks?: string[] } = {};
-          if (Array.isArray(required) && required.length && (world.gh as any).prChecks) {
-            const runs = await (world.gh as any).prChecks(h.repo, p.headSha).catch(() => []);
-            // A required context that is a review verdict cannot exist on a draft: GitHub does not require a review there,
-            // and a verdict at a draft head is stale as soon as the author pushes, so its absence is N/A, not red (#84).
-            const isVerdict = (name: string) => /verdict[ _-]*at[ _-]*head|xreview/i.test(name);
-            const absentDraft = p.draft ? required.filter((name: string) => isVerdict(name) && !runs.some((r: any) => r.name === name)) : [];
-            const red = required.filter((name: string) => !absentDraft.includes(name) && runs.find((r: any) => r.name === name)?.bucket !== "pass");
-            detail = { requiredChecks: required, requiredRed: red, requiredGreen: required.filter((name: string) => !red.includes(name)) };
-          }
-          o.pr = { state: p.state, draft: p.draft, checks: p.checks, reviewDecision: p.reviewDecision, closes: p.closes, ...(p.mergedBy ? { mergedBy: p.mergedBy } : {}), ...(p.mergedAt ? { mergedAt: p.mergedAt } : {}), ...detail };
-        } catch { /* keep the last look */ }
+          o.pr = await observePr(world.gh, h.repo, h.pr, p);
+        } catch { if (o.pr) o.pr = { ...o.pr, stale: true, waitForCI: false }; }
       }
       if (observe.includes("issue") && typeof h.issue === "number") {
         try { const i = await world.gh.issue(h.repo, h.issue); o.issue = { state: i.state, completed: i.completed }; } catch { /* keep the last look */ }

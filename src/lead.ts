@@ -18,6 +18,7 @@ import { loadKinds } from "./ledger/kinds.js";
 import { Ledger, ownerMessageAboutStep } from "./ledger/ledger.js";
 import { parseUpstreamRequest } from "./ledger/request.js";
 import { Step } from "./ledger/types.js";
+import { waitsForCI } from "./ledger/derive.js";
 import { MatrixPort, Mention } from "./matrix/types.js";
 import { agentKind } from "./matrix/wake.js";
 import { ThreadLog, type ThreadEntry } from "./matrix/threadlog.js";
@@ -33,7 +34,7 @@ import { roomProblems } from "./room-check.js";
 import { relayedFrom } from "./matrix/relay.js";
 import { RunGate, mayWake, stage, trickleAllowed, type WakeKind } from "./run-gate.js";
 import { levelForKinds } from "./reasoning-by-wake.js";
-import { InboundItem, executeRun, mentionToRun } from "./run.js";
+import { InboundItem, executeRun, liveItems, mentionToRun } from "./run.js";
 import { costFnFor } from "./cost.js";
 import { cacheLogger } from "./cache-log.js";
 import { buildContext, memoryText } from "./session.js";
@@ -257,7 +258,6 @@ export class LeadDaemon {
   private stopTicks?: () => void;
   private stopAppTokens?: () => void;
   private ticking = false;
-  private lastStallText = "";
   /** #308: findings already sent in the same state; one is not sent again before its recheck time. */
   private stallDeduper = new StallDeduper();
   private lastOwnScan = -Infinity;
@@ -437,10 +437,16 @@ export class LeadDaemon {
     }
     if (s >= 100) this.log(`wake ${kind}: the day's budget is spent; the hourly trickle lets this one through`);
     const wait = this.gate.delay(false);
-    if (wait > 0) { this.gate.holdWake(kind, () => { this.gate.noteStart(); this.gate.noteProgram(); void run(); }); return "held"; }
-    this.gate.noteStart();
-    this.gate.noteProgram();
-    return run();
+    const fire = () => {
+      const result = run();
+      if (result === "started" || result === "queued") {
+        this.gate.noteStart();
+        this.gate.noteProgram();
+      }
+      return result;
+    };
+    if (wait > 0) { this.gate.holdWake(kind, fire); return "held"; }
+    return fire();
   }
 
   wakeForStep(stepId: string, reason: StepWakeReason | "stalled", detail?: string): Dispatch | "ignored" | "held" {
@@ -486,6 +492,7 @@ export class LeadDaemon {
   }
 
   private wakeForWork(w: { finished: Step[]; ready: Step[]; own: OwnWork[]; queue?: string[] }): Dispatch | "ignored" | "held" {
+    if (!w.finished.length && !w.ready.length && !w.own.length && !w.queue?.length) return "ignored";
     const kind: WakeKind = w.finished.length ? "worker" : w.ready.length ? "step" : "stall";
     return this.gated(kind, () => this.wakeForWorkNow(w)) as Dispatch | "ignored" | "held";
   }
@@ -570,7 +577,7 @@ export class LeadDaemon {
    */
   /** The steps a worker could serve right now: open (todo/active) with every dependency done (#174). */
   private takeableSteps(): Step[] {
-    return this.ledger.steps().filter((s) => (s.state === "todo" || s.state === "active") && this.ledger.isStartable(s));
+    return this.ledger.steps().filter((s) => (s.state === "todo" || s.state === "active") && this.ledger.isStartable(s) && !waitsForCI(s, this.ledger.observed.get(s.id)));
   }
 
   private async wakeForFill(): Promise<void> {
@@ -587,10 +594,19 @@ export class LeadDaemon {
     const now = this.clock().getTime();
     if (now - this.lastFillWake < FILL_WAKE_MS) return;
     this.lastFillWake = now;
-    const names = takeable.slice(0, 5).map((s) => `${s.id} "${s.title}"`).join(", ") + (takeable.length > 5 ? `, and ${takeable.length - 5} more` : "");
-    const text = `Idle capacity: ${free.map(([k, n]) => `${k} ${n as number} free`).join(", ")}; you run ${running} of a target ${target} worker(s). Takeable step(s): ${names}. Take the next one and request a worker for it.`;
-    this.log(`fill: ${text}`);
-    this.gated("step", () => this.lanes.dispatch("job:fill", { kind: "step_ready", text }, { skipIfBusy: true }));
+    const offered = new Set(takeable.map(s => s.id));
+    const refresh = () => {
+      const live = this.takeableSteps().filter(s => offered.has(s.id));
+      if (!live.length) return;
+      const names = live.slice(0, 5).map((s) => `${s.id} "${s.title}"`).join(", ") + (live.length > 5 ? `, and ${live.length - 5} more` : "");
+      return `Idle capacity: ${free.map(([k, n]) => `${k} ${n as number} free`).join(", ")}; you run ${running} of a target ${target} worker(s). Takeable step(s): ${names}. Take the next one and request a worker for it.`;
+    };
+    this.gated("step", () => {
+      const text = refresh();
+      if (!text) return "ignored";
+      this.log(`fill: ${text}`);
+      return this.lanes.dispatch("job:fill", { kind: "step_ready", text, refresh }, { skipIfBusy: true });
+    });
   }
 
   /** The ten-minute check of its own ledger: settles what the world settled, wakes for what is ready or stalled. */
@@ -601,21 +617,24 @@ export class LeadDaemon {
     // #309 (part 4): a waiting step whose worker request is no longer in the queue is reported here, not waited on.
     const queue = readQueueSnapshot(this.o.projectStateDir);
     if (queue) rep.stalled.push(...goneRequestWaits(this.ledger, queue.pending));
+    // #308: the same finding in the same state (the same key) is not sent again before it is rechecked; the elapsed
+    // hours in its detail are not a new state.
+    const fresh = this.stallDeduper.fresh(rep.stalled, this.clock().getTime());
+    const current = this.stallDeduper.current(this.ledger, fresh);
     // One item, one lane: what was settled (a merged PR is reported in #sir), what is ready, and own work with no step.
     const todo = this.ledger.steps().filter((x) => x.state === "todo").length;
     this.wakeForWork({ finished: rep.finished, ready: rep.ready, own: await this.ownWork(), queue: await this.queueCandidates(todo) });
     await this.wakeForFill().catch((e) => this.log(`fill check: ${(e as Error).message}`));
-    // #308: the same finding in the same state (the same key) is not sent again before it is rechecked; the elapsed
-    // hours in its detail are not a new state.
-    const fresh = this.stallDeduper.fresh(rep.stalled, this.clock().getTime());
-    const lines = fresh.map((s) => `STALLED: ${s.detail}`);
-    if (!lines.length) { this.lastStallText = ""; return; }
-    const text = `The stall check reports. For each stalled step: act, set waiting with a reason and until, or move it to needs_owner with one question. For an instruction without a task, plan it or decline it.\n${lines.join("\n")}`;
-    // #204: the same STALLED text is not re-sent until the observation changes (the busy condition re-sent it every tick,
-    // which is how a waiting step fired three times in one afternoon).
-    if (text === this.lastStallText) return;
-    this.lastStallText = text;
-    this.gated("stall", () => this.lanes.dispatch("job:stall", { kind: "stall", text }));
+    if (!fresh.length) return;
+    const refresh = () => {
+      const lines = current().map(s => `STALLED: ${s.detail}`);
+      if (!lines.length) return;
+      return `The stall check reports. For each stalled step: act, set waiting with a reason and until, or move it to needs_owner with one question. For an instruction without a task, plan it or decline it.\n${lines.join("\n")}`;
+    };
+    this.gated("stall", () => {
+      const text = refresh();
+      return text ? this.lanes.dispatch("job:stall", { kind: "stall", text, refresh }) : "ignored";
+    });
   }
 
   /**
@@ -996,6 +1015,8 @@ export class LeadDaemon {
   }
 
   private async run(lane: string, first: InboundItem[], inbox: Inbox<InboundItem>): Promise<void> {
+    first = liveItems(first);
+    if (!first.length) return;
     const cfg = this.cfg;
     const { dailyCost, projectDailyCost } = cfg.project.budget;
     const thread = lane.startsWith("thread:") ? lane.slice("thread:".length) : undefined;

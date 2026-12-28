@@ -5,6 +5,7 @@ import { stepKey } from "./ledger.js";
 import { conditionMissing, Ledger } from "./ledger.js";
 import { Observation } from "./derive.js";
 import { Step } from "./types.js";
+import { observationReads } from "../read-cache.js";
 
 export interface StallItem {
   kind:
@@ -189,6 +190,7 @@ async function settleParked(ledger: Ledger, world: World, now: Date, maxDays: nu
 export async function stallCheck(
   ledger: Ledger, world: World, memory: Memory, th: ProjectConfig["stall"], now: Date, opts: { readOnly?: boolean } = {},
 ): Promise<StallReport> {
+  world = { ...world, gh: observationReads(world.gh) };
   // `readOnly` (the digest) looks without changing anything: settling and marking belong to the ten-minute check alone.
   const finished = opts.readOnly ? [] : await settleSteps(ledger, world);
   // The parked steps are the mass (#124: 334 in core): most name an artifact that has since closed, and the rest have not moved
@@ -234,12 +236,12 @@ export async function stallCheck(
     const parkDue = s.state === "parked" && (!s.parked || Date.parse(s.parked.review_at) <= t);
     if (open && ((s.state === "parked" && parkDue) || s.state === "needs_owner")) {
       const p = ledger.observed.get(s.id)?.pr;
-      // "Red" means a **required** context is not green; the rollup alone counts checks the branch does not require (#80).
+      // "Red" means a **required** context failed; the rollup alone counts checks the branch does not require (#80).
       // For a step that is only **waiting**, the wait is a contract and this block does not run (#204): the wait-expired note
       // replaces it after `until`, so the stale `repository rules review` rollup no longer wakes the lead.
-      const red = p?.requiredRed ?? (p?.checks === "failure" ? ["(the rollup)"] : []);
-      if (p?.state === "open" && red.length) stalled.push({ kind: "ci_red", id: s.id, thread: threadOf(s), key: `ci_red:${s.id}:${s.state}:${red.join(",")}`, detail: `${s.id} ${s.title}: a required context of its PR is not green (${red.join(", ")}) although the step is ${s.state}; ${ledger.derive(s).why}` });
-      else if (p?.state === "open" && p.reviewDecision === "CHANGES_REQUESTED") stalled.push({ kind: "changes_requested", id: s.id, thread: threadOf(s), key: `changes_requested:${s.id}:${s.state}`, detail: `${s.id} ${s.title}: changes were requested on its PR although the step is ${s.state}; ${ledger.derive(s).why}` });
+      const red = p?.stale ? [] : p?.requiredRed ?? (p?.checks === "failure" ? ["(the rollup)"] : []);
+      if (p?.state === "open" && red.length) stalled.push({ kind: "ci_red", id: s.id, thread: threadOf(s), key: JSON.stringify(["ci_red", s.id, s.state, s.handle?.repo, s.handle?.pr, p.headSha, [...red].sort()]), detail: `${s.id} ${s.title}: a required context of its PR failed (${red.join(", ")}) although the step is ${s.state}; ${ledger.derive(s).why}` });
+      else if (p?.state === "open" && !p.stale && p.reviewDecision === "CHANGES_REQUESTED") stalled.push({ kind: "changes_requested", id: s.id, thread: threadOf(s), key: `changes_requested:${s.id}:${s.state}`, detail: `${s.id} ${s.title}: changes were requested on its PR although the step is ${s.state}; ${ledger.derive(s).why}` });
     }
     // A merge the program did not make: `pr_merge` records what it merges, so an observed merge with no record came from the
     // GitHub UI, a manual `gh pr merge` or an armed auto-merge. One line per step, so the owner learns the path exists.
@@ -295,7 +297,7 @@ export async function stallCheck(
     const hours = Math.floor(age / HOUR);
     if (!s.question_event) {
       const minutes = Math.floor(age / MIN);
-      stalled.push({ kind: "owner_question", id: s.id, thread: threadOf(s), key: `owner_question:undelivered:${s.id}:${s.question_event ?? ""}`, detail: `${s.id} ${s.title}: needs the owner's answer and the question was never delivered to #sir (${minutes}m${minutes >= 60 ? ` = ${hours}h` : ""}): ${String(s.question ?? "").slice(0, 160)} — post it in #sir (matrix_send to the owner room) and record it, or move the step on` });
+      stalled.push({ kind: "owner_question", id: s.id, thread: threadOf(s), key: JSON.stringify(["owner_question", "undelivered", s.id, s.question]), detail: `${s.id} ${s.title}: needs the owner's answer and the question was never delivered to #sir (${minutes}m${minutes >= 60 ? ` = ${hours}h` : ""}): ${String(s.question ?? "").slice(0, 160)} — post it in #sir (matrix_send to the owner room) and record it, or move the step on` });
       continue;
     }
     if (age < th.questionHours * HOUR) continue;
@@ -313,7 +315,7 @@ export async function stallCheck(
         }
       } catch { /* an unreadable artifact does not settle the step */ }
     }
-    stalled.push({ kind: "owner_question", id: s.id, thread: threadOf(s), key: `owner_question:wait:${s.id}:${s.question_event ?? ""}:${String(s.question ?? "").slice(0, 60)}`, detail: `${s.id} ${s.title}: needs the owner's answer for ${hours}h (asked in #sir as ${s.question_event}): ${String(s.question ?? "").slice(0, 160)} — if it is still open, say what the step waits on and when it is looked at again; if the world already answered it, move the step on` });
+    stalled.push({ kind: "owner_question", id: s.id, thread: threadOf(s), key: JSON.stringify(["owner_question", "wait", s.id, s.question_event, s.question]), detail: `${s.id} ${s.title}: needs the owner's answer for ${hours}h (asked in #sir as ${s.question_event}): ${String(s.question ?? "").slice(0, 160)} — if it is still open, say what the step waits on and when it is looked at again; if the world already answered it, move the step on` });
   }
 
   // #249 (recurrence): an instruction the lead answered in its own thread is not a stall. The program marks it answered when
@@ -350,18 +352,43 @@ export function closingReferenceMissing(s: Step, o?: Observation): string | unde
  * after a fix is news.
  */
 export class StallDeduper {
-  private sent = new Map<string, number>();
+  private sent = new Map<string, { at: number }>();
   constructor(private readonly recheckMs: number = STALL_RECHECK_MS) {}
   fresh<T extends { key?: string; detail: string }>(items: T[], now: number): T[] {
     const k = (x: { key?: string; detail: string }) => x.key ?? x.detail;
     const present = new Set(items.map(k));
     for (const old of [...this.sent.keys()]) if (!present.has(old)) this.sent.delete(old);
     const out = items.filter((x) => {
-      const at = this.sent.get(k(x));
+      const at = this.sent.get(k(x))?.at;
       return at === undefined || now - at >= this.recheckMs;
     });
-    for (const x of out) this.sent.set(k(x), now);
+    for (const x of out) this.sent.set(k(x), { at: now });
     return out;
+  }
+
+  /** A held finding must still be in the latest observation, with the same wake generation.
+   * Check local state as well: another lane can resolve an item between two polls. */
+  current(ledger: Ledger, items: StallItem[]): () => StallItem[] {
+    const version = (item: StallItem) => {
+      if (item.kind === "instruction_without_task") return item.id;
+      const s = ledger.step(item.id);
+      if (!s || s.state === "done" || s.state === "dropped") return;
+      if (item.kind === "owner_question" && s.state !== "needs_owner") return;
+      if (item.kind === "owner_question") return JSON.stringify([s.question, s.question_event, s.question_at]);
+      if (item.kind === "until_passed") return s.state === "waiting" ? JSON.stringify(s.waiting) : undefined;
+      if (item.kind === "park_review_due") return s.state === "parked" ? JSON.stringify(s.parked) : undefined;
+      return JSON.stringify([s.state, s.handle, s.updated]);
+    };
+    const refs = items.map(item => ({
+      item, version: version(item), token: this.sent.get(item.key ?? item.detail),
+    }));
+    return () => refs.filter(x => {
+      const key = x.item.key ?? x.item.detail;
+      if (!x.token || this.sent.get(key) !== x.token) return false;
+      if (x.version !== undefined && version(x.item) === x.version) return true;
+      this.sent.delete(key); // A cancelled wake cannot consume the next reminder.
+      return false;
+    }).map(x => x.item);
   }
 }
 
