@@ -10,7 +10,8 @@ import { OwnRepoMerger } from "./merge.js";
 import { GhCli, GithubApi, GithubMerger, GithubReader, GithubWriter, HttpRegistry, PackageRegistry, hasOwnerToken } from "./github.js";
 import { Dispatch, Lanes } from "./lanes.js";
 import { World, workerAliveFrom } from "./ledger/checks.js";
-import { StallDeduper, stallCheck } from "./ledger/stall.js";
+import { goneRequestWaits, StallDeduper, stallCheck } from "./ledger/stall.js";
+import { readQueueSnapshot } from "./queue-snapshot.js";
 import { Scheduler } from "./scheduler.js";
 import { loadKinds } from "./ledger/kinds.js";
 import { Ledger, ownerMessageAboutStep } from "./ledger/ledger.js";
@@ -596,6 +597,9 @@ export class LeadDaemon {
     this.refreshOwnerEvents();
     this.wakeForOwnerEvents();
     const rep = await stallCheck(this.ledger, this.world, this.memory, this.cfg.project.stall, this.clock());
+    // #309 (part 4): a waiting step whose worker request is no longer in the queue is reported here, not waited on.
+    const queue = readQueueSnapshot(this.o.projectStateDir);
+    if (queue) rep.stalled.push(...goneRequestWaits(this.ledger, queue.pending));
     // One item, one lane: what was settled (a merged PR is reported in #sir), what is ready, and own work with no step.
     const todo = this.ledger.steps().filter((x) => x.state === "todo").length;
     this.wakeForWork({ finished: rep.finished, ready: rep.ready, own: await this.ownWork(), queue: await this.queueCandidates(todo) });

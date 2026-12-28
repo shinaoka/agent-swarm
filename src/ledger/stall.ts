@@ -16,7 +16,9 @@ export interface StallItem {
     /** A checkable condition lacks what it needs to settle from the world (#203): the handle is incomplete. */
     | "condition_incomplete"
     /** #231: a `needs_owner` question that never reached #sir, or has waited unanswered, or is already settled. */
-    | "owner_question";
+    | "owner_question"
+    /** #309: a waiting step whose worker request is no longer in the queue (refused, cancelled or answered while waiting). */
+    | "request_gone";
   /** step id, or the instruction's event id */
   id: string;
   /** the thread to wake, when known */
@@ -365,3 +367,22 @@ export class StallDeduper {
 
 /** How often a finding with the same state is sent again while it is still true. */
 export const STALL_RECHECK_MS = 6 * 3_600_000;
+
+/**
+ * #309 (part 4): a `waiting` step whose worker request is no longer pending in the superagent's queue. The lead's own
+ * ledger cannot see the queue; the program publishes it (`worker-queue.json` in the project state) and wakes the lead
+ * with this finding, so it reads the answer in its work room and moves the step on (or asks again) instead of waiting.
+ */
+export function goneRequestWaits(ledger: Ledger, pending: string[]): StallItem[] {
+  const set = new Set(pending);
+  const out: StallItem[] = [];
+  for (const s of ledger.steps()) {
+    if (s.state !== "waiting" || typeof s.handle?.request !== "string" || !s.handle.request) continue;
+    if (set.has(s.handle.request)) continue;
+    out.push({
+      kind: "request_gone", id: s.id, thread: ledger.plan(s.plan)?.thread, key: `request_gone:${s.id}:${s.handle.request}`,
+      detail: `${s.id} ${s.title}: waits for worker request ${s.handle.request}, which is no longer in the queue (refused, cancelled or answered while the step waited) — read the answer in your work room and move the step on, or request a worker again`,
+    });
+  }
+  return out;
+}

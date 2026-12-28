@@ -6,6 +6,7 @@ import { LeadDaemon, assertOwnMemory, classify } from "../src/lead.js";
 import { Daemon } from "../src/daemon.js";
 import { Memory } from "../src/memory.js";
 import { stallCheck } from "../src/ledger/stall.js";
+import { writeQueueSnapshot } from "../src/queue-snapshot.js";
 import { FRAMEWORK_PROMPT, LEAD_PROMPT } from "../src/prompt.js";
 import { loadConfig, parseLead } from "../src/config.js";
 import { FakeGh, FakeMatrix, faux, issue, makeConfigDir, router, tmp } from "./helpers.js";
@@ -819,6 +820,25 @@ describe("a lead reads the other leads' ledgers (#286)", () => {
     const peers = (d as any).ledger.peers();
     expect(peers.map((p: any) => p.scope)).toContain("lead:core");
     expect(peers.find((p: any) => p.scope === "lead:core")!.step("p1.1")).toBeTruthy();
+    f.reg.unregister();
+  });
+});
+
+describe("a waiting step whose request is gone wakes the lead (#309, part 4)", () => {
+  it("is reported by the ten-minute check with the request id, without waiting for the wait date", async () => {
+    const f = faux();
+    const shared = tmp();
+    const { d } = boot(f, { projectStateDir: shared });
+    d.ledger.createPlan({ title: "p", steps: [{ title: "fix the mac job", kind: "job", handle: { request: "$Q1" }, done_when: { type: "pr_merged", repo: "org/repo", pr: 9 } }] }, "lead:demo");
+    d.ledger.setState("p1.1", "waiting", { actor: "lead:demo", waiting_on: "a worker", until: "2026-12-29T10:00:00Z" });
+    writeQueueSnapshot(shared, [], new Date("2026-12-28T00:00:00Z")); // the queue no longer holds $Q1
+    let seen = "";
+    router(f, { parent: [(ctx: any) => { seen = JSON.stringify(ctx.messages); return f.say("ok"); }, f.say("ok")] });
+    await d.stallTick();
+    await d.lanes.idle();
+    expect(seen).toContain("STALLED: p1.1");
+    expect(seen).toContain("$Q1");
+    expect(seen).toContain("no longer in the queue");
     f.reg.unregister();
   });
 });

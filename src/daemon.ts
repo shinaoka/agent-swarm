@@ -4,6 +4,7 @@ import { StreamFn } from "@mariozechner/pi-agent-core";
 import { Model } from "@mariozechner/pi-ai";
 import { providerLabel, resolveModel, resolveWithPlan } from "./model.js";
 import { cacheLogger } from "./cache-log.js";
+import { writeQueueSnapshot } from "./queue-snapshot.js";
 import { roomProblems } from "./room-check.js";
 import { SendGuard, isAcknowledgement, leadingMentions } from "./chatter.js";
 import { CustomModel, LoadedConfig, ScheduleJob, leadUserId, loadConfig, scheduleProblems, workRoomsOf } from "./config.js";
@@ -1052,6 +1053,8 @@ export class Daemon {
       // than two minutes (issue #54 — a coalesced wake could leave the queue looking stuck until someone called dispatch_wake).
       // A machine lease starts and ends without a model run: the owner hears it in one line each (issue #90).
       await this.noticeLeases();
+      // #309 (part 4): the leads read what the queue still waits for (a request gone under a waiting step is reported).
+      writeQueueSnapshot(this.o.projectStateDir, this.requests.pending().map((r) => r.id), this.clock());
       await this.probeProviders();
       const waiting = this.requests.pending().filter((r) => !r.answeredAt && this.clock().getTime() - Date.parse(r.at || "") > 2 * 60_000);
       if (waiting.length && !this.lanes.isBusy(DISPATCH_LANE)) {
