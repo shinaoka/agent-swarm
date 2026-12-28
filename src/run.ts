@@ -267,6 +267,9 @@ export async function executeRun(o: RunOptions): Promise<RunOutcome> {
   const kindsSeen: string[] = (o.first ?? []).map((i) => i.kind);
   // and the run's first line records the level, so the effect of a per-wake setting can be measured.
   if (o.reasoningFor) appendFileSync(o.transcriptPath, JSON.stringify({ t: now(), header: `reasoning: ${o.reasoningFor(kindsSeen)}` }) + "\n");
+  // #308 (daily report): the wake kinds of this run, so a program-made report can count runs per wake kind without reading
+  // the prose of the context.
+  appendFileSync(o.transcriptPath, JSON.stringify({ t: now(), header: `wake: ${[...new Set(kindsSeen.filter(Boolean))].join(",") || "none"}` }) + "\n");
   const started: Record<string, number> = {};
   // #309: a continuing session starts from its stored history; the run's own context is appended after it.
   const ctxMessages: AgentMessage[] = [...(o.history ?? [])];

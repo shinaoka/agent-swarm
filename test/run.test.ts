@@ -244,3 +244,15 @@ describe("a continuing session (#309)", () => {
     f.reg.unregister(); f2.reg.unregister();
   });
 });
+
+describe("the run transcript records the wake kinds (#308 daily report)", () => {
+  it("writes a wake header with the kinds of the first items", async () => {
+    const f = faux();
+    const { o } = opts(f, { requireAck: false });
+    f.reg.setResponses([f.say("done")]);
+    await executeRun(o);
+    const lines = readFileSync(o.transcriptPath, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    expect(lines.some((l: any) => l.header === "wake: owner")).toBe(true);
+    f.reg.unregister();
+  });
+});
