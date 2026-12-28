@@ -50,7 +50,7 @@ export interface CompareResult { status: string; mergeBase?: string; files: Comp
 
 /** What the superagent may see of GitHub: metadata, never diffs or file contents. */
 export interface GithubApi {
-  pr(repo: string, n: number): Promise<PrMeta>;
+  pr(repo: string, n: number, reads?: Pick<GithubApi, "prChecks" | "commitStatuses">): Promise<PrMeta>;
   issue(repo: string, n: number): Promise<IssueMeta>;
   listOpen(repo: string): Promise<{ prs: PrMeta[]; issues: IssueMeta[] }>;
   tagExists(repo: string, tag: string): Promise<boolean>;
@@ -410,15 +410,15 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
    * one small GraphQL query fetches them; everything else is REST. `reviewDecision` is derived from the reviews (GitHub's
    * rule: any outstanding request for changes wins, then any approval). `mergeable` comes from `mergeable_state`.
    */
-  async pr(repo: string, n: number) {
+  async pr(repo: string, n: number, reads?: Pick<GithubApi, "prChecks" | "commitStatuses">) {
     const r = checkRepo(repo);
     const num = GhCli.num(n, "PR");
     const p = (await this.ghJson(["api", `repos/${r}/pulls/${num}`])) as any;
     const head = String(p?.head?.sha ?? "");
     const [reviews, runs, statuses, closes] = await Promise.all([
       this.ghJson(["api", `repos/${r}/pulls/${num}/reviews?per_page=100`]).catch(() => []),
-      head ? this.prChecks(repo, head).catch(() => []) : Promise.resolve([]),
-      head ? this.commitStatuses(repo, head).catch(() => []) : Promise.resolve([]),
+      head ? (reads?.prChecks?.(repo, head) ?? this.prChecks(repo, head)).catch(() => []) : Promise.resolve([]),
+      head ? (reads?.commitStatuses?.(repo, head) ?? this.commitStatuses(repo, head)).catch(() => []) : Promise.resolve([]),
       this.closingIssues(repo, n).catch(() => undefined),
     ]);
     return toPrRest(repo, p, reviews, runs, statuses, closes);

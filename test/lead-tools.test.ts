@@ -991,6 +991,21 @@ describe("a carried verdict (#172)", () => {
     return { ctx, gh };
   };
 
+  it("shares the diverged comparison across carry rules without granting approval", async () => {
+    const { ctx, gh } = setup([]);
+    gh.comments.set(5, [{ author: "reviewer", at: "2026-12-16T00:00:00Z", body: `Verdict: APPROVE\nHead reviewed: ${OLD}` }]);
+    gh.compares.set(`${OLD}...${NEW}`, { status: "diverged", files: [] });
+    let reads = 0;
+    const compare = gh.compare.bind(gh);
+    gh.compare = async (...args) => { reads++; return compare(...args); };
+    const attempt = () => callTool(ctx, "review_carry", { repo: "org/repo-a", number: 5, from: OLD });
+    await expect(attempt()).rejects.toThrow(/cannot be carried/);
+    expect.soft(reads).toBe(1);
+    await expect(attempt()).rejects.toThrow(/cannot be carried/);
+    expect(reads).toBe(2);
+    expect(gh.posted).toEqual([]);
+  });
+
   it("pr_merge accepts a docs-only carry (an earlier verdict at the old head, the rule verified)", async () => {
     const { ctx, gh } = setup([f("README.md", 3, 0)]);
     gh.comments.set(5, [

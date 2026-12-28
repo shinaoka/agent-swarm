@@ -21,6 +21,7 @@ import { RequestBook } from "../worker-requests.js";
 import { LeadContext, SubagentStarter, NotAvailableYet, SharedContext, ToolContext, WorkerPort } from "./context.js";
 import { VERDICT_CHECK, sameHead, verdictAtHead, verdictCheck, verdictHead, verdictKind, verdictProvisional, type CarryRule, trustedVerdictAuthors, type VerdictCarry } from "../verdicts.js";
 import { verifyCarry } from "../carry.js";
+import { carryReads } from "../read-cache.js";
 import { aiReadyRefusal, missingAiReady, reviewOnly } from "../ai-ready.js";
 import { RELAY_PREFIX } from "../matrix/relay.js";
 import { cargoPublish, verifyPublished } from "../release.js";
@@ -1311,9 +1312,10 @@ const reviewCarry = (ctx: LeadContext) =>
       const tries: string[] = [];
       let rule: CarryRule | undefined;
       let evidence = "";
+      const reads = carryReads(ctx.gh);
       for (const r of rules) {
         const carry: VerdictCarry = { from: a.from, rule: r, ...(r === "diff-checked" ? { checkedBy } : {}) };
-        const c = await verifyCarry({ gh: ctx.gh as any, repo: a.repo, base: pr.base, newHead: pr.headSha, carry, oldApprove: true });
+        const c = await verifyCarry({ gh: reads, repo: a.repo, base: pr.base, newHead: pr.headSha, carry, oldApprove: true });
         if (c.ok) { rule = r; evidence = c.evidence ?? ""; break; }
         tries.push(`${r}: ${c.why}`);
       }

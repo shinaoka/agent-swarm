@@ -1,4 +1,5 @@
-import { GithubApi, PackageRegistry } from "../github.js";
+import { PackageRegistry, type PrMeta } from "../github.js";
+import type { ObservationApi } from "../read-cache.js";
 import { Observation } from "./derive.js";
 import { Kinds } from "./kinds.js";
 import { Ledger } from "./ledger.js";
@@ -7,7 +8,7 @@ import { DoneWhen, Step } from "./types.js";
 export interface CheckResult { met: boolean; evidence?: string; note?: string }
 
 export interface World {
-  gh: GithubApi;
+  gh: ObservationApi;
   packages: PackageRegistry;
   /** Run a project gate script; resolves to its exit code. */
   gate: (script: string) => Promise<number>;

@@ -5,6 +5,7 @@ import { stepKey } from "./ledger.js";
 import { conditionMissing, Ledger } from "./ledger.js";
 import { Observation } from "./derive.js";
 import { Step } from "./types.js";
+import { observationReads } from "../read-cache.js";
 
 export interface StallItem {
   kind:
@@ -189,6 +190,7 @@ async function settleParked(ledger: Ledger, world: World, now: Date, maxDays: nu
 export async function stallCheck(
   ledger: Ledger, world: World, memory: Memory, th: ProjectConfig["stall"], now: Date, opts: { readOnly?: boolean } = {},
 ): Promise<StallReport> {
+  world = { ...world, gh: observationReads(world.gh) };
   // `readOnly` (the digest) looks without changing anything: settling and marking belong to the ten-minute check alone.
   const finished = opts.readOnly ? [] : await settleSteps(ledger, world);
   // The parked steps are the mass (#124: 334 in core): most name an artifact that has since closed, and the rest have not moved
