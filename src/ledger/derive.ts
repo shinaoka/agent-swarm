@@ -5,7 +5,11 @@ export interface Observation {
   at: string;
   pr?: {
     state: "open" | "closed" | "merged"; draft: boolean; checks: "success" | "failure" | "pending" | "none"; reviewDecision: string; closes?: string[];
-    /** The required contexts that are not green, and the required ones that are: a red **non-required** check is not a
+    headSha?: string; repo?: string; number?: number; stale?: boolean;
+    /** Only an observation for this PR and head may suppress an idle slot offer. */
+    waitForCI?: boolean;
+    requiredPending?: string[]; requiredUnknown?: string[];
+    /** The required contexts that failed, and the required ones that passed: a red **non-required** check is not a
      * stall, and a step waiting on a decision was reported as stalled for one (issue #80). */
     requiredRed?: string[]; requiredGreen?: string[];
     /** The base branch's required contexts, as observed; absent when the branch protects nothing. */
@@ -16,6 +20,14 @@ export interface Observation {
   issue?: { state: "open" | "closed"; completed: boolean };
   /** Whether the step's worker still runs. Absent: nobody can tell, and the worker is taken to run. */
   workerAlive?: boolean;
+}
+
+/** Suppress only the offer to assign a worker to a pure merge wait. */
+export function waitsForCI(s: Step, o?: Observation): boolean {
+  const p = o?.pr;
+  return s.state === "active" && s.done_when.type === "pr_merged" && !!p?.waitForCI && !p.stale &&
+    p.repo === s.done_when.repo && p.number === s.done_when.pr &&
+    p.repo === s.handle?.repo && p.number === s.handle?.pr;
 }
 
 export type Derived = "todo" | "ready" | "active" | "review" | "waiting" | "needs_owner" | "parked" | "done" | "dropped";
@@ -85,6 +97,7 @@ export function derive(s: Step, w: DeriveWorld, depth = 0): Derivation {
     if (o.pr.draft || o.pr.checks === "failure" || o.pr.reviewDecision === "CHANGES_REQUESTED") {
       return { state: "review", ...authorBall(s, o), why: `${o.pr.draft ? "draft" : o.pr.checks === "failure" ? "CI red" : "changes requested"}: ${authorBall(s, o).why}` };
     }
+    if (waitsForCI(s, o)) return { state: "review", ball: "program", why: "approved, waiting for CI" };
     if (o.pr.reviewDecision === "APPROVED" && (o.pr.checks === "success" || o.pr.checks === "none")) return { state: "review", ball: s.owner, why: `approved${o.pr.checks === "none" ? " (no CI)" : " and green"}: whoever merges` };
     return { state: "review", ball: "reviewer", why: "the PR waits for review" };
   }

@@ -13,6 +13,8 @@ export interface InboundItem {
   // the superagent's dispatch lane: worker requests are waiting
   | "dispatch";
   text: string;
+  /** Program wakes may expire while held. Only the originating daemon supplies this local callback. */
+  refresh?: () => string | undefined;
   eventId?: string;
   senderId?: string;
   /** The room the message came in; a lead replies there. */
@@ -25,6 +27,16 @@ export interface InboundItem {
   thread?: string;
   /** When the transport pushed the message to the program (ms since the epoch), if it can tell. */
   receivedMs?: number;
+}
+
+/** Refresh after acquiring a serial lane and on mid-run deliveries, before building model messages. */
+export function liveItems(items: InboundItem[]): InboundItem[] {
+  return items.flatMap(item => {
+    if (!item.refresh) return [item];
+    const { refresh, ...original } = item;
+    const text = refresh();
+    return text ? [{ ...original, text }] : [];
+  });
 }
 
 /** The run log line for the time from the oldest pushed mention among `first` to the start of the run; nothing when none was pushed. */
@@ -241,7 +253,7 @@ export async function executeRun(o: RunOptions): Promise<RunOutcome> {
   };
 
   const drain = (): AgentMessage[] => {
-    const items = o.inbox.drain();
+    const items = liveItems(o.inbox.drain());
   for (const i of items) kindsSeen.push(i.kind);
     if (!items.length) return [];
     delivered.push(...items);
