@@ -88,8 +88,10 @@ export interface RunOptions {
   handoffStale?: () => boolean;
   /** Called with the cost of every assistant message as it arrives. */
   onCost?: (cost: number) => void;
-  /** The cost of an assistant message, in USD (the project's own rates and peak windows; absent: the provider's). */
-  costOf?: (usage: any, at: number) => number;
+  /** #308: called with each call's cache numbers (session key, cached/new tokens, previous context, response id). */
+  cacheLog?: (r: { t: number; sessionId?: string; provider?: string; model?: string; input: number; cacheRead: number; cacheWrite: number; output: number; prevContext: number; responseId?: string }) => void;
+  /** The cost of an assistant message, in USD (the rates of the provider that answered; absent: the provider's own cost). */
+  costOf?: (usage: any, at: number, provider?: string, model?: string) => number | undefined;
   /** Checked after every turn: a reason ends the run with status "limit". */
   halt?: () => string | undefined;
   transcriptPath: string;
@@ -164,6 +166,7 @@ export async function executeRun(o: RunOptions): Promise<RunOutcome> {
   const sentAt = new Map<InboundItem, number>(); // owner items -> owner-room sends when they reached the context
   const track = (items: InboundItem[]) => { if (o.answers) for (const i of items) if (needsAnswer(i)) sentAt.set(i, o.answers.sends()); };
   track(delivered);
+  let prevContext = 0; // #308: the previous call's prompt tokens, for the cache log
   let exemptUsed = 0; // exempt calls made since the budget ran out
   const exempt = new Set(o.budgetExempt ?? ["matrix_send", "task_update", "task_add", "memory_write"]);
 
@@ -171,13 +174,22 @@ export async function executeRun(o: RunOptions): Promise<RunOutcome> {
     if (e.type === "message_end" || e.type === "tool_execution_end") appendFileSync(o.transcriptPath, JSON.stringify({ t: now(), ...(e.type === "message_end" ? { message: e.message } : { tool: e.toolName, isError: e.isError, result: e.result }) }) + "\n");
     if (e.type === "message_end" && (e.message as any).role === "assistant") {
       const m = e.message as any;
-      const c = o.costOf && m.usage ? o.costOf(m.usage, now()) : (m.usage?.cost?.total ?? 0);
+      // #307: the cost is the answering provider's (its rates and windows); no rates for it: the message's own cost.
+      const own = o.costOf && m.usage ? o.costOf(m.usage, now(), m.provider, m.model) : undefined;
+      const c = own ?? (m.usage?.cost?.total ?? 0);
       out.cost += c;
       if (m.usage) {
         out.usage.input += m.usage.input ?? 0;
         out.usage.cacheRead += m.usage.cacheRead ?? 0;
         out.usage.output += m.usage.output ?? 0;
         out.usage.calls++;
+        // #308 (proposal 4): the cache numbers of this call, with the previous call's context size.
+        o.cacheLog?.({
+          t: now(), ...(o.sessionId ? { sessionId: o.sessionId } : {}), ...(m.provider ? { provider: m.provider } : {}), ...(m.model ? { model: m.model } : {}),
+          input: m.usage.input ?? 0, cacheRead: m.usage.cacheRead ?? 0, cacheWrite: m.usage.cacheWrite ?? 0, output: m.usage.output ?? 0,
+          prevContext, ...(m.responseId ? { responseId: m.responseId } : {}),
+        });
+        prevContext = (m.usage.input ?? 0) + (m.usage.cacheRead ?? 0) + (m.usage.cacheWrite ?? 0);
       }
       turns++;
       if (c) o.onCost?.(c);

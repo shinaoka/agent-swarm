@@ -181,3 +181,35 @@ describe("a conversation id reaches the transport (#Command Code session header)
     f.reg.unregister();
   });
 });
+
+describe("the cost of a message is the answering provider's (#307)", () => {
+  it("passes the provider and model to costOf and adds its price", async () => {
+    const f = faux();
+    const seen: Array<[string | undefined, string | undefined]> = [];
+    const { o } = opts(f, { requireAck: false, costOf: (_u: any, _at: number, p?: string, m?: string) => { seen.push([p, m]); return 0.25; } });
+    f.reg.setResponses([f.say("done")]);
+    const out = await executeRun(o);
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen[0][0]).toBe("faux"); // the provider that answered, not models.custom
+    expect(seen[0][1]).toBe("m");
+    expect(out.cost).toBeCloseTo(0.25 * out.usage.calls);
+    f.reg.unregister();
+  });
+});
+
+describe("the cache numbers of each call are logged (#308)", () => {
+  it("writes session key, cached and new tokens, the previous context size and the response id per call", async () => {
+    const f = faux();
+    const recs: any[] = [];
+    const { o } = opts(f, { requireAck: false, sessionId: "agent-key-1", cacheLog: (r: any) => recs.push(r) });
+    f.reg.setResponses([f.call("gh", {}), f.say("done"), f.say("done")]);
+    const out = await executeRun(o);
+    expect(recs.length).toBe(out.usage.calls);
+    expect(recs[0].sessionId).toBe("agent-key-1");
+    expect(recs[0].provider).toBe("faux");
+    expect(typeof recs[0].cacheRead).toBe("number");
+    expect(recs[0].prevContext).toBe(0);
+    if (recs.length > 1) expect(recs[1].prevContext).toBe(recs[0].input + recs[0].cacheRead + recs[0].cacheWrite);
+    f.reg.unregister();
+  });
+});

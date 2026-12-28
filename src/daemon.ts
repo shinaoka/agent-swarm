@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { StreamFn } from "@mariozechner/pi-agent-core";
 import { Model } from "@mariozechner/pi-ai";
 import { providerLabel, resolveModel, resolveWithPlan } from "./model.js";
+import { cacheLogger } from "./cache-log.js";
 import { roomProblems } from "./room-check.js";
 import { SendGuard, isAcknowledgement, leadingMentions } from "./chatter.js";
 import { CustomModel, LoadedConfig, ScheduleJob, leadUserId, loadConfig, scheduleProblems, workRoomsOf } from "./config.js";
@@ -20,7 +21,7 @@ import { modelFamily, modelFamilyOfHint } from "./worker-kinds.js";
 import { LedgerView } from "./ledger/ledger.js";
 import { RunGate, mayWake, stage, trickleAllowed, type WakeKind } from "./run-gate.js";
 import { PROBE_EVERY_MS, probeProvider, readHealth, recovered, usableAgainFor, writeHealth } from "./provider-health.js";
-import { stallCheck } from "./ledger/stall.js";
+import { StallDeduper, stallCheck } from "./ledger/stall.js";
 import { MatrixPort, Mention } from "./matrix/types.js";
 import { agentKind } from "./matrix/wake.js";
 import { ThreadLog } from "./matrix/threadlog.js";
@@ -189,6 +190,9 @@ export class Daemon {
   /** #237: counts consecutive Matrix write failures; dispatch wakes stop while writes are broken. */
   readonly breaker: SendBreaker;
   private lastStallText = new Map<string, string>();
+  /** #308: findings already sent in the same state, one deduper for steps and one for worker requests. */
+  private stallDeduper = new StallDeduper();
+  private requestDeduper = new StallDeduper();
   readonly requests: RequestBook;
   /** A dispatch wake was handed to the lane and its run has not answered it yet: another wake adds nothing. */
   private dispatchWake = false;
@@ -243,7 +247,7 @@ export class Daemon {
     this.subagents = new SubagentRunner({
       // Read at each start: a role added to the configuration is found without a restart.
       get cfg() { return self.cfg; }, memory: this.memory, ledger: this.ledger, gh: this.gh, reader: this.gh, clock: this.clock, spend: this.spend,
-      agent: "superagent",
+      agent: "superagent", cacheLog: cacheLogger(join(this.o.stateDir, "cache-calls.jsonl"), "superagent"),
       resolveModel: resolve, streamFn: o.streamFn, log: this.log,
       // A subagent that says nothing for this long is abandoned and its budget slot released (#109). The worker's turn
       // watchdog uses the same ten minutes; a subagent's one job is smaller, so it gets a little longer.
@@ -890,9 +894,13 @@ export class Daemon {
     const threadOf = (plan: string) => this.ledger.plan(plan)?.thread;
     for (const s of rep.finished) add(threadOf(s.plan), `Step ${s.id} "${s.title}" is done (the program checked it).`);
     for (const s of rep.ready) add(threadOf(s.plan), `Start step ${s.id} of plan ${s.plan}: "${s.title}". ${s.notes}`);
-    for (const s of rep.stalled) add(s.thread, `STALLED: ${s.detail}`);
+    // #308: a finding already sent in the same state is not sent again before its recheck time ("unanswered for 30
+    // minutes" is the same finding at 40 minutes).
+    const nowMs = this.clock().getTime();
+    for (const s of this.stallDeduper.fresh(rep.stalled, nowMs)) add(s.thread, `STALLED: ${s.detail}`);
     // Requests nobody answered for ten minutes, or left waiting past their time, go to the dispatch lane: that is where they are answered.
-    for (const { request: r, why } of this.requests.stalled(this.clock())) add(undefined, `STALLED: worker request ${r.id} of ${r.lead} (${r.kind} for ${r.repo}${r.step ? `, step ${r.step}` : ""}): ${why}`, DISPATCH_LANE);
+    const reqItems = this.requests.stalled(this.clock()).map(({ request: r, why }) => ({ key: `request:${r.id}:${r.until ?? ""}`, detail: `STALLED: worker request ${r.id} of ${r.lead} (${r.kind} for ${r.repo}${r.step ? `, step ${r.step}` : ""}): ${why}` }));
+    for (const it of this.requestDeduper.fresh(reqItems, nowMs)) add(undefined, it.detail, DISPATCH_LANE);
     for (const [lane, lines] of byLane) {
       const text = lines.join("\n");
       // The same STALLED text is not re-sent until the observation changes: an idle lane used to get the identical report
@@ -903,6 +911,9 @@ export class Daemon {
       if (lane === DISPATCH_LANE) { this.dispatchWake = true; this.dispatchSeen = new Set(this.requests.pending().map((r) => r.id)); }
       this.gatedWake(lane === DISPATCH_LANE ? "dispatch" : stalled ? "stall" : "step", () => this.lanes.dispatch(lane, { kind: lane === DISPATCH_LANE ? "dispatch" : stalled ? "stall" : "step_ready", text: (lane === DISPATCH_LANE ? "The stall check reports worker requests without a proper answer. Answer each now (dispatch_answer), after taking every pending request:\n" : stalled ? "The stall check reports. For each stalled step: act, set waiting with a reason and until, or move it to needs_owner with one question.\n" : "") + text }));
     }
+    // A lane with nothing to send this tick (every finding suppressed) forgets its last text, so a finding sent again
+    // after its recheck time with the same wording still wakes.
+    for (const k of [...this.lastStallText.keys()]) if (!byLane.has(k)) this.lastStallText.delete(k);
   }
 
   async digest(): Promise<void> {

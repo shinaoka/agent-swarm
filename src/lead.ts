@@ -10,7 +10,7 @@ import { OwnRepoMerger } from "./merge.js";
 import { GhCli, GithubApi, GithubMerger, GithubReader, GithubWriter, HttpRegistry, PackageRegistry, hasOwnerToken } from "./github.js";
 import { Dispatch, Lanes } from "./lanes.js";
 import { World, workerAliveFrom } from "./ledger/checks.js";
-import { stallCheck } from "./ledger/stall.js";
+import { StallDeduper, stallCheck } from "./ledger/stall.js";
 import { Scheduler } from "./scheduler.js";
 import { loadKinds } from "./ledger/kinds.js";
 import { Ledger, ownerMessageAboutStep } from "./ledger/ledger.js";
@@ -33,6 +33,7 @@ import { RunGate, mayWake, stage, trickleAllowed, type WakeKind } from "./run-ga
 import { levelForKinds } from "./reasoning-by-wake.js";
 import { InboundItem, executeRun, mentionToRun } from "./run.js";
 import { costFnFor } from "./cost.js";
+import { cacheLogger } from "./cache-log.js";
 import { buildContext, memoryText } from "./session.js";
 import { Spend } from "./spend.js";
 import { cursorState, jobState, spendState } from "./state.js";
@@ -255,6 +256,8 @@ export class LeadDaemon {
   private stopAppTokens?: () => void;
   private ticking = false;
   private lastStallText = "";
+  /** #308: findings already sent in the same state; one is not sent again before its recheck time. */
+  private stallDeduper = new StallDeduper();
   private lastOwnScan = -Infinity;
   private announced = new Map<string, number>();
   private pending: Entry[] = [];
@@ -389,7 +392,7 @@ export class LeadDaemon {
     this.lanes = new Lanes((lane, first, inbox) => this.run(lane, first, inbox), this.log, true);
     this.subagents = new SubagentRunner({
       cfg: this.cfg, memory: this.memory, ledger: this.ledger, gh: this.gh, reader: this.gh, clock: this.clock, spend: this.spend,
-      agent: `lead:${this.lead.id}`,
+      agent: `lead:${this.lead.id}`, cacheLog: cacheLogger(join(this.o.stateDir, "cache-calls.jsonl"), `lead:${this.lead.id}`),
       resolveModel: this.resolve, streamFn: o.streamFn, log: this.log,
       deliver: (thread, item, lane) => this.lanes.dispatch(lane ?? (thread ? `thread:${thread}` : "job:system"), item),
     });
@@ -597,7 +600,10 @@ export class LeadDaemon {
     const todo = this.ledger.steps().filter((x) => x.state === "todo").length;
     this.wakeForWork({ finished: rep.finished, ready: rep.ready, own: await this.ownWork(), queue: await this.queueCandidates(todo) });
     await this.wakeForFill().catch((e) => this.log(`fill check: ${(e as Error).message}`));
-    const lines = rep.stalled.map((s) => `STALLED: ${s.detail}`);
+    // #308: the same finding in the same state (the same key) is not sent again before it is rechecked; the elapsed
+    // hours in its detail are not a new state.
+    const fresh = this.stallDeduper.fresh(rep.stalled, this.clock().getTime());
+    const lines = fresh.map((s) => `STALLED: ${s.detail}`);
     if (!lines.length) { this.lastStallText = ""; return; }
     const text = `The stall check reports. For each stalled step: act, set waiting with a reason and until, or move it to needs_owner with one question. For an instruction without a task, plan it or decline it.\n${lines.join("\n")}`;
     // #204: the same STALLED text is not re-sent until the observation changes (the busy condition re-sent it every tick,
@@ -1052,7 +1058,7 @@ export class LeadDaemon {
       ...(cfg.project.handoffNudge ? { handoffStale: () => { const m = this.memory.mtime("handoff.md"); return m > 0 && m < started.getTime(); } } : {}),
       maxTurns: cfg.project.budget.turnsPerRun,
       onTool: () => { toolCalls++; },
-      onCost: (c) => this.spend.add(c), costOf: costFnFor(cfg.project.custom),
+      onCost: (c) => this.spend.add(c), costOf: costFnFor(cfg.project), cacheLog: cacheLogger(join(this.o.stateDir, "cache-calls.jsonl"), `lead:${this.lead.id}`),
       halt: () => undefined, // the cost ceiling does not halt a run
       transcriptPath: this.memory.path(this.memory.transcriptPath(id)),
       answers: { sends: () => replies, fallback: (item, text) => this.reply(item, text) },

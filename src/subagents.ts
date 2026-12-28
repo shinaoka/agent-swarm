@@ -60,6 +60,8 @@ export interface SubagentDeps {
   matrix?: { send(m: { roomId: string; threadRoot?: string; body: string; mentions: string[] }): Promise<{ eventId: string }>; getMessage(roomId: string, eventId: string): Promise<{ body: string | null; senderId?: string; timestampMs?: number }> };
   /** #300: the agent that runs these subagents ("superagent" or `lead:<id>`): its session key is reused. */
   agent?: string;
+  /** #308: the cache-call log of the agent that runs these subagents. */
+  cacheLog?: (r: any) => void;
   /** The recent messages of a room, for reading a lead's answer. */
   roomLog?: (roomId: string, limit: number) => Array<{ eventId: string; senderId: string; timestampMs: number; body: string; thread?: string }>;
   log?: (msg: string) => void;
@@ -355,7 +357,7 @@ export class SubagentRunner implements SubagentStarter {
         const sid = sessionIdFor(subModel, agentSessionKey(this.d.cfg.project.name, this.d.agent ?? "subagent"));
         return sid ? { sessionId: sid.sessionId, ...(sid.sessionHeader ? { sessionHeader: sid.sessionHeader } : {}) } : {};
       })(),
-      maxTurns: this.d.cfg.project.budget.turnsPerRun, onCost: (c) => this.d.spend.add(c), halt: () => this.haltReason(),
+      maxTurns: this.d.cfg.project.budget.turnsPerRun, onCost: (c) => this.d.spend.add(c), ...(this.d.cacheLog ? { cacheLog: this.d.cacheLog } : {}), halt: () => this.haltReason(),
       handoverFraction: 0.9, transcriptPath: this.d.memory.path(this.d.memory.transcriptPath(id)),
     });
     let report: string;

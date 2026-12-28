@@ -1,4 +1,4 @@
-import { CostWindow, ProjectConfig } from "./config.js";
+import { CostWindow, CustomModel, ProjectConfig } from "./config.js";
 
 export interface TokenUsage { input: number; output: number; cacheRead: number; cacheWrite: number }
 export interface Rates { input: number; output: number; cacheRead: number; cacheWrite: number }
@@ -18,8 +18,18 @@ export function costOf(usage: TokenUsage, at: number, base: Rates, windows: Cost
   return (usage.input * r.input + usage.output * r.output + usage.cacheRead * r.cacheRead + usage.cacheWrite * r.cacheWrite) / 1e6;
 }
 
-/** The cost function for the project's custom model (undefined: the provider's own cost is used). */
-export function costFnFor(custom: ProjectConfig["custom"]): ((usage: TokenUsage, at: number) => number) | undefined {
-  if (!custom) return undefined;
-  return (usage, at) => costOf(usage, at, custom.cost, custom.costWindows ?? []);
+/**
+ * #307: the cost function for the **provider that answered**. The project configures rates per provider (custom and
+ * alternates); a call is priced with the rates and price windows of its own provider. A provider without configured rates
+ * returns undefined, and the caller uses the cost of the message (pi-ai priced it with the same model rates).
+ */
+export function costFnFor(project: Pick<ProjectConfig, "custom" | "alternates">): ((usage: TokenUsage, at: number, provider?: string) => number | undefined) | undefined {
+  if (!project.custom) return undefined;
+  const byProvider = new Map<string, CustomModel>();
+  for (const c of [project.custom, ...(project.alternates ?? [])]) if (c) byProvider.set(c.provider.toLowerCase(), c);
+  return (usage, at, provider) => {
+    const c = byProvider.get(String(provider ?? "").toLowerCase());
+    if (!c) return undefined;
+    return costOf(usage, at, c.cost, c.costWindows ?? []);
+  };
 }

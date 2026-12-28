@@ -20,6 +20,7 @@ import { SendGuard } from "./chatter.js";
 import { Refusal, Spend } from "./spend.js";
 import { RequestBook, describeRequest, formatAnswer } from "./worker-requests.js";
 import { systemPrompt } from "./prompt.js";
+import { cacheLogger } from "./cache-log.js";
 import { costFnFor } from "./cost.js";
 import { formatIn } from "./time.js";
 import { DEFAULT_INSTRUCTION_STALE_HOURS, instructionAge, resolveInstructions } from "./instructions.js";
@@ -78,33 +79,36 @@ export function buildContext(d: Pick<SessionDeps, "memory" | "ledger" | "threadL
   const { memory, ledger } = d;
   const parts: string[] = [];
   const read = (f: string) => { try { return memory.read(f).trim(); } catch { return ""; } };
-  // The handoff changes as the work moves, so it belongs to the run's own message (uncached), not to the fixed system
-  // prompt: a changed system prompt would throw away the whole cached prefix on every run.
-  const handoff = (() => { try { const h = memory.read("handoff.md").trim(); return h.length > 6000 ? `${h.slice(0, 6000)}\n[truncated: ${h.length - 6000} more characters in handoff.md]` : h; } catch { return ""; } })();
-  if (handoff) parts.push(`# handoff.md\n\n${handoff}`);
+  // #308: the order is stable to changing, so the prompt cache holds as far as it can: open steps and instructions in a
+  // fixed order (by id, not by age), then the handoff, then the thread, the messages and "Now". No clock time and no
+  // relative age ("3 h ago") in the stable part: they change every run and would throw the prefix away.
+  const all = ledger.steps().filter((s) => s.state !== "done" && s.state !== "dropped");
+  const shown = all.filter((s) => ["active", "waiting", "needs_owner", "parked"].includes(s.state) || ledger.derive(s).state === "ready");
+  const byId = (a: { id: string }, b: { id: string }) => a.id.localeCompare(b.id, undefined, { numeric: true });
+  shown.sort(byId);
+  const more = all.length - shown.length;
+  const lines = shown.slice(0, 40).map((s) => `- ${s.id} [${s.state}] ${s.title.length > 90 ? `${s.title.slice(0, 90)}…` : s.title}${s.after.length ? ` (after ${s.after.join(",")})` : ""}`);
+  parts.push(`# Open steps (${shown.length} of ${all.length}${more > 0 ? `; ${more} wait on their dependencies, task_query view=steps has them` : ""})\n${lines.join("\n") || "(none)"}${shown.length > 40 ? `\n… ${shown.length - 40} more (task_query view=steps)` : ""}`);
   // One line per instruction, a title and a short summary: 408 `planned` entries with 160 characters each were ~72K of every
   // run's first message, and nothing closed them (issue #121). The full text is one tool call away.
-  // #187: an instruction whose plans all finished is resolved here; each line shows when the owner asked and its age, and
-  // one older than the threshold is flagged STALE (the relay of an old message is re-read against GitHub before it is sent).
+  // #187: an instruction whose plans all finished is resolved here; each line shows when the owner asked, and one older
+  // than the threshold is flagged STALE (the relay of an old message is re-read against GitHub before it is sent).
   resolveInstructions(memory, ledger, now);
   const open = memory.instructions().filter((i) => i.status === "open" || i.status === "planned");
+  open.sort((a, b) => String(a.event_id).localeCompare(String(b.event_id)));
   const OPEN_CAP = 20;
   const ages = open.map((i) => instructionAge(i, now, staleHours));
   const staleCount = ages.filter((a) => a.stale).length;
   const line = (i: { event_id: string; status: string; body?: string; asked?: string; time: string }, a: { askedMs: number; hours: number; stale: boolean }) => {
     const one = String(i.body ?? "").replace(/\s+/g, " ").trim();
-    const asked = Number.isFinite(a.askedMs) ? formatIn(a.askedMs, tz).slice(0, 16) : "?";
-    return `- ${i.event_id} [${i.status}] asked ${asked} (${Math.round(a.hours)}h ago${a.stale ? ", STALE" : ""}) ${one.length > 100 ? `${one.slice(0, 100)}…` : one}`;
+    const asked = Number.isFinite(a.askedMs) ? formatIn(a.askedMs, tz).slice(0, 10) : "?";
+    return `- ${i.event_id} [${i.status}] asked ${asked}${a.stale ? " STALE" : ""} ${one.length > 100 ? `${one.slice(0, 100)}…` : one}`;
   };
   parts.push(`# Open instructions (${open.length}${staleCount ? `, ${staleCount} stale > ${staleHours}h` : ""})\n${open.slice(0, OPEN_CAP).map((i, k) => line(i, ages[k])).join("\n") || "(none)"}${open.length > OPEN_CAP ? `\n… ${open.length - OPEN_CAP} more: instruction_list` : ""}`);
-  // The open steps a run needs in front of it: what is moving, what waits on someone, and what is ready to start. A step
-  // that still waits on its dependencies is in the ledger and one `task_query view=steps` away; listing all of them was 77%
-  // of a lead's context on 2026-12-05 (19.8 KB of 25.6 KB) and every run re-sent it.
-  const all = ledger.steps().filter((s) => s.state !== "done" && s.state !== "dropped");
-  const shown = all.filter((s) => ["active", "waiting", "needs_owner", "parked"].includes(s.state) || ledger.derive(s).state === "ready");
-  const more = all.length - shown.length;
-  const lines = shown.slice(0, 40).map((s) => `- ${s.id} [${s.state}] ${s.title.length > 90 ? `${s.title.slice(0, 90)}…` : s.title}${s.after.length ? ` (after ${s.after.join(",")})` : ""}`);
-  parts.push(`# Open steps (${shown.length} of ${all.length}${more > 0 ? `; ${more} wait on their dependencies, task_query view=steps has them` : ""})\n${lines.join("\n") || "(none)"}${shown.length > 40 ? `\n… ${shown.length - 40} more (task_query view=steps)` : ""}`);
+  // The handoff changes as the work moves, so it belongs here (in the run's own message), not to the fixed system
+  // prompt: a changed system prompt would throw away the whole cached prefix on every run.
+  const handoff = (() => { try { const h = memory.read("handoff.md").trim(); return h.length > 6000 ? `${h.slice(0, 6000)}\n[truncated: ${h.length - 6000} more characters in handoff.md]` : h; } catch { return ""; } })();
+  if (handoff) parts.push(`# handoff.md\n\n${handoff}`);
   if (thread) {
     const summary = read(`threads/${thread.replace(/[^\w.!:$-]/g, "_")}.md`);
     if (summary) parts.push(`# Summary of this thread so far\n${summary.length > 4000 ? `${summary.slice(0, 4000)}\n[truncated]` : summary}`);
@@ -273,7 +277,7 @@ export function makeRunFn(d: SessionDeps): (lane: string, first: InboundItem[], 
         return s ? { sessionId: s.sessionId, ...(s.sessionHeader ? { sessionHeader: s.sessionHeader } : {}) } : {};
       })(),
       maxTurns: cfg.project.budget.turnsPerRun,
-      onCost: (c) => d.spend.add(c), costOf: costFnFor(cfg.project.custom),
+      onCost: (c) => d.spend.add(c), costOf: costFnFor(cfg.project), cacheLog: cacheLogger(join(d.stateDir, "cache-calls.jsonl"), "superagent"),
       halt: () => undefined, // the cost ceiling does not halt a run
       transcriptPath: d.memory.path(d.memory.transcriptPath(id)),
       untasked: () => d.memory.instructions().filter((i) => i.status === "open" && (!thread || i.thread === thread)).map((i) => i.event_id),

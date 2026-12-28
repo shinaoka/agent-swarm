@@ -22,6 +22,12 @@ export interface StallItem {
   /** the thread to wake, when known */
   thread?: string;
   detail: string;
+  /**
+   * #308: the finding's **state**, without the elapsed hours in `detail`: the same key means the same finding in the same
+   * state, and the stall wake is not sent again before its recheck time. A changed head, CI, wait time or owner answer
+   * changes the key and wakes at once.
+   */
+  key?: string;
 }
 
 export interface StallReport {
@@ -50,11 +56,11 @@ async function settleJoints(ledger: Ledger, now: Date): Promise<{ finished: Step
     const other = peer?.step(id);
     const label = `${agent.replace(/^lead:/, "")}/${id}`;
     if (!peer) {
-      stalled.push({ kind: "joint_missing", id: s.id, thread: ledger.plan(s.plan)?.thread, detail: `${s.id} ${s.title}: waits for ${label}, which this program cannot read (that agent's ledger is not loaded); name the step in the superagent's plan instead (#262)` });
+      stalled.push({ kind: "joint_missing", id: s.id, thread: ledger.plan(s.plan)?.thread, key: `joint_missing:${s.id}:${label}:unread`, detail: `${s.id} ${s.title}: waits for ${label}, which this program cannot read (that agent's ledger is not loaded); name the step in the superagent's plan instead (#262)` });
       continue;
     }
     if (!other) {
-      stalled.push({ kind: "joint_missing", id: s.id, thread: ledger.plan(s.plan)?.thread, detail: `${s.id} ${s.title}: waits for ${label}, which no longer exists in that ledger; move the step on or name the right one (#262)` });
+      stalled.push({ kind: "joint_missing", id: s.id, thread: ledger.plan(s.plan)?.thread, key: `joint_missing:${s.id}:${label}:gone`, detail: `${s.id} ${s.title}: waits for ${label}, which no longer exists in that ledger; move the step on or name the right one (#262)` });
       continue;
     }
     if (other.state === "done") {
@@ -62,7 +68,7 @@ async function settleJoints(ledger: Ledger, now: Date): Promise<{ finished: Step
       continue;
     }
     if (other.state === "dropped") {
-      stalled.push({ kind: "joint_dropped", id: s.id, thread: ledger.plan(s.plan)?.thread, detail: `${s.id} ${s.title}: waits for ${label}, which was dropped${(other as unknown as { dropped?: { reason?: string } }).dropped?.reason ? ` (${(other as unknown as { dropped?: { reason?: string } }).dropped!.reason})` : ""}; the wait will not end by itself — move the step on, name another step, or report it (#262)` });
+      stalled.push({ kind: "joint_dropped", id: s.id, thread: ledger.plan(s.plan)?.thread, key: `joint_dropped:${s.id}:${label}`, detail: `${s.id} ${s.title}: waits for ${label}, which was dropped${(other as unknown as { dropped?: { reason?: string } }).dropped?.reason ? ` (${(other as unknown as { dropped?: { reason?: string } }).dropped!.reason})` : ""}; the wait will not end by itself — move the step on, name another step, or report it (#262)` });
       continue;
     }
     // The other side's date moving past this step's `until` is a fact the waiting owner should hear, once.
@@ -70,7 +76,7 @@ async function settleJoints(ledger: Ledger, now: Date): Promise<{ finished: Step
     const notified = Boolean((s.extra as Record<string, unknown> | undefined)?.joint_late_notified);
     if (Number.isFinite(until) && until <= now.getTime() && !notified) {
       ledger.setFields(s.id, { extra: { ...(s.extra ?? {}), joint_late_notified: true } }, "program");
-      stalled.push({ kind: "joint_late", id: s.id, thread: ledger.plan(s.plan)?.thread, detail: `${s.id} ${s.title}: still waits for ${label}, now ${other.state} (ball ${peer.derive(other).ball}); its own until ${s.waiting.until} has passed — ask the other side or report it to the superagent (#262)` });
+      stalled.push({ kind: "joint_late", id: s.id, thread: ledger.plan(s.plan)?.thread, key: `joint_late:${s.id}:${label}`, detail: `${s.id} ${s.title}: still waits for ${label}, now ${other.state} (ball ${peer.derive(other).ball}); its own until ${s.waiting.until} has passed — ask the other side or report it to the superagent (#262)` });
     }
   }
   return { finished, stalled };
@@ -212,13 +218,13 @@ export async function stallCheck(
     const depsPending = s.after.some((a) => ledger.step(a)?.state !== "done");
     const attended = (typeof s.handle?.request === "string" && s.handle.request !== "") || (typeof s.handle?.worker === "string" && s.handle.worker !== "" && ledger.observed.get(s.id)?.workerAlive !== false);
     const incomplete = open && !waitHeld && !depsPending && !attended ? conditionMissing(s.done_when, s) : undefined;
-    if (incomplete) stalled.push({ kind: "condition_incomplete", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: its condition cannot settle — ${incomplete}; put it in the step's handle or done_when (task_update handle, or task_update done_when)` });
+    if (incomplete) stalled.push({ kind: "condition_incomplete", id: s.id, thread: threadOf(s), key: `condition_incomplete:${s.id}:${incomplete}`, detail: `${s.id} ${s.title}: its condition cannot settle — ${incomplete}; put it in the step's handle or done_when (task_update handle, or task_update done_when)` });
     // An issue_closed step whose PR does not close the issue never finishes by itself: reported as soon as it is seen.
     const miss = open ? closingReferenceMissing(s, ledger.observed.get(s.id)) : undefined;
-    if (miss) stalled.push({ kind: "no_closing_reference", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: ${miss}` });
+    if (miss) stalled.push({ kind: "no_closing_reference", id: s.id, thread: threadOf(s), key: `no_closing_reference:${s.id}:${miss}`, detail: `${s.id} ${s.title}: ${miss}` });
     // The worker is gone: the ball is with the owner of the step, and the next check says so again.
     if (open && s.state !== "parked" && ledger.observed.get(s.id)?.workerAlive === false && typeof s.handle?.worker === "string") {
-      stalled.push({ kind: "worker_gone", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: worker ${s.handle.worker} no longer runs; the ball is with ${s.owner} (${ledger.derive(s).why})` });
+      stalled.push({ kind: "worker_gone", id: s.id, thread: threadOf(s), key: `worker_gone:${s.id}:${s.handle.worker}`, detail: `${s.id} ${s.title}: worker ${s.handle.worker} no longer runs; the ball is with ${s.owner} (${ledger.derive(s).why})` });
     }
     // A wait, park or question is a contract: nothing about its PR is reported while it holds — `until` in the future is
     // not a stall (#204: a step waiting on a third-party author was reported every ~30 min), and a park says nothing before
@@ -230,8 +236,8 @@ export async function stallCheck(
       // For a step that is only **waiting**, the wait is a contract and this block does not run (#204): the wait-expired note
       // replaces it after `until`, so the stale `repository rules review` rollup no longer wakes the lead.
       const red = p?.requiredRed ?? (p?.checks === "failure" ? ["(the rollup)"] : []);
-      if (p?.state === "open" && red.length) stalled.push({ kind: "ci_red", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: a required context of its PR is not green (${red.join(", ")}) although the step is ${s.state}; ${ledger.derive(s).why}` });
-      else if (p?.state === "open" && p.reviewDecision === "CHANGES_REQUESTED") stalled.push({ kind: "changes_requested", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: changes were requested on its PR although the step is ${s.state}; ${ledger.derive(s).why}` });
+      if (p?.state === "open" && red.length) stalled.push({ kind: "ci_red", id: s.id, thread: threadOf(s), key: `ci_red:${s.id}:${s.state}:${red.join(",")}`, detail: `${s.id} ${s.title}: a required context of its PR is not green (${red.join(", ")}) although the step is ${s.state}; ${ledger.derive(s).why}` });
+      else if (p?.state === "open" && p.reviewDecision === "CHANGES_REQUESTED") stalled.push({ kind: "changes_requested", id: s.id, thread: threadOf(s), key: `changes_requested:${s.id}:${s.state}`, detail: `${s.id} ${s.title}: changes were requested on its PR although the step is ${s.state}; ${ledger.derive(s).why}` });
     }
     // A merge the program did not make: `pr_merge` records what it merges, so an observed merge with no record came from the
     // GitHub UI, a manual `gh pr merge` or an armed auto-merge. One line per step, so the owner learns the path exists.
@@ -240,13 +246,13 @@ export async function stallCheck(
       const rec = ledger.merges().some((m) => m.repo === s.handle!.repo && m.pr === s.handle!.pr);
       if (!rec) {
         const by = seen.pr.mergedBy ? ` (merged by ${seen.pr.mergedBy}${seen.pr.mergedAt ? ` at ${seen.pr.mergedAt}` : ""})` : "";
-        stalled.push({ kind: "merged_outside", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: ${s.handle.repo}#${s.handle.pr} is merged${by} and this ledger has no record of merging it — the merge was made outside pr_merge (the GitHub UI, a manual gh pr merge, or an auto-merge); the review gate did not run` });
+        stalled.push({ kind: "merged_outside", id: s.id, thread: threadOf(s), key: `merged_outside:${s.id}:${seen.pr.mergedAt ?? ""}`, detail: `${s.id} ${s.title}: ${s.handle.repo}#${s.handle.pr} is merged${by} and this ledger has no record of merging it — the merge was made outside pr_merge (the GitHub UI, a manual gh pr merge, or an auto-merge); the review gate did not run` });
       }
     }
     if (s.state === "parked" && s.parked && Date.parse(s.parked.review_at) <= t) {
-      stalled.push({ kind: "park_review_due", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: parked (${s.parked.reason}), review date ${s.parked.review_at} has passed` });
+      stalled.push({ kind: "park_review_due", id: s.id, thread: threadOf(s), key: `park_review_due:${s.id}:${s.parked.review_at}:${s.parked.reason}`, detail: `${s.id} ${s.title}: parked (${s.parked.reason}), review date ${s.parked.review_at} has passed` });
     } else if (s.state === "waiting" && s.waiting && Date.parse(s.waiting.until) <= t) {
-      stalled.push({ kind: "until_passed", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: waiting on ${s.waiting.on}, check time ${s.waiting.until} has passed` });
+      stalled.push({ kind: "until_passed", id: s.id, thread: threadOf(s), key: `until_passed:${s.id}:${s.waiting.until}:${s.waiting.on}`, detail: `${s.id} ${s.title}: waiting on ${s.waiting.on}, check time ${s.waiting.until} has passed` });
     } else if (s.state === "active") {
       const age = t - Date.parse(s.updated);
       const c = s.done_when;
@@ -256,24 +262,24 @@ export async function stallCheck(
           const pr = await world.gh.pr(c.repo, c.pr);
           const since = t - Date.parse(pr.updatedAt);
           if (pr.state === "open" && pr.checks === "success" && !pr.draft && pr.reviewDecision !== "CHANGES_REQUESTED" && since >= th.prReadyHours * HOUR) {
-            item = { kind: "pr_ready_not_merged", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: ${c.repo}#${c.pr} has been ready to merge for ${Math.floor(since / HOUR)}h` };
+            item = { kind: "pr_ready_not_merged", id: s.id, thread: threadOf(s), key: `pr_ready_not_merged:${s.id}:${pr.checks}:${pr.reviewDecision}:${pr.draft}:${pr.headSha}`, detail: `${s.id} ${s.title}: ${c.repo}#${c.pr} has been ready to merge for ${Math.floor(since / HOUR)}h` };
           } else if (pr.state === "open" && pr.checks === "failure" && since >= th.ciRedHours * HOUR) {
-            item = { kind: "ci_red", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: CI of ${c.repo}#${c.pr} has been red for ${Math.floor(since / HOUR)}h` };
+            item = { kind: "ci_red", id: s.id, thread: threadOf(s), key: `ci_red:${s.id}:${pr.checks}:${pr.headSha}`, detail: `${s.id} ${s.title}: CI of ${c.repo}#${c.pr} has been red for ${Math.floor(since / HOUR)}h` };
           }
         } catch { /* the world is unreachable: fall back to the silence rule */ }
       }
       if (!item && age >= th.activeSilentHours * HOUR) {
-        item = { kind: "silent", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: no movement for ${Math.floor(age / HOUR)}h` };
+        item = { kind: "silent", id: s.id, thread: threadOf(s), key: `silent:${s.id}:${s.updated}`, detail: `${s.id} ${s.title}: no movement for ${Math.floor(age / HOUR)}h` };
       }
       if (item) stalled.push(item);
     } else if (s.state === "todo" && s.ready_notified && !ready.some((r) => r.id === s.id) && t - Date.parse(s.updated) >= th.instructionMinutes * MIN && ledger.isStartable(s)) {
       // A lead's ready step needs a worker or a request for one; a step with either is attended.
       if (ledger.scope.startsWith("lead:")) {
         const attended = (typeof s.handle?.worker === "string" && s.handle.worker !== "") || (typeof s.handle?.request === "string" && s.handle.request !== "");
-        if (!attended) stalled.push({ kind: "ready_unattended", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: ready since ${s.updated}, with neither a worker request nor a worker` });
+        if (!attended) stalled.push({ kind: "ready_unattended", id: s.id, thread: threadOf(s), key: `ready_unattended:${s.id}:${s.updated}`, detail: `${s.id} ${s.title}: ready since ${s.updated}, with neither a worker request nor a worker` });
         continue;
       }
-      stalled.push({ kind: "ready_not_started", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: ready since ${s.updated}, never started` });
+      stalled.push({ kind: "ready_not_started", id: s.id, thread: threadOf(s), key: `ready_not_started:${s.id}:${s.updated}`, detail: `${s.id} ${s.title}: ready since ${s.updated}, never started` });
     }
   }
 
@@ -287,7 +293,7 @@ export async function stallCheck(
     const hours = Math.floor(age / HOUR);
     if (!s.question_event) {
       const minutes = Math.floor(age / MIN);
-      stalled.push({ kind: "owner_question", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: needs the owner's answer and the question was never delivered to #sir (${minutes}m${minutes >= 60 ? ` = ${hours}h` : ""}): ${String(s.question ?? "").slice(0, 160)} — post it in #sir (matrix_send to the owner room) and record it, or move the step on` });
+      stalled.push({ kind: "owner_question", id: s.id, thread: threadOf(s), key: `owner_question:undelivered:${s.id}:${s.question_event ?? ""}`, detail: `${s.id} ${s.title}: needs the owner's answer and the question was never delivered to #sir (${minutes}m${minutes >= 60 ? ` = ${hours}h` : ""}): ${String(s.question ?? "").slice(0, 160)} — post it in #sir (matrix_send to the owner room) and record it, or move the step on` });
       continue;
     }
     if (age < th.questionHours * HOUR) continue;
@@ -300,12 +306,12 @@ export async function stallCheck(
       try {
         const i = await world.gh.issue(repo, n).catch(() => undefined);
         if (i?.labels?.some((l) => String(l).toLowerCase() === "ai-ready")) {
-          stalled.push({ kind: "owner_question", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: SETTLED — the question asks for ai-ready on ${repo}#${n}, which already carries it (${hours}h in needs_owner): move the step on (the answer is in the issue)` });
+          stalled.push({ kind: "owner_question", id: s.id, thread: threadOf(s), key: `owner_question:settled:${s.id}:${s.question_event ?? ""}`, detail: `${s.id} ${s.title}: SETTLED — the question asks for ai-ready on ${repo}#${n}, which already carries it (${hours}h in needs_owner): move the step on (the answer is in the issue)` });
           continue;
         }
       } catch { /* an unreadable artifact does not settle the step */ }
     }
-    stalled.push({ kind: "owner_question", id: s.id, thread: threadOf(s), detail: `${s.id} ${s.title}: needs the owner's answer for ${hours}h (asked in #sir as ${s.question_event}): ${String(s.question ?? "").slice(0, 160)} — if it is still open, say what the step waits on and when it is looked at again; if the world already answered it, move the step on` });
+    stalled.push({ kind: "owner_question", id: s.id, thread: threadOf(s), key: `owner_question:wait:${s.id}:${s.question_event ?? ""}:${String(s.question ?? "").slice(0, 60)}`, detail: `${s.id} ${s.title}: needs the owner's answer for ${hours}h (asked in #sir as ${s.question_event}): ${String(s.question ?? "").slice(0, 160)} — if it is still open, say what the step waits on and when it is looked at again; if the world already answered it, move the step on` });
   }
 
   // #249 (recurrence): an instruction the lead answered in its own thread is not a stall. The program marks it answered when
@@ -313,7 +319,7 @@ export async function stallCheck(
   const answered = new Set(memory.answeredInstructions?.() ?? []);
   for (const i of memory.instructions()) {
     if (i.status === "open" && !answered.has(i.event_id) && t - Date.parse(i.time) >= th.instructionMinutes * MIN) {
-      stalled.push({ kind: "instruction_without_task", id: i.event_id, thread: i.thread, detail: `instruction without a task since ${i.time}: ${i.body.slice(0, 200)} — check whether the work is already done (the lead's later messages in this thread, the steps it made under an older plan) before planning it again` });
+      stalled.push({ kind: "instruction_without_task", id: i.event_id, thread: i.thread, key: `instruction_without_task:${i.event_id}:${i.status}`, detail: `instruction without a task since ${i.time}: ${i.body.slice(0, 200)} — check whether the work is already done (the lead's later messages in this thread, the steps it made under an older plan) before planning it again` });
     }
   }
   return { finished, ready, stalled };
@@ -334,3 +340,28 @@ export function closingReferenceMissing(s: Step, o?: Observation): string | unde
   if (o.pr.closes.some((c) => c.toLowerCase() === ref.toLowerCase())) return undefined;
   return `its PR ${s.handle?.repo}#${s.handle?.pr} has no closing reference to ${ref} (add "Closes ${ref}" to the PR), so merging it will not close the issue`;
 }
+
+/**
+ * #308: the stall findings the program has already told an agent, by key. A finding with the same key is not sent again
+ * before `recheckMs` (default 6 h: the state is rechecked then, and sent again if still true); a changed key (a new head,
+ * CI, wait time, owner answer) or a new finding is sent at once. A finding that disappeared is forgotten, so a recurrence
+ * after a fix is news.
+ */
+export class StallDeduper {
+  private sent = new Map<string, number>();
+  constructor(private readonly recheckMs: number = STALL_RECHECK_MS) {}
+  fresh<T extends { key?: string; detail: string }>(items: T[], now: number): T[] {
+    const k = (x: { key?: string; detail: string }) => x.key ?? x.detail;
+    const present = new Set(items.map(k));
+    for (const old of [...this.sent.keys()]) if (!present.has(old)) this.sent.delete(old);
+    const out = items.filter((x) => {
+      const at = this.sent.get(k(x));
+      return at === undefined || now - at >= this.recheckMs;
+    });
+    for (const x of out) this.sent.set(k(x), now);
+    return out;
+  }
+}
+
+/** How often a finding with the same state is sent again while it is still true. */
+export const STALL_RECHECK_MS = 6 * 3_600_000;
