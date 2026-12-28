@@ -65,6 +65,13 @@ export interface RunOptions {
   handoverFraction: number;
   /** Hard cap on assistant turns in this run; the run ends with status "limit". */
   maxTurns?: number;
+  /**
+   * #309 (part 5): how many times a run cut at the turn cap may continue in place. The history is already in the context,
+   * so it continues where it stopped instead of repeating its look-ups; the cap counts afresh for each segment.
+   */
+  continueAfterLimit?: number;
+  /** #309: the messages of this agent's continuing session before this run (oldest first); the context is appended after them. */
+  history?: AgentMessage[];
   /** The whole run is cut at this point (default twenty minutes): a call that never returns must not hold the lane. */
   runDeadlineMs?: number;
   /** Passed to the transport as the model's thinking effort ("low", "high", "max"); absent: the endpoint's default. */
@@ -127,6 +134,8 @@ export interface RunOutcome {
   limit?: string;
   /** Items delivered to the run that no successful response answered. */
   unhandled: InboundItem[];
+  /** #309: the whole message history after this run (the history it started with, the context and the new messages). */
+  messages?: AgentMessage[];
   tools: Array<{ name: string; ok: boolean }>;
 }
 
@@ -247,7 +256,12 @@ export async function executeRun(o: RunOptions): Promise<RunOutcome> {
   // and the run's first line records the level, so the effect of a per-wake setting can be measured.
   if (o.reasoningFor) appendFileSync(o.transcriptPath, JSON.stringify({ t: now(), header: `reasoning: ${o.reasoningFor(kindsSeen)}` }) + "\n");
   const started: Record<string, number> = {};
-  const ctxMessages: AgentMessage[] = [];
+  // #309: a continuing session starts from its stored history; the run's own context is appended after it.
+  const ctxMessages: AgentMessage[] = [...(o.history ?? [])];
+  const segCap = o.maxTurns;
+  let segmentCap = segCap;
+  let continuationsLeft = o.continueAfterLimit ?? 0;
+  let continueNow = false;
 
   const config = {
     model: o.model,
@@ -277,7 +291,19 @@ export async function executeRun(o: RunOptions): Promise<RunOutcome> {
     toolExecution: "sequential" as const,
     getSteeringMessages: async () => drain(),
     shouldStopAfterTurn: ({ message }: { message: AgentMessage }) => {
-      if (o.maxTurns !== undefined && turns >= o.maxTurns) { out.limit = `the run reached its cap of ${o.maxTurns} turns`; return true; }
+      if (segmentCap !== undefined && turns >= segmentCap) {
+        // #309 (part 5): a run cut at the turn cap continues in place when the agent keeps a session: the history
+        // (including this run's look-ups) is already in the context, so it goes on from where it stopped.
+        if (continuationsLeft > 0) {
+          continuationsLeft--;
+          segmentCap = turns + (segCap ?? 0);
+          wrappedUp = false;
+          continueNow = true;
+          return false;
+        }
+        out.limit = `the run reached its cap of ${o.maxTurns} turns`;
+        return true;
+      }
       const why = o.halt?.();
       if (why) { out.limit = why; return true; }
       const u = (message as any).usage;
@@ -287,11 +313,15 @@ export async function executeRun(o: RunOptions): Promise<RunOutcome> {
     },
     getFollowUpMessages: async (): Promise<AgentMessage[]> => {
       if (handover) return [];
+      if (continueNow) {
+        continueNow = false;
+        return [userMsg("[system]\nYou reached the turn cap for this run and continue from where you stopped: do not repeat what you already read or did; finish the work and answer in one message with what you did and what is still open.", now())];
+      }
       // Near the run's cap the model is told to stop reading and answer: a run that spends its last turns on a
       // `task_query` reports nothing and the owner hears "the run reached its cap" instead of an answer (2026-12-05).
-      if (o.maxTurns !== undefined && turns >= o.maxTurns - 3 && !wrappedUp) {
+      if (segmentCap !== undefined && turns >= segmentCap - 3 && !wrappedUp) {
         wrappedUp = true;
-        const left = Math.max(1, o.maxTurns - turns);
+        const left = Math.max(1, segmentCap - turns);
         return [userMsg(`[system]\nYou have ${left} turn${left === 1 ? "" : "s"} left in this run. Stop reading: do the one action that matters now, then answer in one message with what you did and what is still open.`, now())];
       }
       if (handoffNudged === false && turns >= 3 && o.handoffStale?.()) {
@@ -382,5 +412,6 @@ export async function executeRun(o: RunOptions): Promise<RunOutcome> {
   }
   clearTimeout(deadlineTimer);
   out.unhandled = delivered;
+  out.messages = ctxMessages;
   return out;
 }

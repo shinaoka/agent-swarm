@@ -1,0 +1,74 @@
+import { describe, expect, it } from "vitest";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { deltaContext, estimateTokens, headingKey, readStoredSession, snapshotOf, stripThinking, writeStoredSession } from "../src/continuing.js";
+
+const steps = (lines: string) => `# Open steps (${lines.split("\n").length} of ${lines.split("\n").length})\n${lines}`;
+const ctx = (stepsBody: string, handoff: string, now: string, extra = "") => [steps(stepsBody), `# handoff.md\n\n${handoff}`, extra, `# Now\n${now}`].filter(Boolean).join("\n\n");
+
+describe("a continuing session is sent only what changed (#309)", () => {
+  it("the first run gets the full context; the next gets a line diff per section and Now", () => {
+    const first = ctx("- p1.1 [active] one\n- p1.2 [active] two", "handoff A", "2026-12-28 05:00");
+    const d1 = deltaContext(undefined, first);
+    expect(d1.text).toBe(first);
+    const second = ctx("- p1.1 [active] one\n- p1.2 [done] two\n- p1.3 [active] three", "handoff A", "2026-12-28 05:10");
+    const d2 = deltaContext(d1.snapshot, second);
+    // only the changed step lines and Now: not the unchanged handoff, not the rest of the steps
+    expect(d2.text).toContain("# Changes since your previous run");
+    expect(d2.text).toContain("+ - p1.2 [done] two");
+    expect(d2.text).toContain("- - p1.2 [active] two");
+    expect(d2.text).toContain("+ - p1.3 [active] three");
+    expect(d2.text).not.toContain("+ - p1.1 [active] one");
+    expect(d2.text).not.toContain("handoff A");
+    expect(d2.text).toContain("# Now\n2026-12-28 05:10");
+    // nothing changed but the clock: the delta is just Now
+    const same = ctx("- p1.1 [active] one\n- p1.2 [done] two\n- p1.3 [active] three", "handoff A", "2026-12-28 05:20");
+    const d3 = deltaContext(d2.snapshot, same);
+    expect(d3.text).not.toContain("# Open steps");
+    expect(d3.text).toContain("# Now\n2026-12-28 05:20");
+    // a changed handoff is sent whole
+    const h2 = deltaContext(d3.snapshot, ctx("- p1.1 [active] one\n- p1.2 [done] two\n- p1.3 [active] three", "handoff B", "2026-12-28 05:30"));
+    expect(h2.text).toContain("# handoff.md\n\nhandoff B");
+  });
+
+  it("stores the snapshot and the messages, stripping thinking blocks", () => {
+    const dir = mkdtempSync(join(tmpdir(), "cont-"));
+    const msgs: any[] = [
+      { role: "user", content: "hello", timestamp: 1 },
+      { role: "assistant", content: [{ type: "thinking", thinking: "secret" }, { type: "text", text: "answer" }], timestamp: 2, api: "a", provider: "p", model: "m", usage: {}, stopReason: "stop" },
+    ];
+    const stripped = stripThinking(msgs) as any[];
+    expect(stripped[1].content).toEqual([{ type: "text", text: "answer" }]);
+    writeStoredSession(dir, { v: 1, updatedAt: "2026-12-28T00:00:00Z", messages: stripped, snapshot: snapshotOf("x") });
+    const back = readStoredSession(dir)!;
+    expect(back.messages).toEqual(stripped);
+    expect(estimateTokens(back.messages)).toBeGreaterThan(0);
+    expect(headingKey("# Open steps (3 of 4; 1 waits)")).toBe("# Open steps");
+    expect(readStoredSession(join(dir, "missing"))).toBeUndefined();
+  });
+});
+
+describe("compaction of a long session (#309)", () => {
+  it("summarises the older messages by a model call, keeps the tail verbatim, and stores the full text on disk", async () => {
+    const { compactIfNeeded } = await import("../src/continuing.js");
+    const { faux, tmp } = await import("./helpers.js");
+    const { existsSync, readdirSync } = await import("node:fs");
+    const f = faux();
+    f.reg.setResponses([f.say("SUMMARY-TEXT")]);
+    const dir = tmp();
+    const messages: any[] = [
+      { role: "user", content: "x".repeat(1_200_000), timestamp: 1 },
+      { role: "assistant", content: [{ type: "text", text: "late reply" }], timestamp: 2, api: "a", provider: "p", model: "m", usage: {}, stopReason: "stop" },
+    ];
+    const out = await compactIfNeeded({ messages, dir, model: f.reg.getModel(), transcriptPath: join(tmp(), "t.jsonl"), now: () => Date.parse("2026-12-28T00:00:00Z"), log: () => {} });
+    expect(out.compacted).toBe(true);
+    expect(out.messages[0].role).toBe("user");
+    expect(JSON.stringify(out.messages[0])).toContain("SUMMARY-TEXT");
+    expect(JSON.stringify(out.messages)).toContain("late reply"); // the tail is kept word for word
+    expect(JSON.stringify(out.messages).length).toBeLessThan(100_000); // the old text is gone from the session
+    expect(existsSync(join(dir, "sessions"))).toBe(true);
+    expect(readdirSync(join(dir, "sessions")).some((n) => n.startsWith("compacted-"))).toBe(true);
+    f.reg.unregister();
+  });
+});

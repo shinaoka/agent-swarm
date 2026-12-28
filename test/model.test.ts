@@ -149,3 +149,18 @@ describe("the session-affinity option and the agent key (#300)", () => {
     expect(seen[1].get("x-session-affinity")).toBeNull();
   });
 });
+
+describe("the per-agent continuing session switch (#309)", () => {
+  it("reads [session] enabled and refuses a bad agent name", () => {
+    const cfg = parseProject(`${custom()}
+[session]
+enabled = ["lead:koushi", "superagent"]
+`);
+    expect(cfg.sessionEnabled).toEqual(["lead:koushi", "superagent"]);
+    expect(() => parseProject(`${custom()}
+[session]
+enabled = ["someone"]
+`)).toThrow(/superagent or lead:<id>/);
+    expect(parseProject(custom()).sessionEnabled).toBeUndefined();
+  });
+});

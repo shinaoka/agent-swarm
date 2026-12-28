@@ -842,3 +842,33 @@ describe("a waiting step whose request is gone wakes the lead (#309, part 4)", (
     f.reg.unregister();
   });
 });
+
+describe("a lead with a continuing session (#309)", () => {
+  it("the next run starts from the stored history and gets only the changed context", async () => {
+    const f = faux();
+    const dir = configWithLead();
+    appendFileSync(join(dir, "project.toml"), "\n[session]\nenabled = [\"lead:demo\"]\n");
+    const stateDir = tmp();
+    const { d, matrix } = boot(f, { configDir: dir, stateDir });
+    let seen1 = "";
+    let seen2 = "";
+    // the program's "not answered" nudge is a second model call in the first run: the callback for the second run comes
+    // after it (the router's responses are consumed in order)
+    router(f, { parent: [
+      (ctx: any) => { seen1 = JSON.stringify(ctx.messages); return f.say("first answer"); },
+      f.say("ok"),
+      (ctx: any) => { seen2 = JSON.stringify(ctx.messages); return f.say("second answer"); },
+      f.say("ok"),
+    ] });
+    await d.handleMention(matrix.incoming("$m1", "first question", { sender: "@owner:x", room: "!work:x" }));
+    await d.lanes.idle();
+    expect(seen1).toContain("# Open steps");
+    expect(existsSync(join(stateDir, "session.json"))).toBe(true);
+    await d.handleMention(matrix.incoming("$m2", "second question", { sender: "@owner:x", room: "!work:x" }));
+    await d.lanes.idle();
+    // the previous run is in the model's context, and the context of this run is a delta, not the full prompt again
+    expect(seen2).toContain("first answer");
+    expect(seen2).toContain("# Changes since your previous run");
+    f.reg.unregister();
+  });
+});

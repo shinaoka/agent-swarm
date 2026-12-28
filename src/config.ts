@@ -118,6 +118,12 @@ export interface ProjectConfig {
    * `low`. A kind that is not listed uses `reasoningEffort`; a run that holds several kinds takes the highest level.
    */
   reasoningByWake?: Record<string, ReasoningLevel>;
+  /**
+   * #309: the agents that keep one continuing session across their runs (`"superagent"`, `"lead:<id>"`), from
+   * `[session] enabled = [...]` of the project. Absent: every run starts from a freshly built context, as before. A switch
+   * per agent (one lead first).
+   */
+  sessionEnabled?: string[];
   /** #252: the project's rule about which provider may give the final review (see `review-rule.ts`). */
   mergeReview?: import("./review-rule.js").ReviewRule;
   /**
@@ -472,6 +478,12 @@ export function parseProject(text: string): ProjectConfig {
     }
     return Object.keys(out).length ? out : undefined;
   })();
+  const sessionEnabled = (() => {
+    const raw = (t.session as any)?.enabled;
+    if (raw === undefined) return undefined;
+    if (!Array.isArray(raw)) throw new Error("config: [session] enabled must be a list of agents (superagent, lead:<id>)");
+    return raw.map((x: any) => { if (typeof x !== "string" || !(x === "superagent" || /^lead:[\w.-]+$/.test(x))) throw new Error(`config: [session] enabled entries must be superagent or lead:<id>, not ${JSON.stringify(x)}`); return x; });
+  })();
   return {
     name: req(t.name, "name"),
     purpose: t.purpose ?? "",
@@ -486,6 +498,7 @@ export function parseProject(text: string): ProjectConfig {
     ...(unavailable.length ? { unavailable } : {}),
     ...(retired.length ? { retired } : {}),
     ...(reasoningByWake ? { reasoningByWake } : {}),
+    ...(sessionEnabled?.length ? { sessionEnabled } : {}),
     ...(mergeReview ? { mergeReview } : {}),
     matrix: {
       backend,

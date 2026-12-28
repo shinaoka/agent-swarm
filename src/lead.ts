@@ -12,6 +12,7 @@ import { Dispatch, Lanes } from "./lanes.js";
 import { World, workerAliveFrom } from "./ledger/checks.js";
 import { goneRequestWaits, StallDeduper, stallCheck } from "./ledger/stall.js";
 import { readQueueSnapshot } from "./queue-snapshot.js";
+import { compactIfNeeded, continuingEnabled, deltaContext, readStoredSession, snapshotOf, stripThinking, writeStoredSession } from "./continuing.js";
 import { Scheduler } from "./scheduler.js";
 import { loadKinds } from "./ledger/kinds.js";
 import { Ledger, ownerMessageAboutStep } from "./ledger/ledger.js";
@@ -1044,10 +1045,21 @@ export class LeadDaemon {
     const cross = this.sincePreviousRun(thread, first, started);
     this.markRunStart(started);
     const runModel = this.resolve(this.lead.model);
+    // #309: the lead's continuing session (a switch per agent): the stored history, only what changed in the context,
+    // compaction when it is past the limit.
+    const agentId = `lead:${this.lead.id}`;
+    const cont = continuingEnabled(cfg.project, agentId);
+    let prior = cont ? readStoredSession(this.o.stateDir) : undefined;
+    if (prior) {
+      const compacted = await compactIfNeeded({ messages: prior.messages, dir: this.o.stateDir, model: runModel, ...(this.o.streamFn ? { streamFn: this.o.streamFn } : {}), transcriptPath: this.memory.path(this.memory.transcriptPath(id)), now: () => this.clock().getTime(), onCost: (c) => this.spend.add(c), ...(costFnFor(cfg.project) ? { costOf: costFnFor(cfg.project) } : {}), log: (m) => this.log(`lead ${this.lead.id}: ${m}`) });
+      prior = { ...prior, messages: compacted.messages };
+    }
+    const fullContext = this.context(thread, first, cross);
+    const delta = prior ? deltaContext(prior.snapshot, fullContext) : { text: fullContext, snapshot: snapshotOf(fullContext) };
     const outcome = await executeRun({
       id, model: runModel, streamFn: this.o.streamFn, tools: buildLeadTools(ctx),
       systemPrompt: leadPrompt(cfg.project, this.lead, cfg.rules, cfg.rulesHash, memoryText({ memory: this.memory })),
-      context: this.context(thread, first, cross), first, inbox,
+      context: delta.text, first, inbox, ...(prior ? { history: prior.messages } : {}), ...(cont ? { continueAfterLimit: 1 } : {}),
       idleMs: 0, // answer and end; a follow-up is a new mention and a new run
       budget: { toolCalls: cfg.project.budget.toolCallsPerMessage, toolMs: cfg.project.budget.toolSecondsPerMessage * 1000 },
       budgetExempt: ["matrix_send", "memory_write", "task_update", "task_add"],
@@ -1070,6 +1082,8 @@ export class LeadDaemon {
     });
     if (leadTypingTimer) clearInterval(leadTypingTimer);
     if (roomOf) void this.o.matrix.typing?.(roomOf, false).catch(() => {});
+    // #309: store the session after the run (thinking stripped); the next run continues from it.
+    if (cont && outcome.messages) writeStoredSession(this.o.stateDir, { v: 1, updatedAt: this.clock().toISOString(), messages: stripThinking(outcome.messages), snapshot: delta.snapshot });
     const over = this.spend.refusal(dailyCost, projectDailyCost);
     if (outcome.status === "limit" && outcome.limit && over) await (over.scope === "project" ? this.noticeProjectCeiling(over.message) : this.noticeAgentCeiling(over.message));
     // Same as the superagent's run: a cap cuts the run mid-thought, and the next one must not re-ask what this one was

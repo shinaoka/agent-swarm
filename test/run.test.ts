@@ -213,3 +213,34 @@ describe("the cache numbers of each call are logged (#308)", () => {
     f.reg.unregister();
   });
 });
+
+describe("a continuing session (#309)", () => {
+  it("starts from the stored history and returns the whole history after the run", async () => {
+    const f = faux();
+    const history: any[] = [{ role: "user", content: "# Earlier session\n\nwe did A", timestamp: 1 }];
+    const { o } = opts(f, { requireAck: false, history });
+    f.reg.setResponses([f.say("done")]);
+    const out = await executeRun(o);
+    expect(out.status).toBe("idle");
+    expect(out.messages).toBeDefined();
+    expect(out.messages![0]).toEqual(history[0]);
+    expect(out.messages!.some((m: any) => m.role === "assistant")).toBe(true);
+    f.reg.unregister();
+  });
+
+  it("continues in place after the turn cap when continueAfterLimit is set", async () => {
+    const f = faux();
+    const { o } = opts(f, { requireAck: false, maxTurns: 1 });
+    f.reg.setResponses([f.say("first"), f.say("second")]);
+    const one = await executeRun({ ...o, transcriptPath: join(tmp(), "runs", "c1.jsonl") });
+    expect(one.usage.calls).toBe(1);
+    expect(one.status).toBe("limit");
+    const f2 = faux();
+    const { o: o2 } = opts(f2, { requireAck: false, maxTurns: 1, continueAfterLimit: 1 });
+    f2.reg.setResponses([f2.say("first"), f2.say("second")]);
+    const two = await executeRun({ ...o2, transcriptPath: join(tmp(), "runs", "c2.jsonl") });
+    expect(two.usage.calls).toBe(2); // the second segment ran after the cap
+    expect(two.messages!.some((m: any) => typeof m.content === "string" && m.content.includes("continue from where you stopped"))).toBe(true);
+    f.reg.unregister(); f2.reg.unregister();
+  });
+});
