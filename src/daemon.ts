@@ -586,7 +586,9 @@ export class Daemon {
     const out: string[] = [];
     for (const h of withSlots) {
       const named = new RegExp(`(^|[^a-z0-9])${h}([^a-z0-9]|$)`).test(b);
-      const explicit = new RegExp(`(^|[^a-z0-9])${h}(\\s+slot)?\\s+only\b|slot\\s+on\\s+${h}\\b|(^|[^a-z0-9])${h}([^a-z0-9]|$)[^.]{0,20}\\bslot\\b`).test(b);
+      // #310: only "slot only" or "slot on <host>" — a generic rule ("On any mac-wN slot do not run ps", "(4 on a mac
+      // slot)") is not a placement request; matching "<host> … slot" there took a family request off every other host.
+      const explicit = new RegExp(`(^|[^a-z0-9])${h}(\\s+slot)?\\s+only\\b|slot\\s+on\\s+${h}\\b`).test(b);
       if (named && explicit) out.push(h);
     }
     return out;
@@ -707,6 +709,9 @@ export class Daemon {
     const pending = this.requests.pending();
     if (!pending.length) return 0;
     let cleared = 0;
+    // #310: `pending` is in priority-then-age order, and every request that may use a free slot competes in that one
+    // order: a family request (a free kind of the family within `family_use`) against the exact-kind ones. Every free slot
+    // is filled in this order (the running set is refreshed after a start, so one slot is not given twice).
     for (const r of pending) {
       const free = this.slotsFor(r, this.isReview(r)).map((s) => s.slot).filter((s) => !running.has(s));
       if (!free.length) continue;
@@ -716,7 +721,13 @@ export class Daemon {
         cleared++;
         this.log(`dispatch sweep: ${r.id} (${r.kind}${r.model ? `/${r.model}` : ""}) is startable now: ${free.slice(0, 3).join(", ")} free`);
       }
-      if (await this.grantPlain(r.id, { lead: r.lead, kind: r.kind, ...(r.model ? { model: r.model } : {}), repo: r.repo, ...(r.step ? { step: r.step } : {}), priority: r.priority, brief: r.brief, ...(r.details ? { details: r.details } : {}), sender: r.sender, ...(r.room ? { room: r.room } : {}) })) { cleared++; break; }
+      if (await this.grantPlain(r.id, { lead: r.lead, kind: r.kind, ...(r.model ? { model: r.model } : {}), repo: r.repo, ...(r.step ? { step: r.step } : {}), priority: r.priority, brief: r.brief, ...(r.details ? { details: r.details } : {}), sender: r.sender, ...(r.room ? { room: r.room } : {}) })) {
+        cleared++;
+        try {
+          table = await this.o.workers.list();
+          for (const c of table.split("\n").map((l) => l.split("\t")).filter((c) => c.length > 2 && c[2] === "running")) running.add(c[0]);
+        } catch { /* the table cannot be read now: the next sweep sees the start */ }
+      }
     }
     return cleared;
   }

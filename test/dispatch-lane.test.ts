@@ -647,6 +647,56 @@ describe("a free slot clears a stale look-again time (#269)", () => {
   });
 });
 
+describe("a family request competes with exact-kind requests by priority (#310)", () => {
+  it("a priority-2 family request starts before a later priority-4 exact-kind one on the free slot of the family", async () => {
+    const f = faux();
+    const { d } = boot(f);
+    const started: Array<{ kind: string; slot: string }> = [];
+    let busy = false;
+    (d as any).o.workers = { list: async () => `evo-w8\tpi-deepseek-evo\t${busy ? "running" : "idle"}\tevo\tshinaoka/tenro-rs p62.10\t/home/u/evo-w8\tstarted x`, spawn: async (a: any) => { started.push({ kind: a.kind, slot: a.slot }); busy = true; return "started worker evo-w8 for you"; }, send: async () => {}, kill: async () => {}, tail: async () => "" } as any;
+    (d as any).cfg.dispatchKinds = { "pi-deepseek-evo": { slots: ["evo-w8"] } };
+    d.requests.add({ id: "$Ex", lead: "lead-a", kind: "pi-deepseek-evo", repo: "org/repo", step: "p2.1", priority: 4, brief: "implement the thing", at: new Date(Date.now() - 3_600_000).toISOString(), sender: "@lead-a:x", room: "$room" } as any);
+    // the real brief of 2026-12-28: the generic mac-slot rule must not pin the request to mac
+    d.requests.add({ id: "$Fam", lead: "lead-a", kind: "pi-deepseek", model: "deepseek", repo: "org/repo", step: "p1.1", priority: 2, brief: "implement; On any mac-wN slot do not run ps aux.", at: new Date(Date.now() - 60_000).toISOString(), sender: "@lead-a:x", room: "$room" } as any);
+    const n = await (d as any).sweepRequests();
+    expect(started).toEqual([{ kind: "pi-deepseek-evo", slot: "evo-w8" }]);
+    expect(d.requests.get("$Fam")!.closed?.outcome).toBe("started");
+    expect(d.requests.get("$Ex")!.closed).toBeUndefined();
+    expect(n).toBeGreaterThan(0);
+    f.reg.unregister();
+  });
+
+  it("same priority: the older family request starts", async () => {
+    const f = faux();
+    const { d } = boot(f);
+    const started: string[] = [];
+    let busy = false;
+    (d as any).o.workers = { list: async () => `evo-w8\tpi-deepseek-evo\t${busy ? "running" : "idle"}\tevo\tx\t/home/u/evo-w8\tstarted x`, spawn: async (a: any) => { started.push(a.slot); busy = true; return "started worker evo-w8 for you"; }, send: async () => {}, kill: async () => {}, tail: async () => "" } as any;
+    (d as any).cfg.dispatchKinds = { "pi-deepseek-evo": { slots: ["evo-w8"] } };
+    d.requests.add({ id: "$New", lead: "lead-a", kind: "pi-deepseek", model: "deepseek", repo: "org/repo", step: "p1.2", priority: 2, brief: "newer", at: new Date(Date.now() - 60_000).toISOString(), sender: "@lead-a:x", room: "$room" } as any);
+    d.requests.add({ id: "$Old", lead: "lead-a", kind: "pi-deepseek", model: "deepseek", repo: "org/repo", step: "p1.1", priority: 2, brief: "older", at: new Date(Date.now() - 120_000).toISOString(), sender: "@lead-a:x", room: "$room" } as any);
+    await (d as any).sweepRequests();
+    expect(d.requests.get("$Old")!.closed?.outcome).toBe("started");
+    expect(d.requests.get("$New")!.closed).toBeUndefined();
+    f.reg.unregister();
+  });
+
+  it("family_use = none and reviews are still respected", async () => {
+    const f = faux();
+    const { d } = boot(f);
+    (d as any).cfg.dispatchKinds = {
+      "pi-deepseek-evo": { slots: ["evo-w8"], familyUse: "none" },
+      "pi-deepseek-mac": { slots: ["mac-w9"], familyUse: "reviews" },
+      "pi-deepseek-minisforum": { slots: ["minisforum-w7"] },
+    };
+    const fam = { kind: "pi-deepseek", model: "deepseek" };
+    expect((d as any).slotsFor(fam, false).map((x: any) => x.slot)).toEqual(["minisforum-w7"]);
+    expect((d as any).slotsFor(fam, true).map((x: any) => x.slot)).toContain("mac-w9");
+    expect((d as any).slotsFor(fam, false).map((x: any) => x.slot)).not.toContain("mac-w9");
+    f.reg.unregister();
+  });
+});
+
 describe("a request that names a host is not filled by another host (#290)", () => {
   it("refuses a mac worker for an 'evo slot only' request", async () => {
     const f = faux();

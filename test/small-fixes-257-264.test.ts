@@ -114,6 +114,11 @@ describe("a host-named request picks only that host (#290)", () => {
     expect(d.hostsNamed("one cell per sbatch job on evo2")).toEqual([]);
     expect(d.hostsNamed("needs minisforum")).toEqual([]);
     expect(d.hostsNamed("no host named")).toEqual([]);
+    // #310: a generic rule about a host's slots is not a placement request (it took a family request off every other host)
+    expect(d.hostsNamed("On any mac-wN slot do not run ps aux / ps -ef / pgrep -a; use ps -eo pid,comm,pcpu or pgrep -l.")).toEqual([]);
+    expect(d.hostsNamed("CARGO_BUILD_JOBS=8 (4 on a mac slot).")).toEqual([]);
+    expect(d.hostsNamed("prefer an evo slot")).toEqual([]);
+    expect(d.hostsNamed("evo only")).toEqual(["evo"]);
     expect(d.machineOfSlot("mac-w9")).toBe("mac");
     expect(d.machineOfSlot("minisforum-w13")).toBe("minisforum");
     expect(d.machineOfSlot("evo2-w4")).toBe("evo2");
