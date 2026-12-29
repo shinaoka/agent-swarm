@@ -76,6 +76,8 @@ export interface StallOptions {
   verdictAuthors?: (repo: string) => string[] | undefined;
   /** #188: whether `pr_merge` recorded this merged PR (merge-audit.jsonl in the project state dir). */
   mergeAudit?: (repo: string, pr: number) => boolean;
+  /** #320: the open steps carrying each issue (`repo#N`) and whether they still hold it (see `ledger/waiting.ts`). */
+  issueSteps?: () => Map<string, Array<{ id: string; state: string; held: boolean; line: string }>>;
 }
 
 /** A repository the patrol could not read (#173): skipped with a row, never a whole-patrol failure. */
@@ -304,7 +306,12 @@ export async function findStalls(gh: OpenGh, repos: string[], o: StallOptions = 
       const age = hours(t.updatedAt);
       if (age < th.idleHours) continue;
       if (covered.has(`${repo}#${t.number}`)) continue; // an open bundle names it in Closes
-      out.push({ key: `idle:${repo}#${t.number}`, repo, kind: "untouched-ai-ready", number: t.number, ageHours: age, title: t.title, action: "start it (or bundle it), ask the owner to drop ai-ready, or record what it waits on" });
+      // #320: a waiting (in force) / needs_owner / parked step in the lead's ledger holds the issue: not "untouched".
+      // Once the wait expires or ends the step is no longer held and the issue is reported again; the action then shows
+      // the step's current state and notes, not an older message's reason.
+      const carried = o.issueSteps?.().get(`${repo}#${t.number}`);
+      if (carried?.some((x) => x.held)) continue;
+      out.push({ key: `idle:${repo}#${t.number}`, repo, kind: "untouched-ai-ready", number: t.number, ageHours: age, title: t.title, action: `start it (or bundle it), ask the owner to drop ai-ready, or record what it waits on${carried?.length ? ` — its step now: ${carried.map((x) => x.line).join("; ")}` : ""}` });
     }
   }
   return out.sort((a, b) => (o.leadOf?.(a.repo) ?? a.repo).localeCompare(o.leadOf?.(b.repo) ?? b.repo) || a.kind.localeCompare(b.kind) || a.number - b.number);
@@ -354,11 +361,11 @@ export function leadOfFromConfig(configDir: string): (repo: string) => string | 
 }
 
 /** The gate entry point: runs `findStalls` and `stallReport`, keeping the seen map in the agent's memory. */
-export async function stallPatrol(args: string[], gh: OpenGh, o: { now?: Date; leadOf?: (repo: string) => string | undefined; readSeen?: () => Record<string, string>; writeSeen?: (s: Record<string, string>) => void } = {}): Promise<string> {
+export async function stallPatrol(args: string[], gh: OpenGh, o: { now?: Date; leadOf?: (repo: string) => string | undefined; readSeen?: () => Record<string, string>; writeSeen?: (s: Record<string, string>) => void; issueSteps?: StallOptions["issueSteps"] } = {}): Promise<string> {
   const repos = reposArg(args);
   if (!repos.length) throw new Error("stall-patrol needs --repos owner/name[,owner/name]");
   const skips: StallSkip[] = [];
-  const items = await findStalls(gh, repos, { ...(o.now ? { now: o.now } : {}), ...(o.leadOf ? { leadOf: o.leadOf } : {}), onSkip: (s) => skips.push(s) });
+  const items = await findStalls(gh, repos, { ...(o.now ? { now: o.now } : {}), ...(o.leadOf ? { leadOf: o.leadOf } : {}), ...(o.issueSteps ? { issueSteps: o.issueSteps } : {}), onSkip: (s) => skips.push(s) });
   const { text, seen } = stallReport(items, { ...(o.now ? { now: o.now } : {}), ...(o.leadOf ? { leadOf: o.leadOf } : {}), seen: o.readSeen?.() ?? {}, skips });
   o.writeSeen?.(seen);
   return text;

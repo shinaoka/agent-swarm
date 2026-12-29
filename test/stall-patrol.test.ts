@@ -304,3 +304,17 @@ describe("a PR whose step carries an owner hold is held, not mergeable (#297)", 
     expect(items.some((i) => i.kind === "green-unmerged")).toBe(false);
   });
 });
+
+describe("the untouched-ai-ready check reads the lead's ledger (#320)", () => {
+  it("skips an issue whose step waits (in force), and reports it again with the step's current state once the wait ends", async () => {
+    const gh = { listOpen: async () => ({ prs: [], issues: [issue({ number: 7 })] }) } as any;
+    const held = new Map([["org/repo#7", [{ id: "p1.1", state: "waiting", held: true, line: "p1.1 [waiting] waiting on CI until 2026-12-31T00:00:00Z — current notes" }]]]);
+    expect((await findStalls(gh, ["org/repo"], { now: NOW, issueSteps: () => held })).filter((i) => i.kind === "untouched-ai-ready")).toEqual([]);
+    const released = new Map([["org/repo#7", [{ id: "p1.1", state: "waiting", held: false, line: "p1.1 [waiting] waiting on CI until 2026-12-14T00:00:00Z — current notes" }]]]);
+    const items = await findStalls(gh, ["org/repo"], { now: NOW, issueSteps: () => released });
+    const f = items.find((i) => i.kind === "untouched-ai-ready");
+    expect(f).toBeDefined();
+    expect(f!.action).toContain("its step now: p1.1 [waiting]");
+    expect(f!.action).toContain("current notes");
+  });
+});

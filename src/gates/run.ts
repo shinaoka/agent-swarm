@@ -27,6 +27,8 @@ export interface GateRunnerOptions {
   mergeAudit?: (repo: string, pr: number) => boolean;
   /** #297: the PRs whose step carries an owner hold (`repo#N` → the hold's text). */
   heldPrs?: () => Map<string, string>;
+  /** #320: the open steps carrying each issue and whether they still hold it (the untouched-ai-ready check reads it). */
+  issueSteps?: () => Map<string, Array<{ id: string; state: string; held: boolean; line: string }>>;
   /** The agent's memory: where `script:<name>` scripts are. */
   memory?: Memory;
   clock?: Clock;
@@ -83,6 +85,7 @@ export function makeGateRunner(configDir: string, gh: GithubApi & Partial<Pick<G
           ...(o.verdictAuthors ? { verdictAuthors: o.verdictAuthors } : {}),
           ...(o.heldPrs ? { held: o.heldPrs } : {}),
           ...(o.mergeAudit ? { mergeAudit: o.mergeAudit } : {}),
+          ...(o.issueSteps ? { issueSteps: o.issueSteps } : {}),
         })
           : ref.name === "github-patrol" ? githubPatrol(ref.args, gh, o.members ?? [])
           : ref.name === "github-prs" ? githubPrs(ref.args, gh, clock)

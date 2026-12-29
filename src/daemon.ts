@@ -5,6 +5,7 @@ import { Model } from "@mariozechner/pi-ai";
 import { providerLabel, resolveModel, resolveWithPlan } from "./model.js";
 import { cacheLogger } from "./cache-log.js";
 import { writeQueueSnapshot } from "./queue-snapshot.js";
+import { stepsByIssue } from "./ledger/waiting.js";
 import { roomProblems } from "./room-check.js";
 import { SendGuard, isAcknowledgement, leadingMentions } from "./chatter.js";
 import { CustomModel, LoadedConfig, ScheduleJob, leadUserId, loadConfig, scheduleProblems, workRoomsOf } from "./config.js";
@@ -230,6 +231,8 @@ export class Daemon {
       members: this.cfg.project.github.members, verdictAuthors: (repo: string) => trustedVerdictAuthors(this.cfg.project.github, hasOwnerToken(repo.split("/")[0])), mergeAudit: mergeAuditReader(join(o.projectStateDir ?? o.stateDir, "merge-audit.jsonl")), memory: this.memory, clock: this.clock, scratchRoot: join(o.stateDir, "gate-scratch"),
       // #297: a PR whose step carries an owner hold is not "mergeable now", whatever the checks and the verdict say. The
       // superagent's ledger holds every lead's steps as peers, so the holds are read here.
+      // #320: the patrol skips an issue held by a waiting / needs_owner / parked step of a lead's ledger.
+      issueSteps: () => stepsByIssue([this.ledger as any, ...this.ledger.peers()] as any, this.clock()),
       heldPrs: () => new Map(this.ledger.peers().flatMap((v) => v.steps()).filter((x) => x.hold).map((x) => {
         const key = x.handle?.repo && typeof x.handle.pr === "number" ? `${x.handle.repo}#${x.handle.pr}` : x.done_when.type === "pr_merged" ? `${x.done_when.repo}#${x.done_when.pr}` : "";
         return [key, x.hold!.text] as [string, string];

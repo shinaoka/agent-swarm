@@ -12,6 +12,7 @@ import { Dispatch, Lanes } from "./lanes.js";
 import { World, workerAliveFrom } from "./ledger/checks.js";
 import { goneRequestWaits, StallDeduper, stallCheck } from "./ledger/stall.js";
 import { readQueueSnapshot } from "./queue-snapshot.js";
+import { stepsByIssue } from "./ledger/waiting.js";
 import { compactIfNeeded, continuingEnabled, deltaContext, readStoredSession, snapshotOf, stripThinking, writeStoredSession } from "./continuing.js";
 import { Scheduler } from "./scheduler.js";
 import { loadKinds } from "./ledger/kinds.js";
@@ -375,6 +376,13 @@ export class LeadDaemon {
     this.book = new ScheduleBook({ memory: this.memory, clock: this.clock, agent: `lead:${o.lead}`, cfg: () => this.cfg, repos: () => this.lead.repos, onChange: () => this.applyJobs(), log: this.log });
     const gateRunner = o.gateRunner ?? makeGateRunner(o.configDir, this.gh, {
       members: this.cfg.project.github.members, verdictAuthors: (repo: string) => trustedVerdictAuthors(this.cfg.project.github, hasOwnerToken(repo.split("/")[0])), mergeAudit: mergeAuditReader(join(o.projectStateDir ?? o.stateDir, "merge-audit.jsonl")), memory: this.memory, clock: this.clock, scratchRoot: join(o.stateDir, "gate-scratch"),
+      // #320: the stall patrol reads this ledger (and its peers): an issue held by a waiting / needs_owner / parked step
+      // is not "untouched", and the report names the step's current state and notes.
+      issueSteps: () => stepsByIssue([this.ledger as any, ...this.ledger.peers()] as any, this.clock()),
+      heldPrs: () => new Map(this.ledger.steps().filter((x) => x.hold).map((x) => {
+        const key = x.handle?.repo && typeof x.handle.pr === "number" ? `${x.handle.repo}#${x.handle.pr}` : x.done_when.type === "pr_merged" ? `${x.done_when.repo}#${x.done_when.pr}` : "";
+        return [key, x.hold!.text] as [string, string];
+      }).filter(([k]) => !!k)),
       limits: () => ({ timeoutMs: this.cfg.project.schedules.scriptTimeoutSeconds * 1000, maxBytes: this.cfg.project.schedules.scriptOutputBytes }),
       log: (line) => this.memory.append(`log/${dateOf(this.clock())}/scripts.md`, line + "\n"),
     });
