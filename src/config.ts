@@ -118,6 +118,8 @@ export interface ProjectConfig {
    * `low`. A kind that is not listed uses `reasoningEffort`; a run that holds several kinds takes the highest level.
    */
   reasoningByWake?: Record<string, ReasoningLevel>;
+  /** #319: repositories (and paths) whose PRs need the owner's approval message before `pr_merge` (see `owner-merge.ts`). */
+  ownerMerge?: import("./owner-merge.js").OwnerMergeRule[];
   /**
    * #309: the agents that keep one continuing session across their runs (`"superagent"`, `"lead:<id>"`), from
    * `[session] enabled = [...]` of the project. Absent: every run starts from a freshly built context, as before. A switch
@@ -484,6 +486,17 @@ export function parseProject(text: string): ProjectConfig {
     if (!Array.isArray(raw)) throw new Error("config: [session] enabled must be a list of agents (superagent, lead:<id>)");
     return raw.map((x: any) => { if (typeof x !== "string" || !(x === "superagent" || /^lead:[\w.-]+$/.test(x))) throw new Error(`config: [session] enabled entries must be superagent or lead:<id>, not ${JSON.stringify(x)}`); return x; });
   })();
+  const ownerMerge = (() => {
+    const raw = t.owner_merge;
+    if (raw === undefined) return undefined;
+    if (!Array.isArray(raw)) throw new Error("config: owner_merge must be a list of [[owner_merge]] tables");
+    return raw.map((r: any) => {
+      if (typeof r?.repo !== "string" || !/^[\w.-]+\/[\w.-]+$/.test(r.repo)) throw new Error(`config: owner_merge.repo must be owner/name, not ${JSON.stringify(r?.repo)}`);
+      if (r.paths !== undefined && (!Array.isArray(r.paths) || r.paths.some((x: any) => typeof x !== "string" || !x.trim()))) throw new Error("config: owner_merge.paths must be a list of paths");
+      if (r.message_after_head !== undefined && typeof r.message_after_head !== "boolean") throw new Error("config: owner_merge.message_after_head must be true or false");
+      return { repo: r.repo, ...(Array.isArray(r.paths) && r.paths.length ? { paths: r.paths.map((x: string) => x.trim()) } : {}), ...(r.message_after_head === true ? { messageAfterHead: true } : {}) };
+    });
+  })();
   return {
     name: req(t.name, "name"),
     purpose: t.purpose ?? "",
@@ -499,6 +512,7 @@ export function parseProject(text: string): ProjectConfig {
     ...(retired.length ? { retired } : {}),
     ...(reasoningByWake ? { reasoningByWake } : {}),
     ...(sessionEnabled?.length ? { sessionEnabled } : {}),
+    ...(ownerMerge?.length ? { ownerMerge } : {}),
     ...(mergeReview ? { mergeReview } : {}),
     matrix: {
       backend,

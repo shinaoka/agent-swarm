@@ -24,6 +24,7 @@ import { verifyCarry } from "../carry.js";
 import { carryReads } from "../read-cache.js";
 import { aiReadyRefusal, missingAiReady, reviewOnly } from "../ai-ready.js";
 import { RELAY_PREFIX } from "../matrix/relay.js";
+import { changedPaths, ownerMergeRuleFor, ownerMessageNamesPr, prMatchesOwnerMerge } from "../owner-merge.js";
 import { cargoPublish, verifyPublished } from "../release.js";
 import { approvalExcepts, approvalRefusal, approvalTextFor } from "../release-approval.js";
 import { findDuplicateOpenIssue, type OpenIssueLike } from "../issue-duplicate.js";
@@ -1006,6 +1007,37 @@ const prMerge = (ctx: LeadContext) =>
       audit.xreview_requested = labels.has("xreview:requested");
       audit.xreview_done = labels.has("xreview:done");
       audit.steps = ctx.ledger.steps().filter((s) => (s.handle?.repo === a.repo && s.handle?.pr === a.number) || (s.done_when.type === "pr_merged" && s.done_when.repo === a.repo && s.done_when.pr === a.number)).map((s) => s.id);
+      // #319: a repository (or path) the owner reserved: the merge needs a step for this PR that records a recorded owner
+      // message naming it (`<repo>#<number>` or `merge #<number>`); the program reads the message itself, as owner_confirm
+      // does. `message_after_head` on the rule requires the message to be newer than the PR's present head commit.
+      const om = ownerMergeRuleFor(ctx.cfg.project.ownerMerge, a.repo);
+      if (om) {
+        let files: string[] | undefined;
+        if (om.paths?.length) {
+          const diff = await (ctx.reader?.prDiff?.(a.repo, a.number) ?? Promise.resolve("")).catch(() => undefined);
+          if (diff === undefined) throw new Error(`refused: ${a.repo}#${a.number} may need the owner's approval ([[owner_merge]] ${om.repo}: ${om.paths.join(", ")}), and its changed files could not be read: retry`);
+          files = changedPaths(diff);
+        }
+        if (prMatchesOwnerMerge(om, files ?? [])) {
+          const prSteps = ctx.ledger.steps().filter((s) => (s.handle?.repo === a.repo && s.handle?.pr === a.number) || (s.done_when.type === "pr_merged" && s.done_when.repo === a.repo && s.done_when.pr === a.number));
+          const recorded = prSteps.filter((s) => typeof s.owner_event === "string" && s.owner_event);
+          const scope = om.paths?.length ? `paths ${om.paths.join(", ")}, changed ${(files ?? []).slice(0, 4).join(", ")}${(files ?? []).length > 4 ? ", …" : ""}` : "every PR of the repository";
+          if (!recorded.length) throw new Error(`refused: ${a.repo}#${a.number} needs the owner's approval to merge ([[owner_merge]] ${om.repo}: ${scope}). No step for this PR records an owner message: ask the owner to write "${a.repo}#${a.number}" or "merge #${a.number}" in your room, then record that event id on the step (task_update step=<step id> owner_event=<event id>) and merge.`);
+          const headAt = om.messageAfterHead ? Date.parse((await ctx.gh.commitDate?.(a.repo, pr.headSha).catch(() => "")) ?? "") : NaN;
+          const why: string[] = [];
+          let ok: { step: string; event: string } | undefined;
+          for (const s of recorded) {
+            const id = String(s.owner_event);
+            const ev = ctx.ledger.ownerEvent(id);
+            if (!ev) { why.push(`${s.id}: ${id} is not a recorded owner message`); continue; }
+            if (!ownerMessageNamesPr(ev.body ?? "", a.repo, a.number)) { why.push(`${s.id}: ${id} does not name ${a.repo}#${a.number} (nor "merge #${a.number}")`); continue; }
+            if (om.messageAfterHead && Number.isFinite(headAt) && !(Date.parse(ev.time ?? "") > headAt)) { why.push(`${s.id}: ${id} is not newer than the PR's head commit (${new Date(headAt).toISOString()})`); continue; }
+            ok = { step: s.id, event: id }; break;
+          }
+          if (!ok) throw new Error(`refused: ${a.repo}#${a.number} needs the owner's approval to merge ([[owner_merge]] ${om.repo}: ${scope}), and the recorded message does not give it: ${why.join("; ")}. Ask the owner to write "${a.repo}#${a.number}" or "merge #${a.number}" in your room${om.messageAfterHead ? " (after the present head: this repository requires message_after_head)" : ""}, record it on the step, then merge.`);
+          audit.owner_event = ok.event; audit.owner_step = ok.step;
+        }
+      }
       // A required context that is red, pending or absent blocks the merge unless the three traces exist — and this is
       // checked **here**, not left to GitHub: a repository with no branch protection (t4a-cuda-kernels before 2026-12-07)
       // accepts any merge, and the override gate used to run the wrong way round, so a merge without the label skipped it
@@ -2226,7 +2258,7 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
         handle: opt(Type.Record(Type.String(), Type.Union([Type.String(), Type.Integer()]), { description: "set or add handle fields (checked against the kind)" })),
         artifact: opt(Type.Record(Type.String(), Type.Unknown(), { description: "an intermediate PR or output, e.g. {pr: 'org/repo#5', role: 'pin'}; it never completes a step" })),
         notes: opt(Type.String()), lane: opt(Type.String()), parent: opt(Type.String()), owner: opt(Type.String()), extra: opt(Type.Record(Type.String(), Type.Unknown())),
-        plan: opt(Type.String()), clear_flag: opt(Type.Boolean()), owner_event: opt(Type.String()),
+        plan: opt(Type.String()), clear_flag: opt(Type.Boolean()), owner_event: opt(Type.String({ description: "the owner's message event id: attached to a plan flag/instruction (with plan), or recorded on a step as its approval (with step; pr_merge checks it under [[owner_merge]])" })),
         hold: opt(Type.String({ description: "put an owner hold on this step: the owner's words (e.g. 'merge は owner が diff を読むまでしない'). pr_merge refuses while it is set; only the owner's later message about the same PR releases it (release_hold)" })),
         hold_event: opt(Type.String({ description: "the owner's message event id that set or releases the hold" })),
         release_hold: opt(Type.Boolean({ description: "release the step's hold (the owner said so; give hold_event)" })),
@@ -2248,6 +2280,11 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
         }
         if (a.step) {
           if (a.reopen) { out.push(`${ledger.reopen(a.step, String(a.reopen).slice(0, 300), actor).id} reopened: ${String(a.reopen).slice(0, 120)}`); }
+          // #319: the owner's message that approves what this step does (e.g. merging the PR under [[owner_merge]]).
+          if (a.owner_event && !a.plan) {
+            ledger.setStepOwnerEvent(a.step, a.owner_event, actor);
+            out.push(`owner message ${a.owner_event} recorded on ${a.step}`);
+          }
           // #240: an owner hold is structured, not prose in the notes: pr_merge reads it.
           if (a.hold || a.release_hold) {
             const st = ledger.step(a.step);

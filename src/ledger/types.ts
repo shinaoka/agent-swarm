@@ -55,6 +55,11 @@ export interface Step {
   question_event?: string;
   /** #231: when the question was posted, so the patrol can age it. */
   question_at?: string;
+  /**
+   * #319: the id of a recorded owner message that approves what this step does (e.g. merging the PR under `[[owner_merge]]`).
+   * The program reads the message itself when it checks the approval.
+   */
+  owner_event?: string;
   /** #240: an owner hold on this step's work (`merge は owner が diff を読むまでしない`), released by the owner's later word. */
   hold?: { text: string; by: string; at: string; event?: string };
   /** The step this one serves: an id of this ledger, or `<scope>:<id>` for another agent's ledger (`sa:p1.2`). */
@@ -142,6 +147,8 @@ export type LedgerEvent = Base &
     | { type: "question_asked"; step: string; event?: string; at: string; error?: string }
     /** #240: an owner hold was set (`hold` present) or released (`hold` omitted). */
     | { type: "hold_set"; step: string; hold?: { text: string; by: string; at: string; event?: string } }
+    /** #319: an owner message was recorded on a step (the approval for e.g. a merge); cleared with no event. */
+    | { type: "step_owner_event"; step: string; event?: string }
     /** A migrated (kind-less) step is given its kind, once. */
     | { type: "kind_set"; step: string; kind: string }
     | { type: "artifact_added"; step: string; artifact: Artifact }

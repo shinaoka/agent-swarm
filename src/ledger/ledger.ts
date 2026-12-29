@@ -374,6 +374,7 @@ export class LedgerView {
       case "question_asked": touch(e.step, (s) => { if (e.event) { s.question_event = e.event; s.question_at = e.at; } else { delete s.question_event; delete s.question_at; } }); break;
       // #240: an owner hold on the step's work (a merge, usually), and its release.
       case "hold_set": touch(e.step, (s) => { if (e.hold) s.hold = e.hold; else delete s.hold; }); break;
+      case "step_owner_event": touch(e.step, (s) => { if (e.event) s.owner_event = e.event; else delete s.owner_event; }); break;
       case "artifact_added": touch(e.step, (s) => { s.artifacts = [...s.artifacts, e.artifact]; }); break;
       case "step_edited": touch(e.step, (s) => { const { extra, ...f } = e.fields; Object.assign(s, f); if (extra) s.extra = { ...s.extra, ...extra }; }); break;
       case "link_added": touch(e.step, (s) => { if (!s.links.includes(e.link)) s.links.push(e.link); }); break;
@@ -899,6 +900,21 @@ export class Ledger extends LedgerView {
     if (s.state !== "waiting") throw new LedgerError(`${stepId} is ${s.state}, not waiting`);
     this.emit({ type: "state_changed", step: stepId, to: "todo", actor: "program", reason: "the wait is over", evidence } );
     return this.step(stepId)!;
+  }
+
+  /** #319: record the owner message that approves what a step does (or clear it with undefined). */
+  setStepOwnerEvent(stepId: string, eventId: string | undefined, actor: Actor): Step {
+    const s = this.step(stepId);
+    if (!s) throw new LedgerError(`no such step: ${stepId}`);
+    if (s.state === "dropped") throw new LedgerError(`${stepId} is dropped and cannot change`);
+    if (!eventId) { delete s.owner_event; this.emit({ type: "step_owner_event", step: stepId, actor }); return this.step(stepId)!; }
+    this.emit({ type: "step_owner_event", step: stepId, event: eventId, actor });
+    return this.step(stepId)!;
+  }
+
+  /** #319: the recorded owner message behind an event id (body, time, thread), or undefined when this ledger has not seen it. */
+  ownerEvent(eventId: string): { thread?: string; time: string; body?: string } | undefined {
+    return this.ownerEventInfo(eventId);
   }
 
   /** #240: put an owner hold on a step (or release it with `hold` undefined). */

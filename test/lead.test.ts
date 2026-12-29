@@ -830,7 +830,7 @@ describe("a waiting step whose request is gone wakes the lead (#309, part 4)", (
     const shared = tmp();
     const { d } = boot(f, { projectStateDir: shared });
     d.ledger.createPlan({ title: "p", steps: [{ title: "fix the mac job", kind: "job", handle: { request: "$Q1" }, done_when: { type: "pr_merged", repo: "org/repo", pr: 9 } }] }, "lead:demo");
-    d.ledger.setState("p1.1", "waiting", { actor: "lead:demo", waiting_on: "a worker", until: "2026-12-29T10:00:00Z" });
+    d.ledger.setState("p1.1", "waiting", { actor: "lead:demo", waiting_on: "a worker", until: "2099-01-01T00:00:00Z" });
     writeQueueSnapshot(shared, [], new Date("2026-12-28T00:00:00Z")); // the queue no longer holds $Q1
     let seen = "";
     router(f, { parent: [(ctx: any) => { seen = JSON.stringify(ctx.messages); return f.say("ok"); }, f.say("ok")] });

@@ -2208,3 +2208,67 @@ describe("a lead's needs_owner question goes to its DM with the owner (#298)", (
     expect(ctx.ledger.step("p1.1")!.question_event).toBeUndefined();
   });
 });
+
+describe("pr_merge checks the owner's approval for a configured repository/paths (#319)", () => {
+  const prMerge = async (ctx: LeadContext, args: any) => buildLeadTools(ctx).find((t) => t.name === "pr_merge")!.execute("id", args) as any;
+  const setup = (diff = "diff --git a/.github/workflows/labels.yml b/.github/workflows/labels.yml\n+++ b/.github/workflows/labels.yml\n+ x") => {
+    const ctx = leadCtx({ merges: { merge: async () => "merged" } });
+    (ctx.cfg.project as any).ownerMerge = [{ repo: "org/repo-a", paths: [".github/workflows/labels.yml"] }];
+    const gh = ctx.gh as unknown as FakeGh;
+    (gh as any).prDiff = async () => diff;
+    gh.prs.set(21, { number: 21, author: "shinaoka", labels: [], headSha: "abcdef1", reviewHeads: ["abcdef1"] } as any);
+    gh.comments.set(21, [{ author: "reviewer", at: "2026-12-03T10:00:00Z", body: "Verdict: APPROVE\nBlocking items: 0\nHead reviewed: abcdef1" }]);
+    ctx.ledger.createPlan({ title: "track PR", steps: [{ title: "merge it", done_when: { type: "pr_merged", repo: "org/repo-a", pr: 21 } }] }, "lead:demo");
+    return { ctx, gh };
+  };
+  const ownerSays = (ctx: any, body: string, time = "2026-12-03T10:00:00Z") => {
+    ctx.ledger.ownerEvents = () => true;
+    ctx.ledger.ownerEventLookup = () => ({ thread: "$t", time, body });
+  };
+  const text = (r: any): string => String(r?.content?.[0]?.text ?? "");
+
+  it("refuses a PR that changes a listed path without the owner's message, and merges with it", async () => {
+    const { ctx } = setup();
+    await expect(prMerge(ctx, { repo: "org/repo-a", number: 21 })).rejects.toThrow(/needs the owner's approval to merge.*No step for this PR records an owner message/s);
+    ownerSays(ctx, "org/repo-a#21 OK, merge");
+    ctx.ledger.setStepOwnerEvent("p1.1", "$own", "lead:demo");
+    expect(text(await prMerge(ctx, { repo: "org/repo-a", number: 21 }))).toBe("merged");
+  });
+
+  it("refuses a message naming another PR or one that is not an owner message, and names why", async () => {
+    const { ctx } = setup();
+    ownerSays(ctx, "org/repo-a#22 OK, and merge #22");
+    ctx.ledger.setStepOwnerEvent("p1.1", "$other", "lead:demo");
+    await expect(prMerge(ctx, { repo: "org/repo-a", number: 21 })).rejects.toThrow(/\$other does not name org\/repo-a#21/);
+    // somebody else's message: the ledger has not recorded it as an owner message
+    ctx.ledger.ownerEvents = () => false;
+    await expect(prMerge(ctx, { repo: "org/repo-a", number: 21 })).rejects.toThrow(/\$other is not a recorded owner message/);
+  });
+
+  it("a PR that changes no listed path behaves as now", async () => {
+    const { ctx } = setup("diff --git a/src/a.rs b/src/a.rs\n+++ b/src/a.rs\n+ x");
+    expect(text(await prMerge(ctx, { repo: "org/repo-a", number: 21 }))).toBe("merged");
+  });
+
+  it("a listed repository without paths needs the message for every PR", async () => {
+    const { ctx } = setup("diff --git a/src/a.rs b/src/a.rs\n+++ b/src/a.rs\n+ x");
+    (ctx.cfg.project as any).ownerMerge = [{ repo: "org/repo-a" }];
+    await expect(prMerge(ctx, { repo: "org/repo-a", number: 21 })).rejects.toThrow(/needs the owner's approval to merge.*every PR of the repository/);
+  });
+
+  it("a message written before the present head counts by default, and not when message_after_head is set", async () => {
+    const { ctx, gh } = setup();
+    (gh as any).dates.set("abcdef1", "2026-12-03T12:00:00Z"); // the PR head is newer than the owner's message
+    ownerSays(ctx, "merge #21", "2026-12-03T10:00:00Z");
+    ctx.ledger.setStepOwnerEvent("p1.1", "$own", "lead:demo");
+    expect(text(await prMerge(ctx, { repo: "org/repo-a", number: 21 }))).toBe("merged");
+    const b = setup();
+    (b.gh as any).dates.set("abcdef1", "2026-12-03T12:00:00Z");
+    (b.ctx.cfg.project as any).ownerMerge = [{ repo: "org/repo-a", paths: [".github/workflows/labels.yml"], messageAfterHead: true }];
+    ownerSays(b.ctx, "merge #21", "2026-12-03T10:00:00Z");
+    b.ctx.ledger.setStepOwnerEvent("p1.1", "$own", "lead:demo");
+    await expect(prMerge(b.ctx, { repo: "org/repo-a", number: 21 })).rejects.toThrow(/is not newer than the PR's head commit/);
+    ownerSays(b.ctx, "merge #21", "2026-12-03T13:00:00Z");
+    expect(text(await prMerge(b.ctx, { repo: "org/repo-a", number: 21 }))).toBe("merged");
+  });
+});
