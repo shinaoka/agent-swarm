@@ -12,7 +12,11 @@ export type DoneWhen =
   | { type: "ci_green"; repo: string; ref: string; workflow: string }
   | { type: "review_passed"; repo: string; pr?: number }
   | { type: "gate"; script: string }
-  | { type: "owner_confirms" }
+  /**
+   * #318: the owner confirms a decision. An optional `name`/`version` (and `registry`) narrows which release the step is
+   * about: only a message naming that crate@version confirms it, whatever else the plan publishes.
+   */
+  | { type: "owner_confirms"; name?: string; version?: string; registry?: string }
   /** An umbrella: every step whose `parent` is this one is done (in this ledger or a lead's). */
   | { type: "children_done" };
 

@@ -24,3 +24,14 @@ describe("an owner message binds a step only in its lead's section (#306)", () =
     expect(ownerMessageAboutStep("p1.1: colmat 0.37.0 を publish してよい", step("p1.1"), [step("p1.1")])).toBe(true);
   });
 });
+
+describe("an owner_confirms step with its own crate@version wakes only for that release (#318)", () => {
+  it("another crate of the same plan does not wake it; its own crate@version does", () => {
+    const own = { id: "p1.1", title: "approve threadteam", plan: "p", done_when: { type: "owner_confirms", name: "threadteam", version: "0.7.6" } } as any;
+    const pub = { id: "p1.2", title: "publish threadteam", plan: "p", done_when: { type: "package_published", registry: "crates", name: "threadteam", version: "0.7.6" } } as any;
+    const other = { id: "p1.3", title: "publish strided-kernel", plan: "p", done_when: { type: "package_published", registry: "crates", name: "strided-kernel", version: "0.19.4" } } as any;
+    const plan = [own, pub, other];
+    expect(ownerMessageAboutStep("publish strided-kernel@0.19.4", own, plan, "demo")).toBe(false);
+    expect(ownerMessageAboutStep("publish threadteam@0.7.6", own, plan, "demo")).toBe(true);
+  });
+});

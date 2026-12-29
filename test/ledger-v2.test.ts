@@ -1036,3 +1036,60 @@ describe("a dropped dependency releases its dependents (#266)", () => {
     expect(l.setState("p1.2", "active", { actor: "lead:demo" }).state).toBe("active");
   });
 });
+
+describe("owner_confirm narrows by the step's own release and the transitive gate (#318)", () => {
+  const owner = (body: string) => ({ thread: "$other", time: new Date(T0.getTime() + 1000).toISOString(), body });
+
+  it("a multi-crate approval confirms each step whose done_when names its crate@version", () => {
+    const l = new Ledger(tmp(), () => T0, { scope: "lead:demo" });
+    l.createPlan({ title: "release", steps: [
+      { title: "approve threadteam 0.7.6", done_when: { type: "owner_confirms", name: "threadteam", version: "0.7.6" } },
+      { title: "tag v0.7.6", after: ["1"], done_when: { type: "tag_exists", repo: "tensor4all/threadteam-rs", tag: "v0.7.6" } },
+      { title: "publish threadteam", after: ["2"], done_when: { type: "package_published", registry: "crates", name: "threadteam", version: "0.7.6" } },
+      { title: "approve strided 0.19.4", done_when: { type: "owner_confirms", name: "strided-kernel", version: "0.19.4" } },
+      { title: "publish strided-kernel", after: ["4"], done_when: { type: "package_published", registry: "crates", name: "strided-kernel", version: "0.19.4" } },
+      { title: "bench decision", done_when: { type: "owner_confirms" } },
+    ] }, "lead:demo");
+    l.ownerEvents = () => true;
+    l.ownerEventLookup = () => owner("publish threadteam@0.7.6, strided-kernel@0.19.4 and strided-multilinear@0.1.1");
+    // the four-open-step incident: each step with its own name@version binds without a step id and without ambiguity
+    expect(l.confirmByOwner("p1.1", "$yes1").state).toBe("done");
+    expect(l.confirmByOwner("p1.4", "$yes1").state).toBe("done");
+    // an owner_confirms step that declares nothing and gates no publish is not bound by the release
+    expect(() => l.confirmByOwner("p1.6", "$yes1")).toThrow(/is not about p1\.6|neither in the thread/);
+  });
+
+  it("the gate is transitive: approval -> tag_exists -> package_published binds the approval only", () => {
+    const l = new Ledger(tmp(), () => T0, { scope: "lead:demo" });
+    l.createPlan({ title: "release", steps: [
+      { title: "approve threadteam 0.7.6", done_when: { type: "owner_confirms" } },
+      { title: "tag v0.7.6", after: ["1"], done_when: { type: "tag_exists", repo: "tensor4all/threadteam-rs", tag: "v0.7.6" } },
+      { title: "publish threadteam", after: ["2"], done_when: { type: "package_published", registry: "crates", name: "threadteam", version: "0.7.6" } },
+      { title: "bench decision", done_when: { type: "owner_confirms" } },
+    ] }, "lead:demo");
+    l.ownerEvents = () => true;
+    l.ownerEventLookup = () => owner("threadteam 0.7.6 を publish してよい");
+    expect(l.confirmByOwner("p1.1", "$yes").state).toBe("done");
+    expect(() => l.confirmByOwner("p1.4", "$yes2")).toThrow(/is not about p1\.4|neither in the thread/);
+  });
+
+  it("two open steps declaring the same crate@version are still ambiguous, and the refusal names the ids and done_when", () => {
+    const l = new Ledger(tmp(), () => T0, { scope: "lead:demo" });
+    l.createPlan({ title: "release", steps: [
+      { title: "approve a", done_when: { type: "owner_confirms", name: "threadteam", version: "0.7.6" } },
+      { title: "approve b", done_when: { type: "owner_confirms", name: "threadteam", version: "0.7.6" } },
+    ] }, "lead:demo");
+    l.ownerEvents = () => true;
+    l.ownerEventLookup = () => owner("threadteam@0.7.6 を publish してよい");
+    expect(() => l.confirmByOwner("p1.1", "$yes")).toThrow(/could confirm more than one open step \(p1\.1, p1\.2\), all naming threadteam@0\.7\.6/);
+    // the plan-level refusal says what to do: name a step id, or set the step's done_when name/version
+    const m = new Ledger(tmp(), () => T0, { scope: "lead:demo" });
+    for (const n of ["a", "b"]) m.createPlan({ title: n, steps: [
+      { title: "approve", done_when: { type: "owner_confirms" } },
+      { title: "colmat", done_when: { type: "package_published", registry: "crates", name: "colmat", version: "0.37.0" } },
+    ] }, "lead:demo");
+    m.ownerEvents = () => true;
+    m.ownerEventLookup = () => owner("colmat 0.37.0 を publish してよい");
+    expect(() => m.confirmByOwner("p1.1", "$yes")).toThrow(/name the step you mean \(one of these ledger step ids\), or set the step's done_when/);
+  });
+});

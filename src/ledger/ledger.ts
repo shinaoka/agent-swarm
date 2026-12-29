@@ -36,26 +36,60 @@ export function namesPlanPublish(body: string, steps: Step[]): boolean {
   return (steps.filter((x) => x.done_when.type === "package_published") as Array<Step & { done_when: Extract<DoneWhen, { type: "package_published" }> }>).some((p) => namesPublished(body, p, steps));
 }
 
-/** #210: does the message name this one publishable crate (or its repository with that version)? */
-function namesPublished(body: string, pub: Step & { done_when: Extract<DoneWhen, { type: "package_published" }> }, steps: Step[]): boolean {
-  // #282: a malformed publish step (no crate or version) must not crash the owner's confirmation with a TypeError from
-  // `.replace`; it simply names nothing.
-  const version = String(pub.done_when.version ?? "");
-  const crate = String(pub.done_when.name ?? "");
-  if (!version || !crate) return false;
-  const esc = (s: string) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const named = (token: string, version: string) => new RegExp(`(^|[^A-Za-z0-9_-])${esc(token)}\\s*(?:@|v|:|：)?\\s*v?${esc(version.replace(/^v/, ""))}(?![0-9.])`, "i").test(body);
+/** The repository basenames a plan's steps touch (used to match a message that names the repository and a version). */
+function reposOf(steps: Step[]): string[] {
   const repos = new Set<string>();
   for (const x of steps) {
     if (x.handle?.repo) repos.add(String(x.handle.repo).split("/").pop()!);
     if (x.done_when.type === "package_published" && x.done_when.repo) repos.add(x.done_when.repo.split("/").pop()!);
   }
-  return named(crate, version) || [...repos].some((r) => named(r, version));
+  return [...repos];
+}
+
+/** #318: does the message name this crate (its repository) at this version? */
+function namesCrateVersion(body: string, crate: string, version: string, repos: string[]): boolean {
+  if (!version || !crate) return false;
+  const esc = (s: string) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const named = (token: string, version: string) => new RegExp(`(^|[^A-Za-z0-9_-])${esc(token)}\\s*(?:@|v|:|：)?\\s*v?${esc(version.replace(/^v/, ""))}(?![0-9.])`, "i").test(body);
+  return named(crate, version) || repos.some((r) => named(r, version));
+}
+
+/** #210: does the message name this one publishable crate (or its repository with that version)? */
+function namesPublished(body: string, pub: Step & { done_when: Extract<DoneWhen, { type: "package_published" }> }, steps: Step[]): boolean {
+  // #282: a malformed publish step (no crate or version) must not crash the owner's confirmation with a TypeError from
+  // `.replace`; it simply names nothing.
+  return namesCrateVersion(body, String(pub.done_when.name ?? ""), String(pub.done_when.version ?? ""), reposOf(steps));
+}
+
+/**
+ * #318: the crate@version an owner_confirms step itself declares in its `done_when` (optional name/version): the step says
+ * which release it is about, so a multi-crate message cannot be ambiguous over it.
+ */
+function ownPublish(s: Step): { name: string; version: string } | undefined {
+  if (s.done_when.type !== "owner_confirms") return undefined;
+  const d = s.done_when as { name?: string; version?: string };
+  return typeof d.name === "string" && d.name && typeof d.version === "string" && d.version ? { name: d.name, version: d.version } : undefined;
+}
+
+/**
+ * #318: does `step` depend on `id` through its `after` chain (within the plan)? A publish is gated by its approval through
+ * the tag_exists / gate steps in between (approval → tag_exists → package_published), not only when it names the approval
+ * directly in `after`; missing that hop made the plan look "legacy" and bound every open owner_confirms step of the plan.
+ */
+function dependsOn(step: Step, id: string, planSteps: Step[], seen: Set<string> = new Set()): boolean {
+  if (seen.has(step.id)) return false;
+  seen.add(step.id);
+  for (const a of step.after ?? []) {
+    if (a === id) return true;
+    const p = planSteps.find((x) => x.id === a);
+    if (p && dependsOn(p, id, planSteps, seen)) return true;
+  }
+  return false;
 }
 
 /** Does a `package_published` step depend on this owner confirmation (the approval that gates the publish)? */
 function gatesAPublish(step: Step, planSteps: Step[]): boolean {
-  return planSteps.some((x) => x.done_when.type === "package_published" && x.after.includes(step.id));
+  return planSteps.some((x) => x.done_when.type === "package_published" && dependsOn(x, step.id, planSteps));
 }
 
 /**
@@ -67,7 +101,7 @@ export function publishApprovalSteps(body: string, planSteps: Step[]): string[] 
   const out: string[] = [];
   for (const s of planSteps) {
     if (s.done_when.type !== "owner_confirms") continue;
-    if (pubs.some((p) => p.after.includes(s.id) && namesPublished(body, p, planSteps))) out.push(s.id);
+    if (pubs.some((p) => dependsOn(p, s.id, planSteps) && namesPublished(body, p, planSteps))) out.push(s.id);
   }
   return out;
 }
@@ -91,14 +125,19 @@ function leadSections(body: string, leadId: string): string[] | undefined {
 /** #207 E/B: does the owner's message name this step (its id), or what its plan publishes? */
 export function ownerMessageAboutStep(body: string, step: Step, planSteps: Step[], leadId?: string): boolean {
   const idRe = new RegExp(`(^|[^\\w.])${step.id.replace(/\./g, "\\.")}($|[^\\w])`);
+  // #318: an owner_confirms step that declares its own crate@version is about that release only; another step of the plan
+  // does not wake for a different crate of the same plan.
+  const about = (t: string) => {
+    if (step.done_when.type !== "owner_confirms") return false;
+    const own = ownPublish(step);
+    return own ? namesCrateVersion(t, own.name, own.version, reposOf(planSteps)) : namesPlanPublish(t, planSteps);
+  };
   if (leadId) {
     const sections = leadSections(body, leadId);
-    if (sections !== undefined) {
-      return sections.some((t) => idRe.test(t) || (step.done_when.type === "owner_confirms" && namesPlanPublish(t, planSteps)));
-    }
+    if (sections !== undefined) return sections.some((t) => idRe.test(t) || about(t));
   }
   if (idRe.test(body)) return true;
-  return step.done_when.type === "owner_confirms" && namesPlanPublish(body, planSteps);
+  return about(body);
 }
 
 export function stepKey(s: { handle?: { repo?: string; issue?: number; pr?: number }; done_when?: { type: string; repo?: string; issue?: number; pr?: number }; title?: string }): string | undefined {
@@ -676,15 +715,22 @@ export class Ledger extends LedgerView {
       const planSteps = this.steps({ plan: s.plan });
       // #210: bind by the publish a step **gates** (the approval a package_published step depends on), not by any owner
       // decision in the same plan. A legacy plan whose publish steps name no approval falls back to the plan's publishes.
-      const legacy = !planSteps.some((x) => x.done_when.type === "package_published" && x.after.some((a) => this.step(a)?.done_when.type === "owner_confirms"));
+      // #318: the gate is transitive (approval → tag_exists → package_published); only a plan whose owner_confirms steps
+      // gate no publish at all is the legacy one.
+      const legacy = !planSteps.some((x) => x.done_when.type === "owner_confirms" && gatesAPublish(x, planSteps));
       const binds = (steps: Step[], id: string) => legacy ? namesPlanPublish(body, steps) : publishApprovalSteps(body, steps).includes(id);
       let matched: string | undefined;
-      if (binds(planSteps, stepId)) matched = "the plan's own publish";
+      // #318: a step whose own done_when names its crate@version is narrowed to that release: only a message naming it
+      // confirms the step, whatever else the plan publishes.
+      const own = ownPublish(s);
+      if (own) {
+        if (namesCrateVersion(body, own.name, own.version, reposOf(planSteps))) matched = `the step's own ${own.name}@${own.version}`;
+      } else if (binds(planSteps, stepId)) matched = "the plan's own publish";
       // #270: a workspace release. The message names one crate of the workspace (or the workspace repository) at the version,
       // and the publish steps may live in another plan of the same ledger (a carrier per crate). A named crate@version that
       // exists in this ledger binds this approval when it is that plan's only open owner decision — refusing sent the lead
       // back to the owner for a step id, which the owner has no reason to know.
-      if (!bound && !matched) {
+      if (!bound && !matched && !own) {
         const namedPubs = this.steps().filter((x) => x.done_when.type === "package_published"
           && namesPublished(body, x as Step & { done_when: Extract<DoneWhen, { type: "package_published" }> }, this.steps({ plan: x.plan })));
         if (namedPubs.length) {
@@ -699,8 +745,15 @@ export class Ledger extends LedgerView {
         }
       }
       if (matched) {
-        const open = this.steps().filter((x) => x.state !== "done" && x.state !== "dropped" && x.done_when.type === "owner_confirms" && binds(this.steps({ plan: x.plan }), x.id));
-        if (open.length > 1) throw new LedgerError(`${eventId} could confirm more than one open step (${open.map((x) => x.id).join(", ")}): name the step you mean`);
+        if (own) {
+          // #318: the step names its own crate@version and the message names it: only another open step declaring the same
+          // name@version makes it ambiguous (a multi-crate approval confirms each step that declares its crate).
+          const twins = this.steps().filter((x) => x.state !== "done" && x.state !== "dropped" && x.done_when.type === "owner_confirms" && JSON.stringify(ownPublish(x)) === JSON.stringify(own));
+          if (twins.length > 1) throw new LedgerError(`${eventId} could confirm more than one open step (${twins.map((x) => x.id).join(", ")}), all naming ${own.name}@${own.version}: name the step you mean (one of the ledger step ids)`);
+        } else {
+          const open = this.steps().filter((x) => x.state !== "done" && x.state !== "dropped" && x.done_when.type === "owner_confirms" && binds(this.steps({ plan: x.plan }), x.id));
+          if (open.length > 1) throw new LedgerError(`${eventId} could confirm more than one open step (${open.map((x) => x.id).join(", ")}): name the step you mean (one of these ledger step ids), or set the step's done_when to name its crate@version (name, version)`);
+        }
         bound = true;
       }
     }
