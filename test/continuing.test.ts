@@ -61,8 +61,12 @@ describe("compaction of a long session (#309)", () => {
       { role: "user", content: "x".repeat(1_200_000), timestamp: 1 },
       { role: "assistant", content: [{ type: "text", text: "late reply" }], timestamp: 2, api: "a", provider: "p", model: "m", usage: {}, stopReason: "stop" },
     ];
-    const out = await compactIfNeeded({ messages, dir, model: f.reg.getModel(), transcriptPath: join(tmp(), "t.jsonl"), now: () => Date.parse("2026-12-28T00:00:00Z"), log: () => {} });
+    let handoff = "";
+    const out = await compactIfNeeded({ messages, dir, model: f.reg.getModel(), transcriptPath: join(tmp(), "t.jsonl"), now: () => Date.parse("2026-12-28T00:00:00Z"), log: () => {}, writeHandoff: (t) => { handoff = t; } });
     expect(out.compacted).toBe(true);
+    // #309 (part 3): the handoff is written at the compaction, from the summary
+    expect(handoff).toContain("SUMMARY-TEXT");
+    expect(handoff).toContain("handoff");
     expect(out.messages[0].role).toBe("user");
     expect(JSON.stringify(out.messages[0])).toContain("SUMMARY-TEXT");
     expect(JSON.stringify(out.messages)).toContain("late reply"); // the tail is kept word for word

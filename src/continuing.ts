@@ -129,6 +129,11 @@ export interface CompactDeps {
   onCost?: (c: number) => void;
   costOf?: (usage: any, at: number, provider?: string, model?: string) => number | undefined;
   log?: (m: string) => void;
+  /**
+   * #309 (part 3): handoff.md is written **only** at a session compaction (and when the program stops) for an agent that
+   * keeps a session: the summary is the handoff. Called with the markdown text after a compaction.
+   */
+  writeHandoff?: (text: string) => void;
 }
 
 const SUMMARY_PROMPT = `You summarise an agent's work session so that the agent can continue from the summary.
@@ -182,6 +187,8 @@ export async function compactIfNeeded(o: CompactDeps & { messages: AgentMessage[
   } catch { /* the summary is still usable */ }
   const msg: AgentMessage = { role: "user", content: `# Summary of your earlier session\n\n${summary}\n\n(The last ~${estimateTokens(tail)} tokens of the session follow verbatim; the full earlier transcript is stored by the program.)`, timestamp: o.now() } as unknown as AgentMessage;
   o.log?.(`session compacted: ${estimateTokens(o.messages)} -> ${estimateTokens([msg, ...tail])} tokens`);
+  // #309 (part 3): the handoff is written here, from the summary, and not by every run.
+  try { o.writeHandoff?.(`# handoff — written at the session compaction of ${new Date(o.now()).toISOString()}\n\n${summary}\n`); } catch (e) { o.log?.(`the handoff could not be written at compaction: ${(e as Error).message.slice(0, 120)}`); }
   return { messages: [msg, ...tail], compacted: true };
 }
 

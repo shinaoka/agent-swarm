@@ -261,7 +261,7 @@ export function makeRunFn(d: SessionDeps): (lane: string, first: InboundItem[], 
     const cont = continuingEnabled(cfg.project, "superagent");
     let prior = cont ? readStoredSession(d.stateDir) : undefined;
     if (prior) {
-      const compacted = await compactIfNeeded({ messages: prior.messages, dir: d.stateDir, model: runModel, ...(d.streamFn ? { streamFn: d.streamFn } : {}), transcriptPath: d.memory.path(d.memory.transcriptPath(id)), now: () => d.clock().getTime(), onCost: (c) => d.spend.add(c), ...(costFnFor(cfg.project) ? { costOf: costFnFor(cfg.project) } : {}), log: (m) => d.log(`superagent: ${m}`) });
+      const compacted = await compactIfNeeded({ messages: prior.messages, dir: d.stateDir, model: runModel, ...(d.streamFn ? { streamFn: d.streamFn } : {}), transcriptPath: d.memory.path(d.memory.transcriptPath(id)), now: () => d.clock().getTime(), onCost: (c) => d.spend.add(c), ...(costFnFor(cfg.project) ? { costOf: costFnFor(cfg.project) } : {}), writeHandoff: (t) => { void d.memory.rewrite("handoff.md", t); }, log: (m) => d.log(`superagent: ${m}`) });
       prior = { ...prior, messages: compacted.messages };
     }
     const fullContext = buildContext(d, thread, first, first.find((i) => i.roomId)?.roomId, d.clock(), cfg.project.timezone,

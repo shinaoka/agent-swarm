@@ -1080,7 +1080,7 @@ export class LeadDaemon {
     const cont = continuingEnabled(cfg.project, agentId);
     let prior = cont ? readStoredSession(this.o.stateDir) : undefined;
     if (prior) {
-      const compacted = await compactIfNeeded({ messages: prior.messages, dir: this.o.stateDir, model: runModel, ...(this.o.streamFn ? { streamFn: this.o.streamFn } : {}), transcriptPath: this.memory.path(this.memory.transcriptPath(id)), now: () => this.clock().getTime(), onCost: (c) => this.spend.add(c), ...(costFnFor(cfg.project) ? { costOf: costFnFor(cfg.project) } : {}), log: (m) => this.log(`lead ${this.lead.id}: ${m}`) });
+      const compacted = await compactIfNeeded({ messages: prior.messages, dir: this.o.stateDir, model: runModel, ...(this.o.streamFn ? { streamFn: this.o.streamFn } : {}), transcriptPath: this.memory.path(this.memory.transcriptPath(id)), now: () => this.clock().getTime(), onCost: (c) => this.spend.add(c), ...(costFnFor(cfg.project) ? { costOf: costFnFor(cfg.project) } : {}), writeHandoff: (t) => { void this.memory.rewrite("handoff.md", t); }, log: (m) => this.log(`lead ${this.lead.id}: ${m}`) });
       prior = { ...prior, messages: compacted.messages };
     }
     const fullContext = this.context(thread, first, cross);
@@ -1100,7 +1100,9 @@ export class LeadDaemon {
         const sid = sessionIdFor(runModel, agentSessionKey(cfg.project.name, `lead:${this.lead.id}`));
         return sid ? { sessionId: sid.sessionId, ...(sid.sessionHeader ? { sessionHeader: sid.sessionHeader } : {}) } : {};
       })(),
-      ...(cfg.project.handoffNudge ? { handoffStale: () => { const m = this.memory.mtime("handoff.md"); return m > 0 && m < started.getTime(); } } : {}),
+      // #309 (part 3): an agent with a continuing session writes its handoff only at a session compaction (the summary),
+      // not by every run: the session already carries what the handoff would say.
+      ...(cfg.project.handoffNudge && !cont ? { handoffStale: () => { const m = this.memory.mtime("handoff.md"); return m > 0 && m < started.getTime(); } } : {}),
       maxTurns: cfg.project.budget.turnsPerRun,
       onTool: () => { toolCalls++; },
       onCost: (c) => this.spend.add(c), costOf: costFnFor(cfg.project), cacheLog: cacheLogger(join(this.o.stateDir, "cache-calls.jsonl"), `lead:${this.lead.id}`),

@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { LeadDaemon, assertOwnMemory, classify } from "../src/lead.js";
+import { LeadDaemon, assertOwnMemory, claimMemory, classify } from "../src/lead.js";
 import { Daemon } from "../src/daemon.js";
 import { Memory } from "../src/memory.js";
 import { stallCheck } from "../src/ledger/stall.js";
@@ -870,5 +870,36 @@ describe("a lead with a continuing session (#309)", () => {
     expect(seen2).toContain("first answer");
     expect(seen2).toContain("# Changes since your previous run");
     f.reg.unregister();
+  });
+});
+
+describe("an agent with a continuing session writes its handoff only at a compaction (#309, part 3)", () => {
+  const runWithOldHandoff = async (session: boolean) => {
+    const f = faux();
+    const dir = configWithLead();
+    const p = join(dir, "project.toml");
+    writeFileSync(p, readFileSync(p, "utf8").replace("min_interval_seconds = 0", "min_interval_seconds = 0\nhandoff_nudge = true") + (session ? "\n[session]\nenabled = [\"lead:demo\"]\n" : ""));
+    const mem = tmp();
+    claimMemory(mem, "demo");
+    writeFileSync(join(mem, "handoff.md"), "old handoff\n");
+    utimesSync(join(mem, "handoff.md"), new Date("2026-12-01T00:00:00Z"), new Date("2026-12-01T00:00:00Z"));
+    const { d, matrix } = boot(f, { configDir: dir, memoryDir: mem });
+    let seen = "";
+    router(f, { parent: [
+      // three turns: the handoff nudge (if any) comes after the third, so the fourth call's context shows it
+      f.call("matrix_send", { room: "work", body: "answered", mentions: [] }),
+      f.call("matrix_send", { room: "work", body: "answered", mentions: [] }),
+      f.say("ok"),
+      (ctx: any) => { seen = JSON.stringify(ctx.messages); return f.say("ok"); },
+      f.say("ok"), f.say("ok"),
+    ] });
+    await d.handleMention(matrix.incoming("$m1", "question", { sender: "@owner:x", room: "!work:x" }));
+    await d.lanes.idle();
+    f.reg.unregister();
+    return seen;
+  };
+  it("does not nudge the handoff in a run of a session agent, and does without a session", async () => {
+    expect(await runWithOldHandoff(true)).not.toContain("handoff.md has not");
+    expect(await runWithOldHandoff(false)).toContain("handoff.md has not");
   });
 });
