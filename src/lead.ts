@@ -1194,10 +1194,11 @@ export class LeadDaemon {
     this.stopAppTokens?.();
     this.stopTicks?.();
     await this.lanes.idle();
-    // #309 (part 3): at a stop the handoff is written from the session (one model call over its last ~60k tokens).
+    // #309 (part 3): at a stop the handoff is written from the session (the last assistant messages, no model call: the
+    // quit path gives only a short grace).
     if (continuingEnabled(this.cfg.project, `lead:${this.lead.id}`)) {
       try {
-        const summary = await handoffAtStop({ dir: this.o.stateDir, model: this.resolve(this.lead.model), ...(this.o.streamFn ? { streamFn: this.o.streamFn } : {}), transcriptPath: this.memory.path(this.memory.transcriptPath("handoff-stop")), now: () => this.clock().getTime(), onCost: (c) => this.spend.add(c), ...(costFnFor(this.cfg.project) ? { costOf: costFnFor(this.cfg.project) } : {}), log: (m) => this.log(`lead ${this.lead.id}: ${m}`) });
+        const summary = handoffAtStop({ dir: this.o.stateDir });
         if (summary) await this.memory.rewrite("handoff.md", `# handoff — written at program stop ${this.clock().toISOString()}\n\n${summary}\n`);
       } catch (e) { this.log(`handoff at stop: ${(e as Error).message.slice(0, 120)}`); }
     }

@@ -200,26 +200,22 @@ export async function summarizeText(transcript: string, o: CompactDeps): Promise
 
 /**
  * #309 (part 3): at a program stop the handoff is written from the session, so a start that cannot read the session (or
- * reads it fresh) still has what the agent was doing. The last ~60,000 tokens of the session are summarised by one model
- * call; no session, nothing written.
+ * reads it fresh) still has what the agent was doing. This runs in the quit path (the process exits after a short grace),
+ * so it makes **no model call**: it writes the last few assistant messages of the session word for word.
  */
-export async function handoffAtStop(o: CompactDeps): Promise<string | undefined> {
+export function handoffAtStop(o: { dir: string }): string | undefined {
   const sess = readStoredSession(o.dir);
   if (!sess || !sess.messages.length) return undefined;
-  const tail: AgentMessage[] = [];
-  let kept = 0;
-  for (let i = sess.messages.length - 1; i >= 0; i--) {
-    const t = estimateTokens([sess.messages[i]]);
-    if (kept + t > 60_000) break;
-    kept += t;
-    tail.unshift(sess.messages[i]);
+  const texts: string[] = [];
+  for (let i = sess.messages.length - 1; i >= 0 && texts.length < 3; i--) {
+    const m = sess.messages[i] as { role?: string; content?: unknown };
+    if (m?.role !== "assistant") continue;
+    const content = m.content;
+    const text = (Array.isArray(content) ? content.filter((b: any) => b?.type === "text").map((b: any) => String(b.text ?? "")).join("\n") : String(content ?? "")).trim();
+    if (text) texts.unshift(text.slice(0, 1500));
   }
-  try {
-    return await summarizeText(transcriptOf(tail, 2000), o);
-  } catch (e) {
-    o.log?.(`handoff at stop failed: ${(e as Error).message.slice(0, 160)}`);
-    return undefined;
-  }
+  if (!texts.length) return undefined;
+  return `Last words of the session before the stop:\n\n${texts.join("\n\n---\n\n")}`;
 }
 
 /** The agents that keep a continuing session, from `[session] enabled = [...]` of the project. */

@@ -1095,11 +1095,10 @@ export class Daemon {
     // looked alive to launchd, so nothing ever restarted it (measured 2026-12-11, the morning after opencode-go ran out).
     // A stop waits a little and then goes; the run's partial state is on disk either way.
     await Promise.race([this.lanes.idle(), new Promise((r) => setTimeout(r, 10_000).unref?.())]);
-    // #309 (part 3): at a stop the handoff is written from the session (one model call over its last ~60k tokens).
+    // #309 (part 3): at a stop the handoff is written from the session (the last assistant messages, no model call).
     if (continuingEnabled(this.cfg.project, "superagent")) {
       try {
-        const runModel = resolveWithPlan(this.cfg.project.model, { ...this.cfg.project, ...(this.usableAgain.length ? { usableAgain: this.usableAgain } : {}) } as any, this.clock());
-        const summary = await handoffAtStop({ dir: this.o.stateDir, model: runModel, ...(this.o.streamFn ? { streamFn: this.o.streamFn } : {}), transcriptPath: this.memory.path(this.memory.transcriptPath("handoff-stop")), now: () => this.clock().getTime(), onCost: (c) => this.spend.add(c), ...(costFnFor(this.cfg.project) ? { costOf: costFnFor(this.cfg.project) } : {}), log: (m) => this.log(`superagent: ${m}`) });
+        const summary = handoffAtStop({ dir: this.o.stateDir });
         if (summary) await this.memory.rewrite("handoff.md", `# handoff — written at program stop ${this.clock().toISOString()}\n\n${summary}\n`);
       } catch (e) { this.log(`handoff at stop: ${(e as Error).message.slice(0, 120)}`); }
     }

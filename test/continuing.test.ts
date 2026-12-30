@@ -78,17 +78,17 @@ describe("compaction of a long session (#309)", () => {
 });
 
 describe("the handoff written at a program stop (#309, part 3)", () => {
-  it("summarises the tail of the stored session in one model call, and writes nothing without a session", async () => {
+  it("writes the last assistant messages of the stored session (no model call), and nothing without a session", async () => {
     const { handoffAtStop, writeStoredSession } = await import("../src/continuing.js");
-    const { faux, tmp } = await import("./helpers.js");
+    const { tmp } = await import("./helpers.js");
     const dir = tmp();
-    const none = await handoffAtStop({ dir, model: (await import("./helpers.js")).faux().reg.getModel(), transcriptPath: join(tmp(), "t.jsonl"), now: () => 1, log: () => {} });
-    expect(none).toBeUndefined();
-    writeStoredSession(dir, { v: 1, updatedAt: "2026-12-30T00:00:00Z", messages: [{ role: "user", content: "we were doing A, waiting for B", timestamp: 1 } as any] });
-    const f = faux();
-    f.reg.setResponses([f.say("STOP-SUMMARY")]);
-    const out = await handoffAtStop({ dir, model: f.reg.getModel(), transcriptPath: join(tmp(), "t.jsonl"), now: () => 1, log: () => {} });
-    expect(out).toContain("STOP-SUMMARY");
-    f.reg.unregister();
+    expect(handoffAtStop({ dir })).toBeUndefined();
+    writeStoredSession(dir, { v: 1, updatedAt: "2026-12-30T00:00:00Z", messages: [
+      { role: "user", content: "we were doing A, waiting for B", timestamp: 1 } as any,
+      { role: "assistant", content: [{ type: "thinking", thinking: "secret" }, { type: "text", text: "STOP-SUMMARY: B is still open" }], timestamp: 2 } as any,
+    ] });
+    const out = handoffAtStop({ dir });
+    expect(out).toContain("STOP-SUMMARY: B is still open");
+    expect(out).not.toContain("secret");
   });
 });
