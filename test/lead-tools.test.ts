@@ -33,7 +33,7 @@ function leadCtx(o: Partial<LeadContext> = {}): LeadContext & { posted: string[]
   const gh = new FakeGh();
   return {
     cfg, memory, ledger: new Ledger(memRoot), matrix: new FakeMatrix(), threadLog: new ThreadLog(tmp()), clock: systemClock, runId: "r1", thread: "$t", replyRoom: "!owner:x",
-    actor: "lead:demo", gh, reader: gh, repos: ["org/repo-a"], upstream: ["org/up"], scratchDir: tmp(),
+    actor: "lead:demo", gh, reader: gh, repos: ["org/repo-a"], upstream: ["org/up"], scratchDir: tmp(), stateDir: tmp(),
     workerPort: { list: async () => "w1\tclaude\trunning\tevo", tail: async () => "screen", kill: async () => "ended" },
     subagents: { start: async (a: { role: string }) => `sub-${a.role}` }, onOwnerReply: () => {}, posted: gh.posted, ledgerRoot: memRoot, memRoot, ...o,
   } as any;
@@ -432,6 +432,12 @@ describe("the steps view is a list, not a dump", () => {
     expect(JSON.stringify(list).length).toBeLessThan(500);
     const one = JSON.parse((await callTool(ctx, "task_query", { view: "steps", step: "p1.2" })).content[0].text);
     expect(one.notes).toHaveLength(3000);                             // the detail is asked for by id
+    // #308: several ids at once, compact records with the wait condition and no notes
+    const many = JSON.parse((await callTool(ctx, "task_query", { view: "steps", steps: ["p1.1", "p1.2"] })).content[0].text);
+    expect(many.map((s: any) => s.step)).toEqual(["p1.1", "p1.2"]);
+    expect(many[1].waiting).toEqual({ on: "the review", until: "2030-03-02T00:00:00Z" });
+    expect(JSON.stringify(many)).not.toContain("xxxx");
+    await expect(callTool(ctx, "task_query", { view: "steps", steps: ["p9.9"] })).rejects.toThrow(/no such step/);
   });
 });
 
@@ -2270,5 +2276,33 @@ describe("pr_merge checks the owner's approval for a configured repository/paths
     await expect(prMerge(b.ctx, { repo: "org/repo-a", number: 21 })).rejects.toThrow(/is not newer than the PR's head commit/);
     ownerSays(b.ctx, "merge #21", "2026-12-03T13:00:00Z");
     expect(text(await prMerge(b.ctx, { repo: "org/repo-a", number: 21 }))).toBe("merged");
+  });
+});
+
+describe("matrix_read returns only the messages this agent has not seen (#308)", () => {
+  it("a second read of the same thread has nothing new; all=true repeats it; a new message comes through", async () => {
+    const ctx = leadCtx({ stateDir: tmp() });
+    const msgs = [
+      { from: "agent", senderId: "@sa:x", eventId: "$m1", body: "first", timestampMs: 0 },
+      { from: "owner", senderId: "@owner:x", eventId: "$m2", body: "second", timestampMs: 1 },
+    ];
+    (ctx as any).threadLog = {
+      read: () => msgs,
+      find: (id: string) => msgs.find((m) => m.eventId === id),
+    };
+    const r1 = String((await callTool(ctx, "matrix_read", {})).content[0].text);
+    expect(r1).toContain("$m1");
+    expect(r1).toContain("$m2");
+    const r2 = String((await callTool(ctx, "matrix_read", {})).content[0].text);
+    expect(r2).toContain("no new messages");
+    const all = String((await callTool(ctx, "matrix_read", { all: true })).content[0].text);
+    expect(all).toContain("$m1");
+    msgs.push({ from: "owner", senderId: "@owner:x", eventId: "$m3", body: "third", timestampMs: 2 });
+    const r3 = String((await callTool(ctx, "matrix_read", {})).content[0].text);
+    expect(r3).toContain("$m3");
+    expect(r3).not.toContain("$m1");
+    // an explicit event read is still whole and marks it seen
+    const one = String((await callTool(ctx, "matrix_read", { event: "$m1" })).content[0].text);
+    expect(one).toContain("first");
   });
 });

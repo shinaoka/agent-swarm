@@ -136,14 +136,27 @@ function repoAllowed(ctx: ToolContext, repo: string, issueOnly = false): string 
 }
 
 /** What the tools every role shares need: nothing the ledger, the workers or GitHub writes would add. */
-type Shared = Pick<SharedContext, "cfg" | "memory" | "matrix" | "threadLog" | "clock" | "runId" | "thread"> & Partial<Pick<SharedContext, "dmRoom" | "schedules" | "workRoom" | "packages">>;
+type Shared = Pick<SharedContext, "cfg" | "memory" | "matrix" | "threadLog" | "clock" | "runId" | "thread"> & Partial<Pick<SharedContext, "dmRoom" | "schedules" | "workRoom" | "packages" | "stateDir">>;
 
 const matrixRead = (ctx: Shared) =>
-  mk("matrix_read", "Read messages the program has seen: a thread's (default: this run's thread) or a room's recent history (room \"owner\", \"sir\" or \"work\"), oldest first. Use it for what happened before the conversation in this run's context. At most 20 messages per call, each body cut at 600 characters; give `event` (an id from the marker) to read one message whole.",
+  mk("matrix_read", "Read messages the program has seen: a thread's (default: this run's thread) or a room's recent history (room \"owner\", \"sir\" or \"work\"), oldest first. Use it for what happened before the conversation in this run's context. Only messages this agent has not seen before are returned (seen ids are kept in its state dir); `all=true` returns the seen ones again. At most 20 messages per call, each body cut at 600 characters; give `event` (an id from the marker) to read one message whole.",
     Type.Object({
       event: opt(Type.String({ description: "read this message whole by its event id (the id the truncation marker names)" })),
-      room: opt(Type.String({ description: '"owner" (the owner\'s conversation), "sir" (the shared room) or "work" (a lead\'s work room; name the lead)' })), lead: opt(Type.String({ description: "the lead whose work room to read (with room \"work\")" })), thread: opt(Type.String({ description: "thread root event id" })), limit: opt(Type.Integer()) }),
+      room: opt(Type.String({ description: '"owner" (the owner\'s conversation), "sir" (the shared room) or "work" (a lead\'s work room; name the lead)' })), lead: opt(Type.String({ description: "the lead whose work room to read (with room \"work\")" })), thread: opt(Type.String({ description: "thread root event id" })), limit: opt(Type.Integer()),
+      all: opt(Type.Boolean({ description: "include messages this agent has already seen (default: only unseen ones)" })) }),
     (a) => {
+      // #308: the agent's first look at a message is the one that costs; the same history is not returned again. The ids
+      // are kept in the state dir (last 5000); `all=true` asks for the seen ones again.
+      const seenFile = ctx.stateDir ? join(ctx.stateDir, "matrix-read-seen.json") : undefined;
+      const seen = new Set<string>((() => { try { return JSON.parse(readFileSync(seenFile!, "utf8")) as string[]; } catch { return []; } })());
+      const remember = (ids: string[]) => {
+        if (!seenFile) return;
+        for (const id of ids) seen.add(id);
+        try { writeFileSync(seenFile, JSON.stringify([...seen].slice(-5000))); } catch { /* best effort */ }
+      };
+      const unseen = <T extends { eventId: string }>(msgs: T[]): T[] => a.all ? msgs : msgs.filter((m) => !seen.has(m.eventId));
+      const show = <T extends { eventId: string }>(msgs: T[], lines: (xs: T[]) => string) => { remember(msgs.map((m) => m.eventId)); return lines(msgs); };
+      const none = "(no new messages: this agent has seen everything here; matrix_read all=true returns the seen ones)";
       // A body is cut at 600 characters with its event id: the whole text is one `matrix_read event=…` away, and the 1.87M
       // characters this tool returned in two hours were mostly message bodies nobody needed in full (#128).
       const line = (e: { from: string; senderId: string; eventId: string; body: string }) => {
@@ -153,19 +166,27 @@ const matrixRead = (ctx: Shared) =>
       if (a.event) {
         const one = ctx.threadLog.find(a.event);
         if (!one) throw new Error(`no message with event id ${a.event} in this agent's transcripts`);
+        remember([one.eventId]);
         return `[${one.from} ${one.senderId} ${one.eventId}] ${one.body}`;
       }
       const want = Math.max(1, Math.min(a.limit ?? 20, 20));
+      const pick = <T extends { eventId: string }>(all: T[]): T[] => unseen(all).slice(-want);
       if (a.room) {
         const m = ctx.cfg.project.matrix;
         const room = a.room === "sir" ? m.ownerRoom : a.room === "work" ? workRoomFor(ctx.cfg, a.lead) : (ctx.dmRoom ?? m.ownerRoom);
-        const msgs = ctx.threadLog.read(`room:${room}`, undefined, want);
-        const out = msgs.length ? msgs.map(line).join("\n") : "(no messages: this room's history is not kept for this agent, or nothing was said yet)";
-        return cap(out, 8_000);
+        // read a wide window, then keep the most recent unseen ones (an older unseen message comes up on a later call)
+        const all = ctx.threadLog.read(`room:${room}`, undefined, Math.max(want * 10, 200));
+        if (!all.length) return "(no messages: this room's history is not kept for this agent, or nothing was said yet)";
+        const msgs = pick(all);
+        if (!msgs.length) return none;
+        return cap(show(msgs, (xs: any[]) => xs.map(line).join("\n")), 8_000);
       }
       const root = a.thread ?? ctx.thread;
       if (!root) throw new Error("no thread or room given and this run has none");
-      return ctx.threadLog.read(root, undefined, want).map(line).join("\n") || "(no messages)";
+      const all = ctx.threadLog.read(root, undefined, Math.max(want * 10, 200));
+      const msgs = pick(all);
+      if (!msgs.length) return all.length ? none : "(no messages)";
+      return show(msgs, (xs: any[]) => xs.map(line).join("\n"));
     });
 
 /**
@@ -2451,7 +2472,7 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
         return `${s.id} is done (the owner confirmed in ${a.event_id})`;
       }),
     mk("task_query", "Read the ledger. view: plans | steps | ball | needs_owner | history | instructions | leads. State and ball are derived by the program from the handles; `ball` lists who must act next on every open step. `leads` (superagent) lists the open steps of each lead's ledger, read-only. `flows` lists every wait that crosses two ledgers (who waits for whose step, who has the ball, how long). `graph` is the dependency graph as Mermaid (who waits for whom, and each step's state).",
-      Type.Object({ view: Type.Union(TASK_QUERY_VIEWS.map((v) => Type.Literal(v))), plan: opt(Type.String()), state: opt(Type.String()), step: opt(Type.String()), lead: opt(Type.String()) }),
+      Type.Object({ view: Type.Union(TASK_QUERY_VIEWS.map((v) => Type.Literal(v))), plan: opt(Type.String()), state: opt(Type.String()), step: opt(Type.String()), steps: opt(Type.Array(Type.String(), { description: "view=steps: several step ids at once (compact records: id, title, state, ball, owner, the wait condition)" })), lead: opt(Type.String()) }),
       (a) => {
         const shown = (l: LedgerView, s: Step) => { const d = l.derive(s); return { ...s, state: d.state, stored: s.state, ball: d.ball, why: d.why }; };
         const isOpen = (s: Step) => s.state !== "done" && s.state !== "dropped";
@@ -2466,6 +2487,15 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
             }).join("\n"));
           }
           case "steps": {
+            // #308: several ids in one call; compact records (no notes/history: those are one `step=<id>` away).
+            if (a.steps?.length) {
+              return text(a.steps.map((id) => {
+                const s = ledger.step(id);
+                if (!s) throw new Error(`no such step: ${id}`);
+                const d = ledger.derive(s);
+                return { step: s.id, title: s.title.length > 100 ? `${s.title.slice(0, 100)}…` : s.title, state: d.state, ball: d.ball, owner: s.owner, ...(s.after.length ? { after: s.after } : {}), done_when: s.done_when, ...(s.waiting ? { waiting: s.waiting } : {}), ...(s.parked ? { parked: s.parked } : {}), ...(s.question ? { question: s.question } : {}) };
+              }));
+            }
             // A list is a list: id, title, state, ball and owner. The notes of every step are what made this view 137k
             // characters on average (314 MB in one day for one lead, 78M tokens). One step's detail is asked for by id.
             if (a.step) {

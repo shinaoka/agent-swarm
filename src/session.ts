@@ -240,7 +240,7 @@ export function makeRunFn(d: SessionDeps): (lane: string, first: InboundItem[], 
       cfg, memory: d.memory, ledger: d.ledger, gh: d.gh, packages: d.packages, matrix: d.matrix, threadLog: d.threadLog, subagents: d.subagents,
       workers: d.workers, requests: d.requests, wakeDispatch: d.wakeDispatch, dispatchState: d.dispatchState, clock: d.clock,
       // The promise guard: a message that only announces a check is refused while the run has called no tool (#2026-12-09).
-      toolCalls: () => toolCalls, runId: id, thread, lane, scratchDir, replyRoom: first.find((i) => i.dm)?.roomId, dmRoom: first.find((i) => i.dm)?.roomId, colleagueThread: first.some((i) => i.kind === "other" || i.kind === "ask"), wokenRoom: first.find((i) => i.roomId)?.roomId, inThread: first.some((i) => i.thread !== undefined && i.thread !== i.eventId), schedules: d.schedules, guard: d.guard, onOwnerReply: () => { acked = true; ownerSends++; }, onOwnerAck: () => { acked = true; },
+      stateDir: d.stateDir, toolCalls: () => toolCalls, runId: id, thread, lane, scratchDir, replyRoom: first.find((i) => i.dm)?.roomId, dmRoom: first.find((i) => i.dm)?.roomId, colleagueThread: first.some((i) => i.kind === "other" || i.kind === "ask"), wokenRoom: first.find((i) => i.roomId)?.roomId, inThread: first.some((i) => i.thread !== undefined && i.thread !== i.eventId), schedules: d.schedules, guard: d.guard, onOwnerReply: () => { acked = true; ownerSends++; }, onOwnerAck: () => { acked = true; },
     });
     const started = d.clock();
     // #180: the dispatch-lane run must leave an answer for every request it leaves open. Remember what was open when it

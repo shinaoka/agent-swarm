@@ -41,6 +41,8 @@ export interface SharedContext {
   /** The lead's work room, when the context is a lead's (the schedule tools tell the owner there). */
   workRoom?: string;
   memory: Memory;
+  /** #308: the agent's state directory (where the matrix_read seen ids are kept). */
+  stateDir?: string;
   matrix: MatrixPort;
   threadLog: ThreadLog;
   clock: Clock;
