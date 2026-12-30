@@ -928,6 +928,7 @@ const workerRequest = (ctx: LeadContext) =>
         } catch { /* the new request still goes out; the superagent refuses a duplicate by its id */ }
       }
       const live = stepKeys.length === 1 ? ctx.ledger.step(stepKeys[0])?.handle?.worker : undefined;
+      let priorReport = "";
       if (live) {
         // A binding is only good while the worker is alive **and still carrying this step**: a worker whose turn ended, or
         // which was re-pointed, leaves a stale name that made a step unstaffable (#45). The binding is dropped here and the
@@ -939,6 +940,17 @@ const workerRequest = (ctx: LeadContext) =>
         if (carrying) {
           return text({ requested: undefined, duplicate: true, note: `worker ${live} already serves this step (${rec?.kind ?? "kind unknown"}, ${rec?.state ?? "state unknown"}, step ${rec?.step ?? "?"}): follow it; do not start another.` });
         }
+        // #321: before the same work is requested again, the worker's last message in this lead's work room is handed over:
+        // a review verdict that arrived (or was skipped) must not be asked for a second time because "the worker ended
+        // without a verdict".
+        try {
+          const said = ctx.threadLog.all(0, 400).filter((e) => String(e.senderId ?? "").startsWith(`@${live}:`));
+          const last = said[said.length - 1];
+          if (last) {
+            const root = last.root.startsWith("room:") ? (last.thread ?? last.eventId) : last.root;
+            priorReport = `Before asking again: worker ${live} already wrote in your work room (thread ${root}, ${new Date(last.timestampMs).toISOString()}): "${String(last.body ?? "").replace(/\s+/g, " ").slice(0, 500)}" — if that is the report or verdict you are waiting for, use it instead of requesting the same work again.`;
+          }
+        } catch { /* the thread log is unreadable: the request goes on */ }
         ctx.ledger.detachWorker(stepKeys[0], `${live} was no longer serving it (${rec ? `${rec.state}, step ${rec.step ?? "?"}` : "it had ended"})`, ctx.actor);
       }
       const same = ctx.ledger.workerRequests().find((r) => !r.outcome && r.kind === a.kind && r.repo === a.repo && r.step === stepKey && r.priority === priority && r.brief === a.brief);
@@ -980,7 +992,7 @@ const workerRequest = (ctx: LeadContext) =>
         throw new Error(`the request was not delivered (${lastError.slice(0, 200)}): it is recorded in your ledger as ${local}, but the superagent has not seen it. This is a Matrix write failure, not a refusal; retry worker_request once the homeserver writes again (the dispatch lane answers requests it can read), or hand the work over another way.`);
       }
       ctx.ledger.recordWorkerRequest({ id: eventId, kind: a.kind, ...(a.model ? { model: a.model } : {}), repo: a.repo, step: stepKey, priority, brief: a.brief, ...(details ? { details } : {}) } as any, ctx.actor);
-      return text({ requested: eventId, priority, note: "posted in your work room; the answer comes there, in this request's thread" });
+      return text({ requested: eventId, priority, note: `posted in your work room; the answer comes there, in this request's thread${priorReport ? ` ${priorReport}` : ""}` });
     });
 
 /** Withdraw a request: posted in the work room, closed by the superagent's program, answered there without a model run. */

@@ -2306,3 +2306,18 @@ describe("matrix_read returns only the messages this agent has not seen (#308)",
     expect(one).toContain("first");
   });
 });
+
+describe("re-requesting a step hands over the previous worker's last message (#321)", () => {
+  it("includes the worker's report from the lead's work room when the old worker is gone", async () => {
+    const ctx = leadCtx({ workerRecords: async () => [{ name: "evo-w9", kind: "pi-deepseek", state: "ended", machine: "evo", step: "p1.1" }] } as any);
+    ctx.ledger.createPlan({ title: "p", steps: [{ title: "review PR", kind: "job", handle: { worker: "evo-w9" }, done_when: { type: "owner_confirms" } }] }, "lead:demo");
+    const msg = { eventId: "$w1", senderId: "@evo-w9:swarm.shinaoka", timestampMs: 1000, body: "Verdict: APPROVE at head abcdef1", from: "other" as const, thread: "$T" };
+    ctx.threadLog.add("$T", msg);
+    ctx.threadLog.add("room:!work:x", msg);
+    const r = await callTool(ctx, "worker_request", { kind: "pi-deepseek", repo: "org/repo-a", step: "p1.1", brief: "Review only: independent review of PR #21 at head abcdef1; verdict to the job thread, no GitHub writes." });
+    const out = String(r.content[0].text);
+    expect(out).toContain("Verdict: APPROVE");
+    expect(out).toContain("worker evo-w9 already wrote");
+    expect(ctx.ledger.step("p1.1")!.handle?.worker).toBeUndefined(); // the stale binding was dropped
+  });
+});

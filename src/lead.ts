@@ -80,6 +80,18 @@ export function assertOwnMemory(memoryDir: string, superagentDirs: string[], lea
   }
 }
 
+/**
+ * #321: the project with the lead's own overlay — its Matrix account, its work room, its budget — over the project's. The
+ * constructor and the configuration reload use this one function, so a reload cannot drop the lead's work room (the lead
+ * then went deaf in its own room while `identity()` reported a change at every reload).
+ */
+export function leadProject(base: LoadedConfig, lead: LeadConfig): LoadedConfig["project"] {
+  const project = { ...base.project, budget: leadBudget(base.project, lead.id) };
+  const acct = lead.accountId ?? leadUserId(base.project, lead);
+  const matrix = { ...project.matrix, ...(acct ? { accountId: acct } : {}), ...(lead.workRoom ? { workRoom: lead.workRoom } : {}) };
+  return { ...project, matrix };
+}
+
 /** Mark a (checked) directory as this lead's, creating it if it is new. */
 export function claimMemory(memoryDir: string, lead: string): void {
   ensureDir(memoryDir);
@@ -297,11 +309,8 @@ export class LeadDaemon {
     this.lead = loadLead(o.configDir, o.lead, base.project);
     // A lead may run as its own Matrix account; everything that signs its messages reads it from the project's block.
     // Its budget is its own: the global values with `[budget.lead.<id>]` on top.
-    const project = { ...base.project, budget: leadBudget(base.project, this.lead.id) };
-    const acct = this.lead.accountId ?? leadUserId(base.project, this.lead);
-    // Its work room is its own (`work_room` of its file), not the project's.
-    const matrix = { ...project.matrix, ...(acct ? { accountId: acct } : {}), ...(this.lead.workRoom ? { workRoom: this.lead.workRoom } : {}) };
-    this.cfg = { ...base, project: { ...project, matrix } };
+    // #321: its budget, its Matrix account and its own work room (`work_room` of its file) — one overlay, also used on reload.
+    this.cfg = { ...base, project: leadProject(base, this.lead) };
     // Before anything is created or opened: a refused start leaves the superagent's memory untouched.
     assertOwnMemory(o.memoryDir, [...(o.superagentMemory ?? []), join(dirname(resolve(o.configDir)), `${this.cfg.project.name}-memory`)], o.lead);
     claimMemory(o.memoryDir, o.lead);
@@ -718,20 +727,22 @@ export class LeadDaemon {
       const next = loadConfig(this.o.configDir);
       if (next.fingerprint === this.fingerprint) return;
       this.fingerprint = next.fingerprint;
-      // The lead's own budget: the global values with [budget.lead.<id>] on top (the same derivation as in the constructor).
-      const budget = leadBudget(next.project, this.lead.id);
       // #284: the whole project comes over, not only schedules and budget: `[merge.review]`, `implementation_kinds`,
       // `not_for_implementation` and the rest are read by the tools at call time, and a lead that keeps the copy it started with
       // applies a rule the configuration no longer has (it asked the owner for an exception the file already gave).
+      // #321: the lead's own overlay (budget, account, work room) is applied here too — without it the lead lost its work
+      // room at every reload and silently skipped its workers' messages — and identity() compares like with like.
+      const project = leadProject(next, this.lead);
       const identity = (p: typeof next.project) => JSON.stringify({
-        rooms: [p.matrix.ownerRoom, p.matrix.accountId, p.matrix.appservice?.userId, p.matrix.appservice?.listen],
+        rooms: [p.matrix.ownerRoom, p.matrix.accountId, p.matrix.workRoom, p.matrix.appservice?.userId, p.matrix.appservice?.listen],
         name: p.name, timezone: p.timezone,
       });
-      const moves = identity(next.project) !== identity(this.cfg.project);
+      const moves = identity(project) !== identity(this.cfg.project);
       Object.assign(this.cfg, { schedules: next.schedules, subagents: next.subagents, leads: next.leads });
-      this.cfg.project = { ...next.project, budget };
+      this.cfg.project = project;
       for (const p of scheduleProblems(next)) this.log(`ERROR ${p}`);
       this.applyJobs();
+      const budget = project.budget;
       this.log(`configuration changed (rules ${next.rulesHash.slice(0, 12)}): project, schedules and budget reloaded; daily cap $${budget.dailyCost.toFixed(2)}${moves ? " — restart needed: the rooms, the account or the timezone changed" : ""}`);
     } catch (e) { this.log(`configuration not reloaded: ${(e as Error).message}`); }
   }
@@ -759,7 +770,12 @@ export class LeadDaemon {
       // A room of two (a DM with the owner, or a room with the superagent): the other member's message wakes it, mention
       // or not; anyone not on the list does not.
       const dm = m.kind === "dm";
-      if (!m.eventId || m.kind === "invite" || (!dm && ![matrix.ownerRoom, matrix.workRoom].includes(m.roomId)) || this.cursors.value.handled.includes(m.eventId)) return this.finish(entry);
+      if (!m.eventId || m.kind === "invite" || (!dm && ![matrix.ownerRoom, matrix.workRoom].includes(m.roomId)) || this.cursors.value.handled.includes(m.eventId)) {
+        // #321: a message of a room this lead does not serve is logged, not skipped in silence (a reload that lost the
+        // work room dropped 46 worker messages without a line).
+        if (m.eventId && !dm && ![matrix.ownerRoom, matrix.workRoom].includes(m.roomId)) this.log(`skipped ${m.eventId} from ${m.senderId}: room ${m.roomId} is neither the owner's room (${matrix.ownerRoom}) nor the lead's work room (${matrix.workRoom})`);
+        return this.finish(entry);
+      }
       if (!this.mayWake(m.senderId, m.roomId)) { this.log(`dropped ${m.eventId} from ${m.senderId}: not on the list`); return this.finish(entry); }
       const msg = await this.o.matrix.getMessage(m.roomId, m.eventId);
       if (msg.body === null) return this.finish(entry);

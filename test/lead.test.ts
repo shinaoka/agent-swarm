@@ -37,13 +37,13 @@ function snapshot(root: string, rel = ""): Record<string, string> {
   return out;
 }
 
-function boot(f: ReturnType<typeof faux>, o: { memoryDir?: string; superagentMemory?: string[]; gh?: FakeGh; clock?: () => Date; configDir?: string; workers?: { leadWorkers(): Promise<string> }; projectStateDir?: string; stateDir?: string } = {}) {
+function boot(f: ReturnType<typeof faux>, o: { memoryDir?: string; superagentMemory?: string[]; gh?: FakeGh; clock?: () => Date; configDir?: string; workers?: { leadWorkers(): Promise<string> }; projectStateDir?: string; stateDir?: string; log?: (m: string) => void } = {}) {
   const matrix = new FakeMatrix();
   const memoryDir = o.memoryDir ?? tmp();
   const d = new LeadDaemon({
     configDir: o.configDir ?? configWithLead(), lead: "demo", memoryDir, stateDir: o.stateDir ?? tmp(), superagentMemory: o.superagentMemory, matrix,
     ...(o.projectStateDir ? { projectStateDir: o.projectStateDir } : {}),
-    gh: o.gh ?? new FakeGh(), resolveModel: () => f.reg.getModel(), log: () => {}, clock: o.clock, ...(o.workers ? { workers: o.workers } : {}),
+    gh: o.gh ?? new FakeGh(), resolveModel: () => f.reg.getModel(), log: o.log ?? (() => {}), clock: o.clock, ...(o.workers ? { workers: o.workers } : {}),
   });
   return { d, matrix, memoryDir };
 }
@@ -901,5 +901,45 @@ describe("an agent with a continuing session writes its handoff only at a compac
   it("does not nudge the handoff in a run of a session agent, and does without a session", async () => {
     expect(await runWithOldHandoff(true)).not.toContain("handoff.md has not");
     expect(await runWithOldHandoff(false)).toContain("handoff.md has not");
+  });
+});
+
+describe("a configuration reload keeps the lead's own work room (#321)", () => {
+  const dirWithWorkRoom = () => {
+    const dir = configWithLead();
+    writeFileSync(join(dir, "leads", "demo.toml"), `${LEAD_TOML}work_room = "!lead:x"\n`);
+    return dir;
+  };
+  it("the overlay survives a reload, identity() does not report a move, and a worker's message still starts a run", async () => {
+    const f = faux();
+    const dir = dirWithWorkRoom();
+    const logs: string[] = [];
+    const { d, matrix } = boot(f, { configDir: dir, log: (m) => logs.push(m) });
+    expect(d.cfg.project.matrix.workRoom).toBe("!lead:x");
+    // a rules-only change reloads the project
+    writeFileSync(join(dir, "rules", "r.md"), "R1. Be brief.\nR2. Reloaded.\n");
+    (d as any).reloadSchedules();
+    expect(d.cfg.project.matrix.workRoom).toBe("!lead:x");
+    expect(logs.some((l) => l.includes("configuration changed"))).toBe(true);
+    expect(logs.some((l) => l.includes("restart needed"))).toBe(false);
+    // a worker's message in the lead's own work room still wakes it and is kept in the thread log
+    let seen = "";
+    router(f, { parent: [(ctx: any) => { seen = JSON.stringify(ctx.messages); return f.say("ok"); }, f.say("ok")] });
+    await d.handleMention(matrix.incoming("$w1", "Verdict: APPROVE 0123456789abcdef0123456789abcdef01234567", { sender: "@worker1:x", room: "!lead:x" }));
+    await d.lanes.idle();
+    expect(seen).toContain("Verdict: APPROVE");
+    expect((d as any).threadLog.read("room:!lead:x").some((e: any) => e.eventId === "$w1")).toBe(true);
+    f.reg.unregister();
+  });
+
+  it("a message of a room that is not the lead's is logged when skipped", async () => {
+    const f = faux();
+    const dir = dirWithWorkRoom();
+    const logs: string[] = [];
+    const { d, matrix } = boot(f, { configDir: dir, log: (m) => logs.push(m) });
+    // the project's work room is !work:x; this lead's own is !lead:x
+    await d.handleMention(matrix.incoming("$x1", "hello", { sender: "@worker1:x", room: "!work:x" }));
+    expect(logs.some((l) => l.includes("skipped $x1") && l.includes("neither the owner's room") && l.includes("!lead:x"))).toBe(true);
+    f.reg.unregister();
   });
 });
