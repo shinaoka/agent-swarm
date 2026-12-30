@@ -13,7 +13,7 @@ import { World, workerAliveFrom } from "./ledger/checks.js";
 import { goneRequestWaits, StallDeduper, stallCheck } from "./ledger/stall.js";
 import { readQueueSnapshot } from "./queue-snapshot.js";
 import { stepsByIssue } from "./ledger/waiting.js";
-import { compactIfNeeded, continuingEnabled, deltaContext, readStoredSession, snapshotOf, stripThinking, writeStoredSession } from "./continuing.js";
+import { compactIfNeeded, continuingEnabled, deltaContext, handoffAtStop, readStoredSession, snapshotOf, stripThinking, writeStoredSession } from "./continuing.js";
 import { Scheduler } from "./scheduler.js";
 import { loadKinds } from "./ledger/kinds.js";
 import { Ledger, ownerMessageAboutStep } from "./ledger/ledger.js";
@@ -1194,6 +1194,13 @@ export class LeadDaemon {
     this.stopAppTokens?.();
     this.stopTicks?.();
     await this.lanes.idle();
+    // #309 (part 3): at a stop the handoff is written from the session (one model call over its last ~60k tokens).
+    if (continuingEnabled(this.cfg.project, `lead:${this.lead.id}`)) {
+      try {
+        const summary = await handoffAtStop({ dir: this.o.stateDir, model: this.resolve(this.lead.model), ...(this.o.streamFn ? { streamFn: this.o.streamFn } : {}), transcriptPath: this.memory.path(this.memory.transcriptPath("handoff-stop")), now: () => this.clock().getTime(), onCost: (c) => this.spend.add(c), ...(costFnFor(this.cfg.project) ? { costOf: costFnFor(this.cfg.project) } : {}), log: (m) => this.log(`lead ${this.lead.id}: ${m}`) });
+        if (summary) await this.memory.rewrite("handoff.md", `# handoff — written at program stop ${this.clock().toISOString()}\n\n${summary}\n`);
+      } catch (e) { this.log(`handoff at stop: ${(e as Error).message.slice(0, 120)}`); }
+    }
     await this.memory.commit("stop");
   }
 }

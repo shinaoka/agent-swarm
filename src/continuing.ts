@@ -164,14 +164,7 @@ export async function compactIfNeeded(o: CompactDeps & { messages: AgentMessage[
   const transcript = transcriptOf(older, 4000);
   let summary = "";
   try {
-    const outcome: RunOutcome = await executeRun({
-      id: `compact-${o.now()}`, model: o.model, systemPrompt: SUMMARY_PROMPT, tools: [],
-      context: `Summarise this session transcript:\n\n${transcript}`, first: [], inbox: new Inbox(), idleMs: 0,
-      budget: { toolCalls: 0, toolMs: 1000 }, requireAck: false, acked: () => true, handoverFraction: 0.99, maxTurns: 1,
-      transcriptPath: o.transcriptPath, ...(o.streamFn ? { streamFn: o.streamFn } : {}), ...(o.onCost ? { onCost: o.onCost } : {}),
-      ...(o.costOf ? { costOf: o.costOf } : {}), now: o.now,
-    });
-    summary = (outcome.finalText ?? "").trim();
+    summary = (await summarizeText(transcript, o)) ?? "";
   } catch (e) {
     o.log?.(`session compaction failed: ${(e as Error).message.slice(0, 160)}`);
     return { messages: o.messages, compacted: false };
@@ -190,6 +183,43 @@ export async function compactIfNeeded(o: CompactDeps & { messages: AgentMessage[
   // #309 (part 3): the handoff is written here, from the summary, and not by every run.
   try { o.writeHandoff?.(`# handoff — written at the session compaction of ${new Date(o.now()).toISOString()}\n\n${summary}\n`); } catch (e) { o.log?.(`the handoff could not be written at compaction: ${(e as Error).message.slice(0, 120)}`); }
   return { messages: [msg, ...tail], compacted: true };
+}
+
+/** One model call: the session transcript in, the summary out (shared by compaction and the stop-time handoff). */
+export async function summarizeText(transcript: string, o: CompactDeps): Promise<string | undefined> {
+  const outcome: RunOutcome = await executeRun({
+    id: `compact-${o.now()}`, model: o.model, systemPrompt: SUMMARY_PROMPT, tools: [],
+    context: `Summarise this session transcript:\n\n${transcript}`, first: [], inbox: new Inbox(), idleMs: 0,
+    budget: { toolCalls: 0, toolMs: 1000 }, requireAck: false, acked: () => true, handoverFraction: 0.99, maxTurns: 1,
+    transcriptPath: o.transcriptPath, ...(o.streamFn ? { streamFn: o.streamFn } : {}), ...(o.onCost ? { onCost: o.onCost } : {}),
+    ...(o.costOf ? { costOf: o.costOf } : {}), now: o.now,
+  });
+  const text = (outcome.finalText ?? "").trim();
+  return text || undefined;
+}
+
+/**
+ * #309 (part 3): at a program stop the handoff is written from the session, so a start that cannot read the session (or
+ * reads it fresh) still has what the agent was doing. The last ~60,000 tokens of the session are summarised by one model
+ * call; no session, nothing written.
+ */
+export async function handoffAtStop(o: CompactDeps): Promise<string | undefined> {
+  const sess = readStoredSession(o.dir);
+  if (!sess || !sess.messages.length) return undefined;
+  const tail: AgentMessage[] = [];
+  let kept = 0;
+  for (let i = sess.messages.length - 1; i >= 0; i--) {
+    const t = estimateTokens([sess.messages[i]]);
+    if (kept + t > 60_000) break;
+    kept += t;
+    tail.unshift(sess.messages[i]);
+  }
+  try {
+    return await summarizeText(transcriptOf(tail, 2000), o);
+  } catch (e) {
+    o.log?.(`handoff at stop failed: ${(e as Error).message.slice(0, 160)}`);
+    return undefined;
+  }
 }
 
 /** The agents that keep a continuing session, from `[session] enabled = [...]` of the project. */
