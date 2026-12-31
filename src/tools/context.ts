@@ -86,7 +86,7 @@ export type LeadGithub = Pick<GithubApi, "contributorClass" | "pr" | "issue" | "
 export function leadGithub(gh: GithubApi & GithubReader & GithubWriter & GithubMerger): LeadGithub {
   return {
     pr: (r, n) => gh.pr(r, n),
-    issue: (r, n) => gh.issue(r, n),
+    issue: (r, n, options) => gh.issue(r, n, options),
     listOpen: (r) => gh.listOpen(r),
     comment: (r, n, b) => gh.comment(r, n, b),
     addLabel: (r, n, l) => gh.addLabel(r, n, l),

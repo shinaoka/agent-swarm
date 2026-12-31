@@ -259,6 +259,11 @@ or remove the schedule files from the copy.
 offers and which does not exist for repositories owned by a user. With no list, the repository owner
 (`gh api repos/<repo> --jq .owner.login`, read once per repository per patrol) is the only member.
 
+Before asking a reporter to take an issue, check the linked PRs in `gh action=issue`. It shows up to 20 PRs linked
+by GitHub, including drafts and closed PRs, with each author's login and the state of the PR. If the lookup fails,
+the links are marked `unknown`. Routine issue checks in the ledger still use only REST. `github-patrol` shows `closes=`
+on PRs and `linked_prs=` on issues from the same repository using the open list it already reads.
+
 To keep it running: `deploy/superagent.plist` (launchd) or `deploy/superagent.service` (systemd). They only
 restart the program; every scheduled job is in the program's own scheduler.
 

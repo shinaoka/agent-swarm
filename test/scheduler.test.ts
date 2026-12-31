@@ -4,6 +4,7 @@ import { Memory } from "../src/memory.js";
 import { JsonState, JobData } from "../src/state.js";
 import { githubPatrol, isMember } from "../src/gates/patrol.js";
 import { FakeGh, issue, pr, tmp } from "./helpers.js";
+import { lineDiff } from "../src/util.js";
 
 function setup(outputs: Array<{ code: number; out: string }>) {
   let now = new Date("2026-03-01T10:00:00Z");
@@ -73,6 +74,22 @@ describe("scheduler and gates", () => {
 });
 
 describe("github-patrol", () => {
+  it("reports closing links from the open list even when only the link changed", async () => {
+    const gh = new FakeGh();
+    gh.prs.set(10, pr({ number: 10, author: "reporter" }));
+    gh.issues.set(9, issue({ number: 9, author: "reporter" }));
+    const patrol = () => githubPatrol(["--repos", "org/repo"], gh);
+    const before = await patrol();
+    gh.prs.get(10)!.closes = ["org/repo#9"];
+    const after = await patrol();
+    expect(after).not.toBe(before);
+    expect(after).toMatch(/PR org\/repo#10 .*closes=org\/repo#9/);
+    // A new label or comment wakes the lead with just the changed issue line.
+    gh.issues.get(9)!.comments++;
+    const delta = lineDiff(after, await patrol());
+    expect(delta).toMatch(/\+ ISSUE org\/repo#9 .*linked_prs=org\/repo#10/);
+  });
+
   it("prints a stable, time-free list and marks outsiders", async () => {
     const gh = new FakeGh();
     gh.prs.set(5, pr({ number: 5, title: "Fix", author: "ext", labels: ["b", "a"], comments: 2 }));

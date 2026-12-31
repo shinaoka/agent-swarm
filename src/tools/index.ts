@@ -9,7 +9,7 @@ import { workRoomFor } from "../config.js";
 import { dateOf, ensureDir } from "../util.js";
 import { DoneWhen, Step } from "../ledger/types.js";
 import { stepKey as keyOfStep } from "../ledger/ledger.js";
-import { GithubApi, checkTag } from "../github.js";
+import { GithubApi, checkTag, formatCloses, type IssueMeta, type PrMeta } from "../github.js";
 import { LedgerError, LedgerView } from "../ledger/ledger.js";
 import { cycleThrough } from "../ledger/flows.js";
 import { canonicalProvider, providerOfKind, reviewProviders } from "../review-rule.js";
@@ -76,30 +76,34 @@ const clipBody = (t: string, n = 2000) => (t.length > n ? `${t.slice(0, n)}\n…
 const oneLine = (t: string) => String(t ?? "").replace(/\s+/g, " ").trim();
 
 /** `pr`: what a run acts on, in one block. The body is the worker's write-up and is left out unless asked for (#125). */
-function compactPr(p: { number: number; state?: string; draft?: boolean; headSha?: string; checks?: string; reviewDecision?: string; labels?: string[]; mergeable?: string; updated?: string; author?: string; body?: string }, withBody = false): string {
+function compactPr(p: PrMeta, withBody = false): string {
   return [
-    `#${p.number} ${p.state ?? "open"}${p.draft ? " draft" : ""} head ${String(p.headSha ?? "").slice(0, 8)} checks ${p.checks ?? "?"} review ${p.reviewDecision || "-"} mergeable ${p.mergeable ?? "?"} by ${p.author ?? "?"} updated ${p.updated ?? "?"}`,
+    `#${p.number} ${p.state ?? "open"}${p.draft ? " draft" : ""} head ${String(p.headSha ?? "").slice(0, 8)} checks ${p.checks ?? "?"} review ${p.reviewDecision || "-"} mergeable ${p.mergeable ?? "?"} by ${p.author ?? "?"} updated ${p.updatedAt ?? "?"}${formatCloses(p)}`,
     `labels: ${(p.labels ?? []).join(", ") || "-"}`,
     ...(withBody && p.body ? [clipBody(p.body)] : []),
   ].join("\n");
 }
 
 /** `issue`: the header line, and the body clipped unless the whole text was asked for. */
-function compactIssue(i: { number: number; title: string; state?: string; labels?: string[]; author?: string; updated?: string; body?: string; url?: string }, full = false): string {
+function compactIssue(i: IssueMeta, full = false): string {
+  const links = Array.isArray(i.linkedPrs)
+    ? i.linkedPrs.map((p) => `${p.ref} ${p.state}${p.draft ? " draft" : ""} by ${p.author}`).join(", ") || "none"
+    : "unknown";
   return [
-    `#${i.number} ${i.title} (${i.state ?? "open"}, by ${i.author ?? "?"}, updated ${i.updated ?? "?"})${i.url ? ` ${i.url}` : ""}`,
+    `#${i.number} ${i.title} (${i.state ?? "open"}, by ${i.author ?? "?"}, updated ${i.updatedAt ?? "?"})${i.url ? ` ${i.url}` : ""}`,
     `labels: ${(i.labels ?? []).join(", ") || "-"}`,
+    ...(i.isPullRequest ? [] : [`linked PRs: ${links}${i.moreLinkedPrs ? " (more not shown)" : ""}`]),
     ...(i.body ? [full ? i.body : clipBody(i.body)] : []),
   ].join("\n");
 }
 
 /** `open`: one line per item, `limit` of them, and how many there are in all. No bodies. */
-function compactOpen(o: { prs?: Array<{ number: number; title: string; draft?: boolean; checks?: string; updated?: string; author?: string; headSha?: string }>; issues?: Array<{ number: number; title: string; labels?: string[]; updated?: string; author?: string }> }, limit = 30): string {
+function compactOpen(o: { prs: PrMeta[]; issues: IssueMeta[] }, limit = 30): string {
   const prs = o.prs ?? [];
   const issues = o.issues ?? [];
   const lines = [
-    ...prs.map((p) => `#${p.number} [pr] ${oneLine(p.title)} (${p.draft ? "draft, " : ""}checks ${p.checks ?? "?"}, ${p.author ?? "?"}, ${p.updated ?? "?"})`),
-    ...issues.map((i) => `#${i.number} [issue] ${oneLine(i.title)} (${(i.labels ?? []).join(",") || "-"}, ${i.author ?? "?"}, ${i.updated ?? "?"})`),
+    ...prs.map((p) => `#${p.number} [pr] ${oneLine(p.title)} (${p.draft ? "draft, " : ""}checks ${p.checks ?? "?"}, ${p.author ?? "?"}, ${p.updatedAt ?? "?"})${formatCloses(p)}`),
+    ...issues.map((i) => `#${i.number} [issue] ${oneLine(i.title)} (${(i.labels ?? []).join(",") || "-"}, ${i.author ?? "?"}, ${i.updatedAt ?? "?"})`),
   ];
   const shown = lines.slice(0, Math.max(1, limit));
   return [`${prs.length} open PR(s), ${issues.length} open issue(s)`, ...shown, ...(lines.length > shown.length ? [`… ${lines.length - shown.length} more: gh action=open limit=${lines.length}`] : [])].join("\n");
@@ -539,7 +543,7 @@ const leadGh = (ctx: LeadContext) =>
       const kind = (): "issue" | "pr" => { if (a.kind !== "issue" && a.kind !== "pr") throw new Error("kind is required: issue or pr"); return a.kind; };
       switch (a.action) {
         case "pr": return text(compactPr(await ctx.gh.pr(leadRepo(ctx, a.repo, "read"), need()), a.with_body === true));
-        case "issue": return text(compactIssue(await ctx.gh.issue(leadRepo(ctx, a.repo, "read", true), need()), a.full === true));
+        case "issue": return text(compactIssue(await ctx.gh.issue(leadRepo(ctx, a.repo, "read", true), need(), { withLinkedPrs: true }), a.full === true));
         case "open": return text(compactOpen(await ctx.gh.listOpen(leadRepo(ctx, a.repo, "read", true)), a.limit ?? 30));
         case "checks": {
           const repo = leadRepo(ctx, a.repo, "read", true);
@@ -824,7 +828,7 @@ const leadPrRead = (ctx: LeadContext) =>
       const hunks = a.full === true ? diff : diff.slice(0, 8000);
       const left = a.full === true ? 0 : Math.max(0, diff.length - 8000);
       return cap([
-        compactPr(pr as never, false),
+        compactPr(pr, false),
         "",
         `diff: ${diff.split("\n").filter((l) => l.startsWith("diff --git")).length} file(s), ${diff.length} chars`,
         stat,
@@ -1927,7 +1931,7 @@ function matrixAndGh(ctx: ToolContext): AgentTool<any>[] {
             // contradict the pr view. Ask the pr view first and say which object answered.
             const pr = await ctx.gh.pr(repo, need()).catch(() => undefined);
             if (pr) return text({ ...pr, kind: "pr", note: "this number is a pull request: state, checks and merge details come from the PR view" });
-            const iss = await ctx.gh.issue(repo, need());
+            const iss = await ctx.gh.issue(repo, need(), { withLinkedPrs: true });
             if (iss.body && iss.body.length > 8_000) iss.body = `${iss.body.slice(0, 8_000)}\n[truncated: ${iss.body.length - 8_000} more characters]`;
             return text({ ...iss, kind: "issue" });
           }

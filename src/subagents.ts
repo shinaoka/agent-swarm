@@ -311,7 +311,7 @@ export class SubagentRunner implements SubagentStarter {
         if (!this.d.cfg.project.repositories.includes(p.repo) && !(a.repos ?? []).includes(p.repo)) throw new Error(`repository not in this project: ${p.repo}`);
         const gh: any = this.d.gh;
         if (p.what === "pr") return text(cap(JSON.stringify(await gh.pr(p.repo, p.number)), 20_000));
-        if (p.what === "issue") return text(cap(JSON.stringify(await gh.issue(p.repo, p.number)), 20_000));
+        if (p.what === "issue") return text(cap(JSON.stringify(await gh.issue(p.repo, p.number, { withLinkedPrs: true })), 20_000));
         if (p.what === "open") return text(cap(JSON.stringify(await gh.listOpen(p.repo)), 40_000));
         const ref = p.ref ?? (p.number !== undefined ? (await gh.pr(p.repo, p.number)).headSha : undefined);
         if (!ref) throw new Error("checks needs number or ref");
