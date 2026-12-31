@@ -69,8 +69,16 @@ export function resolveModel(spec: string, custom?: CustomModel, env: NodeJS.Pro
   if (hit) return buildCustomModel(hit, env);
   const i = spec.indexOf("/");
   const m = i > 0 ? (getModel as any)(spec.slice(0, i), spec.slice(i + 1)) : undefined;
-  if (!m) throw new Error(`unknown model "${spec}": use provider/model-id as pi-ai knows it, or describe it in [models.custom]`);
-  return m;
+  if (m) return m;
+  // #323: a model pi-ai does not know, named with a configured provider (a first read on another model of that provider,
+  // e.g. `fireworks/accounts/fireworks/models/glm-5p3-flash`): that provider's custom settings are used with this id. A
+  // model pi-ai knows still comes from pi-ai (a custom model keeps the proxy only for its own model id).
+  if (i > 0) {
+    const prov = spec.slice(0, i).toLowerCase();
+    const base = [custom, ...alternates].filter(Boolean).find((c) => c!.provider.toLowerCase() === prov);
+    if (base) return buildCustomModel({ ...base, model: spec.slice(i + 1) }, env);
+  }
+  throw new Error(`unknown model "${spec}": use provider/model-id as pi-ai knows it, or describe it in [models.custom]`);
 }
 
 /** UTC weekday hour bands ([[from, to), …]) that mean "this provider is at peak now". */

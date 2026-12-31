@@ -7,6 +7,7 @@ import { Daemon } from "../src/daemon.js";
 import { Memory } from "../src/memory.js";
 import { stallCheck } from "../src/ledger/stall.js";
 import { writeQueueSnapshot } from "../src/queue-snapshot.js";
+import { readFirstReadState, writeFirstReadState } from "../src/first-read.js";
 import { FRAMEWORK_PROMPT, LEAD_PROMPT } from "../src/prompt.js";
 import { loadConfig, parseLead } from "../src/config.js";
 import { FakeGh, FakeMatrix, faux, issue, makeConfigDir, pr, router, tmp } from "./helpers.js";
@@ -970,6 +971,87 @@ describe("a lead writes its handoff at stop from the continuing session (#309, p
     await d.stop();
     expect(readFileSync(join(memoryDir, "handoff.md"), "utf8")).toContain("written at program stop");
     expect(readFileSync(join(memoryDir, "handoff.md"), "utf8")).toContain("STOP-HANDOFF");
+    f.reg.unregister();
+  });
+});
+
+describe("a cheap first read of a new PR without a worker (#323)", () => {
+  const setup = (o: { firstRead?: string; diff?: string; skip?: string[]; worker?: { name: string; kind: string } } = {}) => {
+    const f = faux();
+    const dir = configWithLead();
+    writeFileSync(join(dir, "subagents", "first_read.toml"), `role = "first read"\nmodel = "faux/m"\ntools = ["pr_read", "repo_read", "ci_logs"]\nresult = "text"\n[budget]\ntool_calls = 4\n`);
+    appendFileSync(join(dir, "project.toml"), `\n[first_read]\nmodel = "${o.firstRead ?? "faux/m"}"\nrepos = "*"\n${o.skip ? `skip = ${JSON.stringify(o.skip)}\n` : ""}max_diff_kib = 300\ndaily_cost = 5\n`);
+    const gh = new FakeGh();
+    (gh as any).prDiff = async () => o.diff ?? "diff --git a/src/a.rs b/src/a.rs\n+++ b/src/a.rs\n+ x";
+    gh.prs.set(21, { number: 21, title: "t", author: "hz-xiaxz", labels: [], headSha: "abcdef1", state: "open", reviewHeads: ["abcdef1"] } as any);
+    const workers = o.worker ? { leadWorkers: async () => "", leadWorkerRecords: async () => [{ name: o.worker!.name, kind: o.worker!.kind, state: "running", machine: "evo", step: "p1.1" }] } : undefined;
+    const logs: string[] = [];
+    const { d } = boot(f, { configDir: dir, gh, log: (m: string) => logs.push(m), ...(workers ? { workers } : {}) } as any);
+    return { f, d, gh, logs };
+  };
+  const settle = async (d: any) => { await Promise.all([...(d.subagents?.pending ?? [])]); await new Promise((r) => setTimeout(r, 30)); await d.lanes.idle(); };
+
+  it("reads a new head once (findings as one message, no worker) and reads the next head again", async () => {
+    const { f, d, gh, logs } = setup();
+    let seen = "";
+    router(f, { parent: [(ctx: any) => { seen = JSON.stringify(ctx.messages); return f.say("ok"); }, f.say("ok"), f.say("ok")], sub: [f.call("submit_result", { text: "src/a.rs:1 — wrong tolerance — blocking" })] });
+    await (d as any).firstReadTick();
+    await settle(d as any);
+    const st1 = readFirstReadState((d as any).o.stateDir);
+    expect(st1.reads["org/repo#21"]).toMatchObject({ head: "abcdef1" });
+    expect(seen).toContain("First read of org/repo#21");
+    expect(seen).toContain("wrong tolerance");
+    // the same head is not read again
+    await (d as any).firstReadTick();
+    await settle(d as any);
+    // a new head is read
+    gh.prs.set(21, { ...(gh.prs.get(21) as any), headSha: "abcdef2" } as any);
+    router(f, { parent: [f.say("ok"), f.say("ok")], sub: [f.call("submit_result", { text: "none" })] });
+    await (d as any).firstReadTick();
+    await settle(d as any);
+    expect(readFirstReadState((d as any).o.stateDir).reads["org/repo#21"]).toMatchObject({ head: "abcdef2" });
+    f.reg.unregister();
+  });
+
+  it("skips the read when the reader's provider equals the author's (the worker's model family)", async () => {
+    const { f, d } = setup({ firstRead: "faux/deepseek", worker: { name: "evo-w9", kind: "pi-deepseek-evo" } });
+    d.ledger.createPlan({ title: "p", steps: [{ title: "review PR", kind: "job", handle: { repo: "org/repo", pr: 21, worker: "evo-w9" }, done_when: { type: "owner_confirms" } }] }, "lead:demo");
+    await (d as any).firstReadTick();
+    await settle(d as any);
+    const st = readFirstReadState((d as any).o.stateDir);
+    expect(st.reads["org/repo#21"]).toMatchObject({ head: "abcdef1" });
+    expect(st.reads["org/repo#21"].skipped).toMatch(/author provider/);
+    expect((d as any).subagents.pending.size).toBe(0);
+    f.reg.unregister();
+  });
+
+  it("skips a PR that only touches skip paths, and skips while today's daily_cost is spent", async () => {
+    const a = setup({ diff: "diff --git a/data/x.csv b/data/x.csv\n+++ b/data/x.csv\n+ x", skip: ["data/**"] });
+    await (a.d as any).firstReadTick();
+    await settle(a.d as any);
+    expect(readFirstReadState((a.d as any).o.stateDir).reads["org/repo#21"].skipped).toMatch(/skip paths/);
+    a.f.reg.unregister();
+    const b = setup();
+    const stateDir = (b.d as any).o.stateDir;
+    const today = new Date().toISOString().slice(0, 10);
+    writeFirstReadState(stateDir, { v: 1, reads: {}, spent: { [today]: 5 } });
+    await (b.d as any).firstReadTick();
+    await settle(b.d as any);
+    expect(readFirstReadState(stateDir).reads["org/repo#21"]).toBeUndefined();
+    expect((b.d as any).subagents.pending.size).toBe(0);
+    b.f.reg.unregister();
+  });
+
+  it("a first read is never a verdict: verdict lines are dropped and no ledger verdict is recorded", async () => {
+    const { f, d } = setup();
+    let seen = "";
+    router(f, { parent: [(ctx: any) => { seen = JSON.stringify(ctx.messages); return f.say("ok"); }, f.say("ok")], sub: [f.call("submit_result", { text: "Verdict: APPROVE abcdef1\nHead reviewed: abcdef1\nsrc/a.rs:1 — bug — blocking" })] });
+    await (d as any).firstReadTick();
+    await settle(d as any);
+    expect(seen).toContain("bug — blocking");
+    expect(seen).not.toContain("Verdict: APPROVE");
+    expect(seen).not.toMatch(/APPROVE/);
+    expect(d.ledger.verdicts("org/repo", 21)).toEqual([]);
     f.reg.unregister();
   });
 });

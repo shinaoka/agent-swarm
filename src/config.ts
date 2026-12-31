@@ -120,6 +120,8 @@ export interface ProjectConfig {
   reasoningByWake?: Record<string, ReasoningLevel>;
   /** #319: repositories (and paths) whose PRs need the owner's approval message before `pr_merge` (see `owner-merge.ts`). */
   ownerMerge?: import("./owner-merge.js").OwnerMergeRule[];
+  /** #323: the cheap first read of every new PR/head (see `first-read.ts`); absent: no first reads. */
+  firstRead?: import("./first-read.js").FirstReadConfig;
   /**
    * #309: the agents that keep one continuing session across their runs (`"superagent"`, `"lead:<id>"`), from
    * `[session] enabled = [...]` of the project. Absent: every run starts from a freshly built context, as before. A switch
@@ -498,6 +500,31 @@ export function parseProject(text: string): ProjectConfig {
       return { repo: r.repo, ...(Array.isArray(r.paths) && r.paths.length ? { paths: r.paths.map((x: string) => x.trim()) } : {}), ...(Array.isArray(r.authors_except) && r.authors_except.length ? { authorsExcept: r.authors_except.map((x: string) => x.trim()) } : {}), ...(r.message_after_head === true ? { messageAfterHead: true } : {}) };
     });
   })();
+  const firstRead = (() => {
+    const raw = (t as any).first_read;
+    if (raw === undefined) return undefined;
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new Error("config: [first_read] must be a table");
+    const model = req(raw.model, "first_read.model");
+    let repos: string[] = ["*"];
+    if (raw.repos !== undefined && raw.repos !== "*") {
+      if (!Array.isArray(raw.repos) || !raw.repos.length || raw.repos.some((x: any) => typeof x !== "string" || !/^[\w.-]+\/[\w.-]+$/.test(x))) throw new Error('config: first_read.repos must be "*" or a list of owner/name repositories');
+      repos = raw.repos as string[];
+    }
+    const skip = raw.skip === undefined ? [] : raw.skip;
+    if (!Array.isArray(skip) || skip.some((x: any) => typeof x !== "string" || !x.trim())) throw new Error("config: first_read.skip must be a list of path globs");
+    const num = (v: unknown, what: string, dflt: number, positive: boolean) => {
+      if (v === undefined) return dflt;
+      if (typeof v !== "number" || !Number.isFinite(v) || (positive ? v <= 0 : v < 0)) throw new Error(`config: first_read.${what} must be a ${positive ? "positive" : "non-negative"} number`);
+      return v;
+    };
+    return {
+      model,
+      repos,
+      skip: (skip as string[]).map((x) => x.trim()),
+      maxDiffKiB: num(raw.max_diff_kib, "max_diff_kib", 300, true),
+      dailyCost: num(raw.daily_cost, "daily_cost", 5, false),
+    };
+  })();
   return {
     name: req(t.name, "name"),
     purpose: t.purpose ?? "",
@@ -514,6 +541,7 @@ export function parseProject(text: string): ProjectConfig {
     ...(reasoningByWake ? { reasoningByWake } : {}),
     ...(sessionEnabled?.length ? { sessionEnabled } : {}),
     ...(ownerMerge?.length ? { ownerMerge } : {}),
+    ...(firstRead ? { firstRead } : {}),
     ...(mergeReview ? { mergeReview } : {}),
     matrix: {
       backend,

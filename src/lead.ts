@@ -20,6 +20,9 @@ import { Ledger, ownerMessageAboutStep } from "./ledger/ledger.js";
 import { parseUpstreamRequest } from "./ledger/request.js";
 import { Step } from "./ledger/types.js";
 import { waitsForCI } from "./ledger/derive.js";
+import { firstReadAppliesTo, firstReadTask, modelIdFamily, onlySkippedPaths, readFirstReadState, writeFirstReadState } from "./first-read.js";
+import { changedPaths } from "./owner-merge.js";
+import { modelFamily } from "./worker-kinds.js";
 import { MatrixPort, Mention } from "./matrix/types.js";
 import { agentKind } from "./matrix/wake.js";
 import { ThreadLog, type ThreadEntry } from "./matrix/threadlog.js";
@@ -274,6 +277,8 @@ export class LeadDaemon {
   private ticking = false;
   /** #308: findings already sent in the same state; one is not sent again before its recheck time. */
   private stallDeduper = new StallDeduper();
+  /** #323: first reads in flight, by `repo#pr`, so a tick does not start a second one. */
+  private firstReadRunning = new Set<string>();
   private lastOwnScan = -Infinity;
   private announced = new Map<string, number>();
   private pending: Entry[] = [];
@@ -647,6 +652,7 @@ export class LeadDaemon {
     const todo = this.ledger.steps().filter((x) => x.state === "todo").length;
     this.wakeForWork({ finished: rep.finished, ready: rep.ready, own: await this.ownWork(), queue: await this.queueCandidates(todo) });
     await this.wakeForFill().catch((e) => this.log(`fill check: ${(e as Error).message}`));
+    await this.firstReadTick().catch((e) => this.log(`first read: ${(e as Error).message}`));
     if (!fresh.length) return;
     const refresh = () => {
       const lines = current().map(s => `STALLED: ${s.detail}`);
@@ -750,6 +756,86 @@ export class LeadDaemon {
       const budget = project.budget;
       this.log(`configuration changed (rules ${next.rulesHash.slice(0, 12)}): project, schedules and budget reloaded; daily cap $${budget.dailyCost.toFixed(2)}${moves ? " — restart needed: the rooms, the account or the timezone changed" : ""}`);
     } catch (e) { this.log(`configuration not reloaded: ${(e as Error).message}`); }
+  }
+
+  /** #323: the model family of the worker that wrote a PR (via the step that names it), if the ledger knows one. */
+  private async firstReadAuthorFamily(repo: string, pr: number): Promise<string | undefined> {
+    const step = this.ledger.steps().find((s) => (s.handle?.repo === repo && s.handle?.pr === pr) || (s.done_when.type === "pr_merged" && s.done_when.repo === repo && s.done_when.pr === pr));
+    const worker = step?.handle?.worker;
+    if (!worker) return undefined;
+    const rec = (await this.o.workers?.leadWorkerRecords?.().catch(() => []))?.find((r) => r.name === worker);
+    return rec ? modelFamily(rec.kind) : undefined;
+  }
+
+  /**
+   * #323: one cheap read-only first read per new PR head (a `first_read` subagent run; the findings arrive as one message
+   * in the lead's lane). Skipped when the reader's provider equals the author's, when only `skip` paths change, when the
+   * diff is over `max_diff_kib`, or when today's `daily_cost` is spent; a head that was read (or skipped) is not read
+   * again; after a push the new head is read.
+   */
+  async firstReadTick(): Promise<void> {
+    const fr = this.cfg.project.firstRead;
+    if (!fr) return;
+    const dir = this.o.stateDir;
+    const day = this.clock().toISOString().slice(0, 10);
+    let state = readFirstReadState(dir);
+    if (fr.dailyCost > 0 && (state.spent[day] ?? 0) >= fr.dailyCost) return;
+    const readerFamily = modelIdFamily(fr.model);
+    let started = 0;
+    for (const repo of this.lead.repos) {
+      if (!firstReadAppliesTo(fr, repo)) continue;
+      let prs: Array<{ number: number; title?: string; author?: string; headSha?: string; state?: string }> = [];
+      try { prs = (await this.gh.listOpen(repo)).prs; } catch (e) { this.log(`first read: listOpen ${repo}: ${(e as Error).message.slice(0, 120)}`); continue; }
+      for (const pr of prs) {
+        if (pr.state && pr.state !== "open") continue;
+        const key = `${repo}#${pr.number}`;
+        const prev = state.reads[key];
+        if (prev && prev.head === pr.headSha) continue;
+        if (this.firstReadRunning.has(key)) continue;
+        if (started >= 3) break;
+        const authorFam = await this.firstReadAuthorFamily(repo, pr.number);
+        if (authorFam && authorFam === readerFamily) {
+          state.reads[key] = { head: String(pr.headSha ?? ""), at: this.clock().toISOString(), skipped: `author provider ${authorFam} equals the reader's` };
+          writeFirstReadState(dir, state);
+          this.log(`first read skipped for ${key}: author provider ${authorFam} equals the reader's`);
+          continue;
+        }
+        let diff = "";
+        try { diff = await this.gh.prDiff(repo, pr.number); } catch (e) { this.log(`first read: diff ${key}: ${(e as Error).message.slice(0, 120)}`); continue; }
+        if (Buffer.byteLength(diff, "utf8") > fr.maxDiffKiB * 1024) {
+          state.reads[key] = { head: String(pr.headSha ?? ""), at: this.clock().toISOString(), skipped: `diff over ${fr.maxDiffKiB} KiB` };
+          writeFirstReadState(dir, state);
+          continue;
+        }
+        if (onlySkippedPaths(changedPaths(diff), fr.skip)) {
+          state.reads[key] = { head: String(pr.headSha ?? ""), at: this.clock().toISOString(), skipped: "skip paths only" };
+          writeFirstReadState(dir, state);
+          continue;
+        }
+        this.firstReadRunning.add(key);
+        started++;
+        const task = firstReadTask({ repo, pr: pr.number, ...(pr.title ? { title: pr.title } : {}), ...(pr.author ? { author: pr.author } : {}), head: String(pr.headSha ?? "") });
+        try {
+          await this.subagents.start({
+            role: "first_read", task, repo, pr: pr.number, lane: `job:first-read-${pr.number}`, parentRun: "first-read", model: fr.model,
+            onDone: ({ ok, cost }) => {
+              this.firstReadRunning.delete(key);
+              const s2 = readFirstReadState(dir);
+              const d2 = this.clock().toISOString().slice(0, 10);
+              s2.spent[d2] = (s2.spent[d2] ?? 0) + cost;
+              // A failed read is recorded for this head too (no retry loop every tick); a new head tries again.
+              s2.reads[key] = { head: String(pr.headSha ?? ""), at: this.clock().toISOString(), ...(ok ? {} : { skipped: "read failed" }) };
+              if (!ok) this.log(`first read ${key} failed at ${String(pr.headSha ?? "").slice(0, 8)}`);
+              writeFirstReadState(dir, s2);
+            },
+          });
+        } catch (e) {
+          this.firstReadRunning.delete(key);
+          this.log(`first read ${key}: ${(e as Error).message.slice(0, 160)}`);
+        }
+      }
+      if (started >= 3) break;
+    }
   }
 
   async tickSafe(): Promise<void> {
