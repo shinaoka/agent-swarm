@@ -990,9 +990,11 @@ describe("a cheap first read of a new PR without a worker (#323)", () => {
     return { f, d, gh, logs };
   };
   const settle = async (d: any) => { await Promise.all([...(d.subagents?.pending ?? [])]); await new Promise((r) => setTimeout(r, 30)); await d.lanes.idle(); };
+  const enabled = (d: any) => writeFirstReadState(d.o.stateDir, { v: 1, reads: {}, spent: {} });
 
   it("reads a new head once (findings as one message, no worker) and reads the next head again", async () => {
-    const { f, d, gh, logs } = setup();
+    const { f, d, gh } = setup();
+    enabled(d);
     let seen = "";
     router(f, { parent: [(ctx: any) => { seen = JSON.stringify(ctx.messages); return f.say("ok"); }, f.say("ok"), f.say("ok")], sub: [f.call("submit_result", { text: "src/a.rs:1 — wrong tolerance — blocking" })] });
     await (d as any).firstReadTick();
@@ -1015,6 +1017,7 @@ describe("a cheap first read of a new PR without a worker (#323)", () => {
 
   it("skips the read when the reader's provider equals the author's (the worker's model family)", async () => {
     const { f, d } = setup({ firstRead: "faux/deepseek", worker: { name: "evo-w9", kind: "pi-deepseek-evo" } });
+    enabled(d);
     d.ledger.createPlan({ title: "p", steps: [{ title: "review PR", kind: "job", handle: { repo: "org/repo", pr: 21, worker: "evo-w9" }, done_when: { type: "owner_confirms" } }] }, "lead:demo");
     await (d as any).firstReadTick();
     await settle(d as any);
@@ -1025,8 +1028,22 @@ describe("a cheap first read of a new PR without a worker (#323)", () => {
     f.reg.unregister();
   });
 
+  it("the first tick only records the PRs already open (no read); a PR opened after that is read", async () => {
+    const { f, d, gh } = setup();
+    await (d as any).firstReadTick();
+    expect(readFirstReadState((d as any).o.stateDir).reads["org/repo#21"].skipped).toBe("pre-existing");
+    expect((d as any).subagents.pending.size).toBe(0);
+    gh.prs.set(22, { number: 22, title: "t2", author: "hz-xiaxz", labels: [], headSha: "9999999", state: "open", reviewHeads: ["9999999"] } as any);
+    router(f, { parent: [f.say("ok"), f.say("ok")], sub: [f.call("submit_result", { text: "none" })] });
+    await (d as any).firstReadTick();
+    await settle(d as any);
+    expect(readFirstReadState((d as any).o.stateDir).reads["org/repo#22"]).toMatchObject({ head: "9999999" });
+    f.reg.unregister();
+  });
+
   it("skips a PR that only touches skip paths, and skips while today's daily_cost is spent", async () => {
     const a = setup({ diff: "diff --git a/data/x.csv b/data/x.csv\n+++ b/data/x.csv\n+ x", skip: ["data/**"] });
+    enabled(a.d);
     await (a.d as any).firstReadTick();
     await settle(a.d as any);
     expect(readFirstReadState((a.d as any).o.stateDir).reads["org/repo#21"].skipped).toMatch(/skip paths/);
@@ -1044,6 +1061,7 @@ describe("a cheap first read of a new PR without a worker (#323)", () => {
 
   it("a first read is never a verdict: verdict lines are dropped and no ledger verdict is recorded", async () => {
     const { f, d } = setup();
+    enabled(d);
     let seen = "";
     router(f, { parent: [(ctx: any) => { seen = JSON.stringify(ctx.messages); return f.say("ok"); }, f.say("ok")], sub: [f.call("submit_result", { text: "Verdict: APPROVE abcdef1\nHead reviewed: abcdef1\nsrc/a.rs:1 — bug — blocking" })] });
     await (d as any).firstReadTick();

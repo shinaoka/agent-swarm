@@ -20,7 +20,7 @@ import { Ledger, ownerMessageAboutStep } from "./ledger/ledger.js";
 import { parseUpstreamRequest } from "./ledger/request.js";
 import { Step } from "./ledger/types.js";
 import { waitsForCI } from "./ledger/derive.js";
-import { firstReadAppliesTo, firstReadTask, modelIdFamily, onlySkippedPaths, readFirstReadState, writeFirstReadState } from "./first-read.js";
+import { FIRST_READ_FILE, firstReadAppliesTo, firstReadTask, modelIdFamily, onlySkippedPaths, readFirstReadState, writeFirstReadState } from "./first-read.js";
 import { changedPaths } from "./owner-merge.js";
 import { modelFamily } from "./worker-kinds.js";
 import { MatrixPort, Mention } from "./matrix/types.js";
@@ -779,6 +779,23 @@ export class LeadDaemon {
     const dir = this.o.stateDir;
     const day = this.clock().toISOString().slice(0, 10);
     let state = readFirstReadState(dir);
+    // First run with the feature on: the PRs already open are recorded (not read) — the first read is for a PR that opens
+    // or gets a new head from now on, not a retroactive read of everything that is under review.
+    if (!existsSync(join(dir, FIRST_READ_FILE))) {
+      const seeded = { v: 1 as const, reads: {} as Record<string, { head: string; at: string; skipped?: string }>, spent: {} as Record<string, number> };
+      for (const repo of this.lead.repos) {
+        if (!firstReadAppliesTo(fr, repo)) continue;
+        try {
+          for (const pr of (await this.gh.listOpen(repo)).prs) {
+            if (pr.state && pr.state !== "open") continue;
+            seeded.reads[`${repo}#${pr.number}`] = { head: String(pr.headSha ?? ""), at: this.clock().toISOString(), skipped: "pre-existing" };
+          }
+        } catch { /* the next tick seeds this repository too */ }
+      }
+      writeFirstReadState(dir, seeded);
+      this.log(`first read: recorded ${Object.keys(seeded.reads).length} open PR(s) already there (not read); new PRs and new heads are read from now on`);
+      return;
+    }
     if (fr.dailyCost > 0 && (state.spent[day] ?? 0) >= fr.dailyCost) return;
     const readerFamily = modelIdFamily(fr.model);
     let started = 0;
