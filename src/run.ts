@@ -95,6 +95,8 @@ export interface RunOptions {
   sessionId?: string;
   /** The header the session id goes into (the model's `session_header`); absent: only pi-ai's own affinity headers. */
   sessionHeader?: string;
+  /** #308: send the session id as `prompt_cache_key` in the request body too (a trial per agent). */
+  bodyCacheKey?: boolean;
   /**
    * #260: the reasoning level from the wake kinds of this run, re-read on every request: a run started for a routine kind
    * (`dispatch`) is `off`, and an owner message that joins it raises the next request. `reasoningEffort` is the fixed form.
@@ -301,6 +303,7 @@ export async function executeRun(o: RunOptions): Promise<RunOutcome> {
     // conversation: the thread the run belongs to, so a follow-up in the same thread is served from the same session.
     ...(o.sessionId ? { sessionId: o.sessionId } : {}),
     ...(o.sessionId && o.sessionHeader ? { headers: { [o.sessionHeader]: o.sessionId } } : {}),
+    ...(o.sessionId && o.bodyCacheKey ? { onPayload: (p: unknown) => ({ ...(p as Record<string, unknown>), prompt_cache_key: o.sessionId }) } : {}),
     getApiKey: (provider: string) => customApiKey(o.model) ?? getEnvApiKey(provider),
     convertToLlm: (ms: AgentMessage[]) => ms.filter((m: any) => ["user", "assistant", "toolResult"].includes(m.role)) as Message[],
     toolExecution: "sequential" as const,

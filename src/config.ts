@@ -128,6 +128,11 @@ export interface ProjectConfig {
    * per agent (one lead first).
    */
   sessionEnabled?: string[];
+  /**
+   * #308: the agents whose session key is sent as `prompt_cache_key` in the request body too, next to the affinity headers,
+   * from `[session] body_cache_key = [...]`. A trial per agent: the provider names both ways as equal.
+   */
+  sessionBodyCacheKey?: string[];
   /** #252: the project's rule about which provider may give the final review (see `review-rule.ts`). */
   mergeReview?: import("./review-rule.js").ReviewRule;
   /**
@@ -482,12 +487,14 @@ export function parseProject(text: string): ProjectConfig {
     }
     return Object.keys(out).length ? out : undefined;
   })();
-  const sessionEnabled = (() => {
-    const raw = (t.session as any)?.enabled;
+  const sessionAgents = (key: string): string[] | undefined => {
+    const raw = (t.session as any)?.[key];
     if (raw === undefined) return undefined;
-    if (!Array.isArray(raw)) throw new Error("config: [session] enabled must be a list of agents (superagent, lead:<id>)");
-    return raw.map((x: any) => { if (typeof x !== "string" || !(x === "superagent" || /^lead:[\w.-]+$/.test(x))) throw new Error(`config: [session] enabled entries must be superagent or lead:<id>, not ${JSON.stringify(x)}`); return x; });
-  })();
+    if (!Array.isArray(raw)) throw new Error(`config: [session] ${key} must be a list of agents (superagent, lead:<id>)`);
+    return raw.map((x: any) => { if (typeof x !== "string" || !(x === "superagent" || /^lead:[\w.-]+$/.test(x))) throw new Error(`config: [session] ${key} entries must be superagent or lead:<id>, not ${JSON.stringify(x)}`); return x; });
+  };
+  const sessionEnabled = sessionAgents("enabled");
+  const sessionBodyCacheKey = sessionAgents("body_cache_key");
   const ownerMerge = (() => {
     const raw = t.owner_merge;
     if (raw === undefined) return undefined;
@@ -540,6 +547,7 @@ export function parseProject(text: string): ProjectConfig {
     ...(retired.length ? { retired } : {}),
     ...(reasoningByWake ? { reasoningByWake } : {}),
     ...(sessionEnabled?.length ? { sessionEnabled } : {}),
+    ...(sessionBodyCacheKey?.length ? { sessionBodyCacheKey } : {}),
     ...(ownerMerge?.length ? { ownerMerge } : {}),
     ...(firstRead ? { firstRead } : {}),
     ...(mergeReview ? { mergeReview } : {}),

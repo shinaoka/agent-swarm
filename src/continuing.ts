@@ -23,6 +23,34 @@ export interface StoredSession {
   messages: AgentMessage[];
   /** the context sections last sent, for the delta of the next run */
   snapshot?: SessionSnapshot;
+  /** MEMORY.md in this session (absent: a session stored before #308) */
+  memo?: SessionMemo;
+}
+
+/**
+ * #308: MEMORY.md is part of the system prompt, in front of the whole history, so a changed line made the provider read a
+ * session of up to 250k tokens again. A session therefore keeps the text it started with in the system prompt and gets a
+ * later change as lines in the run's context. The new text moves into the system prompt at the next compaction, when the
+ * history is replaced anyway.
+ */
+export interface SessionMemo {
+  /** the text in the system prompt of this session */
+  base: string;
+  /** the text the session knows: `base` plus the changes sent since */
+  sent: string;
+}
+
+export function sessionMemo(prev: SessionMemo | undefined, now: string, fresh: boolean): { memo: SessionMemo; text: string } {
+  if (!prev || fresh) return { memo: { base: now, sent: now }, text: "" };
+  if (now === prev.sent) return { memo: prev, text: "" };
+  const lines = (s: string) => s.split("\n").filter((l) => l.trim());
+  const old = new Set(lines(prev.sent)), cur = new Set(lines(now));
+  const removed = [...old].filter((l) => !cur.has(l)), added = [...cur].filter((l) => !old.has(l));
+  const text = removed.length || added.length
+    ? ["# MEMORY.md changed", "The MEMORY.md in your instructions is the text from the start of this session. These lines of the file were removed (-) or added (+) since you last saw it, and this is what holds now:",
+        ...removed.map((l) => `- ${l}`), ...added.map((l) => `+ ${l}`)].join("\n")
+    : "";
+  return { memo: { base: prev.base, sent: now }, text };
 }
 
 export const SESSION_FILE = "session.json";
@@ -219,6 +247,10 @@ export function handoffAtStop(o: { dir: string }): string | undefined {
 }
 
 /** The agents that keep a continuing session, from `[session] enabled = [...]` of the project. */
+export function bodyCacheKeyEnabled(cfg: { sessionBodyCacheKey?: string[] }, agent: string): boolean {
+  return (cfg.sessionBodyCacheKey ?? []).includes(agent);
+}
+
 export function continuingEnabled(cfg: { sessionEnabled?: string[] }, agent: string): boolean {
   return (cfg.sessionEnabled ?? []).includes(agent);
 }

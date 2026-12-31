@@ -163,4 +163,10 @@ enabled = ["someone"]
 `)).toThrow(/superagent or lead:<id>/);
     expect(parseProject(custom()).sessionEnabled).toBeUndefined();
   });
+  it("reads [session] body_cache_key in the same way (#308)", () => {
+    const s = (v: string) => parseProject(`${custom()}\n[session]\nbody_cache_key = ${v}\n`);
+    expect(s('["lead:koushi"]').sessionBodyCacheKey).toEqual(["lead:koushi"]);
+    expect(s('["lead:koushi"]').sessionEnabled).toBeUndefined();
+    expect(() => s('["someone"]')).toThrow(/body_cache_key entries must be superagent or lead:<id>/);
+  });
 });

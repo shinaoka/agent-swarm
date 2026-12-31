@@ -887,6 +887,34 @@ describe("a lead with a continuing session (#309)", () => {
   });
 });
 
+describe("MEMORY.md in a continuing session (#308)", () => {
+  it("keeps the system prompt of the session byte for byte and sends a changed line once, as a line of the context", async () => {
+    const f = faux();
+    const dir = configWithLead();
+    appendFileSync(join(dir, "project.toml"), "\n[session]\nenabled = [\"lead:demo\"]\n");
+    const mem = tmp();
+    claimMemory(mem, "demo");
+    writeFileSync(join(mem, "MEMORY.md"), "- old fact\n- stays\n");
+    const { d, matrix } = boot(f, { configDir: dir, stateDir: tmp(), memoryDir: mem });
+    const system: string[] = [], seen: string[] = [];
+    const grab = (ctx: any) => { system.push(ctx.systemPrompt); seen.push(JSON.stringify(ctx.messages)); return f.say("an answer"); };
+    router(f, { parent: [grab, f.say("ok"), grab, f.say("ok"), grab, f.say("ok")] });
+    for (const [id, memo] of [["$m1", undefined], ["$m2", "- new fact\n- stays\n"], ["$m3", undefined]] as const) {
+      if (memo) writeFileSync(join(mem, "MEMORY.md"), memo);
+      await d.handleMention(matrix.incoming(id, `question ${id}`, { sender: "@owner:x", room: "!work:x" }));
+      await d.lanes.idle();
+    }
+    expect(system[0]).toContain("- old fact");
+    expect(system[1]).toBe(system[0]);
+    expect(system[2]).toBe(system[0]);
+    expect(seen[0]).not.toContain("# MEMORY.md changed");
+    expect(seen[1]).toContain("- - old fact\\n+ - new fact");
+    // the third run has the change in its history, once
+    expect(seen[2]!.split("# MEMORY.md changed").length).toBe(2);
+    f.reg.unregister();
+  });
+});
+
 describe("an agent with a continuing session writes its handoff only at a compaction (#309, part 3)", () => {
   const runWithOldHandoff = async (session: boolean) => {
     const f = faux();

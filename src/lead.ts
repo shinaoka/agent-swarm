@@ -13,7 +13,7 @@ import { World, workerAliveFrom } from "./ledger/checks.js";
 import { goneRequestWaits, StallDeduper, stallCheck } from "./ledger/stall.js";
 import { readQueueSnapshot } from "./queue-snapshot.js";
 import { stepsByIssue } from "./ledger/waiting.js";
-import { compactIfNeeded, continuingEnabled, deltaContext, handoffAtStop, readStoredSession, snapshotOf, stripThinking, writeStoredSession } from "./continuing.js";
+import { compactIfNeeded, bodyCacheKeyEnabled, continuingEnabled, deltaContext, handoffAtStop, readStoredSession, sessionMemo, snapshotOf, stripThinking, writeStoredSession } from "./continuing.js";
 import { Scheduler } from "./scheduler.js";
 import { loadKinds } from "./ledger/kinds.js";
 import { Ledger, ownerMessageAboutStep } from "./ledger/ledger.js";
@@ -1214,16 +1214,19 @@ export class LeadDaemon {
     const agentId = `lead:${this.lead.id}`;
     const cont = continuingEnabled(cfg.project, agentId);
     let prior = cont ? readStoredSession(this.o.stateDir) : undefined;
+    let freshMemo = false; // #308: a compaction replaces the history, so the current MEMORY.md may take its place in the prefix
     if (prior) {
       const compacted = await compactIfNeeded({ messages: prior.messages, dir: this.o.stateDir, model: runModel, ...(this.o.streamFn ? { streamFn: this.o.streamFn } : {}), transcriptPath: this.memory.path(this.memory.transcriptPath(id)), now: () => this.clock().getTime(), onCost: (c) => this.spend.add(c), ...(costFnFor(cfg.project) ? { costOf: costFnFor(cfg.project) } : {}), writeHandoff: (t) => { void this.memory.rewrite("handoff.md", t); }, log: (m) => this.log(`lead ${this.lead.id}: ${m}`) });
       prior = { ...prior, messages: compacted.messages };
+      freshMemo = compacted.compacted;
     }
     const fullContext = this.context(thread, first, cross);
     const delta = prior ? deltaContext(prior.snapshot, fullContext) : { text: fullContext, snapshot: snapshotOf(fullContext) };
+    const memo = sessionMemo(prior?.memo, memoryText({ memory: this.memory }).memo, !prior || freshMemo);
     const outcome = await executeRun({
       id, model: runModel, streamFn: this.o.streamFn, tools: buildLeadTools(ctx),
-      systemPrompt: leadPrompt(cfg.project, this.lead, cfg.rules, cfg.rulesHash, memoryText({ memory: this.memory })),
-      context: delta.text, first, inbox, ...(prior ? { history: prior.messages } : {}), ...(cont ? { continueAfterLimit: 1 } : {}),
+      systemPrompt: leadPrompt(cfg.project, this.lead, cfg.rules, cfg.rulesHash, { memo: memo.memo.base }),
+      context: [delta.text, memo.text].filter(Boolean).join("\n\n"), first, inbox, ...(prior ? { history: prior.messages } : {}), ...(cont ? { continueAfterLimit: 1 } : {}), ...(bodyCacheKeyEnabled(cfg.project, agentId) ? { bodyCacheKey: true } : {}),
       idleMs: 0, // answer and end; a follow-up is a new mention and a new run
       budget: { toolCalls: cfg.project.budget.toolCallsPerMessage, toolMs: cfg.project.budget.toolSecondsPerMessage * 1000 },
       budgetExempt: ["matrix_send", "memory_write", "task_update", "task_add"],
@@ -1249,7 +1252,7 @@ export class LeadDaemon {
     if (leadTypingTimer) clearInterval(leadTypingTimer);
     if (roomOf) void this.o.matrix.typing?.(roomOf, false).catch(() => {});
     // #309: store the session after the run (thinking stripped); the next run continues from it.
-    if (cont && outcome.messages) writeStoredSession(this.o.stateDir, { v: 1, updatedAt: this.clock().toISOString(), messages: stripThinking(outcome.messages), snapshot: delta.snapshot });
+    if (cont && outcome.messages) writeStoredSession(this.o.stateDir, { v: 1, updatedAt: this.clock().toISOString(), messages: stripThinking(outcome.messages), snapshot: delta.snapshot, memo: memo.memo });
     const over = this.spend.refusal(dailyCost, projectDailyCost);
     if (outcome.status === "limit" && outcome.limit && over) await (over.scope === "project" ? this.noticeProjectCeiling(over.message) : this.noticeAgentCeiling(over.message));
     // Same as the superagent's run: a cap cuts the run mid-thought, and the next one must not re-ask what this one was
