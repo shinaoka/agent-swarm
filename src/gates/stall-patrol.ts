@@ -84,6 +84,8 @@ export interface StallOptions {
 export interface StallSkip { repo: string; owner: string; reason: string; /** The credential was refused (e.g. a classic PAT on an org that forbids it). */ auth: boolean }
 
 const DAY = 24 * 3600_000;
+/** #324: the space between two GitHub search queries (the search API allows 30 a minute; the patrol does 3 per owner). */
+export const SEARCH_SPACING_MS = 400;
 
 /** One search per owner (the owner's stall-scan shape): everything open in that owner's repository set at once. */
 // #223: the open PRs also carry their head, comments/reviews (the verdict at the head) and the commit status contexts
@@ -119,12 +121,22 @@ function checksOf(state: unknown): "success" | "failure" | "pending" | "none" {
  */
 /** A credential refusal, told apart from a transient read error for the skip row's label. */
 const AUTH_REFUSED = /forbids access|personal access token|bad credentials|HTTP 401|HTTP 403|Resource not accessible|forbidden/i;
-/** The line that says what happened: the credential/refusal line when there is one, else the first line. */
+/**
+ * The line that says what happened: the credential/refusal line when there is one, else the HTTP status / rate-limit
+ * line (the `gh` stderr body), else the command line. #324: a search failure used to print only "Command failed: gh api
+ * graphql …", which hid the 403 API rate limit behind it.
+ */
 const firstLine = (e: unknown): string => {
   const lines = String((e as Error)?.message ?? e).split("\n").map((l) => l.trim()).filter(Boolean);
-  return ((lines.find((l) => AUTH_REFUSED.test(l)) ?? lines[0] ?? "").replace(/^gh:\s*/, "").slice(0, 240));
+  const pick = lines.find((l) => AUTH_REFUSED.test(l))
+    ?? lines.find((l) => /HTTP \d{3}|rate limit|secondary rate|abuse detection|"message"|errors/i.test(l) && !/^Command failed:/.test(l))
+    ?? lines[0] ?? "";
+  return pick.replace(/^gh:\s*/, "").slice(0, 240);
 };
-const isAuth = (e: unknown): boolean => AUTH_REFUSED.test(String((e as Error)?.message ?? e));
+// #324: a 403 from the search API's rate limit is not a credential refusal (it says "HTTP 403" too): do not label it so,
+// and let the retry path see it.
+const RATE_LIMITED = /rate limit|secondary rate|abuse detection|HTTP 429/i;
+const isAuth = (e: unknown): boolean => { const m = String((e as Error)?.message ?? e); return AUTH_REFUSED.test(m) && !RATE_LIMITED.test(m); };
 
 async function loadOpen(gh: OpenGh, repos: string[], onSkip?: (s: StallSkip) => void, now: number = Date.now()): Promise<Map<string, { prs: any[]; issues: any[]; merged: any[] }>> {
   const map = new Map(repos.map((r) => [r, { prs: [] as any[], issues: [] as any[], merged: [] as any[] }]));
@@ -143,13 +155,28 @@ async function loadOpen(gh: OpenGh, repos: string[], onSkip?: (s: StallSkip) => 
     }
     return map;
   }
+  // #324: GitHub's search API allows 30 requests a minute; one owner needs three searches (PRs, ai-ready issues, merged
+  // PRs), and the patrol fires them in a few seconds for every owner. Queries are spaced a little, and a rate-limit
+  // failure is retried once after a pause (the body now says what failed; see firstLine).
+  const pause = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+  const search = async (query: string, vars: Record<string, string>): Promise<any> => {
+    await pause(SEARCH_SPACING_MS);
+    try {
+      return await gh.graphqlJson!(query, vars);
+    } catch (e) {
+      const msg = String((e as Error)?.message ?? e);
+      if (!RATE_LIMITED.test(msg) || isAuth(e)) throw e;
+      await pause(3_000);
+      return await gh.graphqlJson!(query, vars);
+    }
+  };
   const owners = [...new Set(repos.map((r) => r.split("/")[0]))].sort();
   for (const owner of owners) {
     let prErr: unknown;
     let issueErr: unknown;
     let mergedErr: unknown;
     try {
-      const prs = (await gh.graphqlJson(PR_SEARCH, { q: `is:pr is:open user:${owner}` })).data?.search?.nodes ?? [];
+      const prs = (await search(PR_SEARCH, { q: `is:pr is:open user:${owner}` })).data?.search?.nodes ?? [];
       for (const n of prs as any[]) {
         if (!n || (n.__typename && n.__typename !== "PullRequest")) continue;
         const repo = n.repository?.nameWithOwner;
@@ -174,7 +201,7 @@ async function loadOpen(gh: OpenGh, repos: string[], onSkip?: (s: StallSkip) => 
       }
     } catch (e) { prErr = e; }
     try {
-      const issues = (await gh.graphqlJson(ISSUE_SEARCH, { q: `is:issue is:open label:ai-ready user:${owner}` })).data?.search?.nodes ?? [];
+      const issues = (await search(ISSUE_SEARCH, { q: `is:issue is:open label:ai-ready user:${owner}` })).data?.search?.nodes ?? [];
       for (const n of issues as any[]) {
         if (!n || (n.__typename && n.__typename !== "Issue")) continue;
         const repo = n.repository?.nameWithOwner;
@@ -189,7 +216,7 @@ async function loadOpen(gh: OpenGh, repos: string[], onSkip?: (s: StallSkip) => 
     // #183: PRs merged in the last day, to say which had no APPROVE verdict at the merged head (and who merged them).
     try {
       const since = new Date(now - MERGED_LOOKBACK_HOURS * 3600_000).toISOString().slice(0, 19) + "Z";
-      const merged = (await gh.graphqlJson(MERGED_SEARCH, { q: `is:pr is:merged user:${owner} updated:>=${since}` })).data?.search?.nodes ?? [];
+      const merged = (await search(MERGED_SEARCH, { q: `is:pr is:merged user:${owner} updated:>=${since}` })).data?.search?.nodes ?? [];
       for (const n of merged as any[]) {
         if (!n || (n.__typename && n.__typename !== "PullRequest")) continue;
         const slot = map.get(n.repository?.nameWithOwner);
@@ -368,5 +395,6 @@ export async function stallPatrol(args: string[], gh: OpenGh, o: { now?: Date; l
   const items = await findStalls(gh, repos, { ...(o.now ? { now: o.now } : {}), ...(o.leadOf ? { leadOf: o.leadOf } : {}), ...(o.issueSteps ? { issueSteps: o.issueSteps } : {}), onSkip: (s) => skips.push(s) });
   const { text, seen } = stallReport(items, { ...(o.now ? { now: o.now } : {}), ...(o.leadOf ? { leadOf: o.leadOf } : {}), seen: o.readSeen?.() ?? {}, skips });
   o.writeSeen?.(seen);
-  return text;
+  // #324: a run that skipped repositories says so on its own line, so the gate output (and the lead's report) carries it.
+  return (skips.length ? `ERROR stall-patrol-skipped repos=${skips.length}\n` : "") + text;
 }

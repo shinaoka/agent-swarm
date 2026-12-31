@@ -943,3 +943,20 @@ describe("a configuration reload keeps the lead's own work room (#321)", () => {
     f.reg.unregister();
   });
 });
+
+describe("a lead writes its handoff at stop from the continuing session (#309, part 3)", () => {
+  it("writes the last assistant messages of the stored session at stop", async () => {
+    const f = faux();
+    const dir = configWithLead();
+    appendFileSync(join(dir, "project.toml"), "\n[session]\nenabled = [\"lead:demo\"]\n");
+    const { d, memoryDir } = boot(f, { configDir: dir });
+    const { writeStoredSession } = await import("../src/continuing.js");
+    writeStoredSession((d as any).o.stateDir, { v: 1, updatedAt: "2026-12-30T00:00:00Z", messages: [
+      { role: "assistant", content: [{ type: "text", text: "STOP-HANDOFF: waiting for the review of p1.1" }], timestamp: 1 } as any,
+    ] });
+    await d.stop();
+    expect(readFileSync(join(memoryDir, "handoff.md"), "utf8")).toContain("written at program stop");
+    expect(readFileSync(join(memoryDir, "handoff.md"), "utf8")).toContain("STOP-HANDOFF");
+    f.reg.unregister();
+  });
+});

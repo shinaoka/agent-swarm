@@ -11,13 +11,34 @@
 export interface OwnerMergeRule {
   repo: string;
   paths?: string[];
+  /** #322: PRs whose author is not in this list need the owner's message (`repo = "*"` for every repository of the project). */
+  authorsExcept?: string[];
   /** require the message to be newer than the PR's present head commit (default: it may predate the head) */
   messageAfterHead?: boolean;
 }
 
-export function ownerMergeRuleFor(rules: OwnerMergeRule[] | undefined, repo: string): OwnerMergeRule | undefined {
+/** Every rule that names this repository (`owner/name`, or `*` for any repository of the project). */
+export function ownerMergeRulesFor(rules: OwnerMergeRule[] | undefined, repo: string): OwnerMergeRule[] {
   const r = String(repo ?? "").toLowerCase();
-  return (rules ?? []).find((x) => x.repo.toLowerCase() === r);
+  return (rules ?? []).filter((x) => x.repo === "*" || x.repo.toLowerCase() === r);
+}
+
+export function ownerMergeRuleFor(rules: OwnerMergeRule[] | undefined, repo: string): OwnerMergeRule | undefined {
+  return ownerMergeRulesFor(rules, repo)[0];
+}
+
+/** #322: is the PR's author outside the rule's exceptions? A co-authored PR is decided by the PR's author. */
+export function authorNeedsOwner(rule: OwnerMergeRule, author: string | undefined): boolean {
+  if (!rule.authorsExcept) return false;
+  const a = String(author ?? "").toLowerCase();
+  return !rule.authorsExcept.some((x) => x.toLowerCase() === a);
+}
+
+/** #322: should this PR's step carry the program's hold ("needs the owner's number") for an author rule? */
+export function authorHoldFor(rules: OwnerMergeRule[] | undefined, repo: string, author: string | undefined): string | undefined {
+  const hit = ownerMergeRulesFor(rules, repo).find((r) => r.authorsExcept && authorNeedsOwner(r, author));
+  if (!hit) return undefined;
+  return `needs the owner's number: author ${author ?? "unknown"} is not in authors_except (${(hit.authorsExcept ?? []).join(", ")}) — [[owner_merge]] ${hit.repo}; the owner's message naming ${repo}#… (recorded with task_update owner_event) lifts it`;
 }
 
 /** The paths a unified diff changes (the b/ side of each `diff --git` line). */

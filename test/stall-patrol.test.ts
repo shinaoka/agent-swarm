@@ -318,3 +318,26 @@ describe("the untouched-ai-ready check reads the lead's ledger (#320)", () => {
     expect(f!.action).toContain("current notes");
   });
 });
+
+describe("stall-patrol survives a burst of search queries (#324)", () => {
+  const err = (msg: string) => Object.assign(new Error(msg), {});
+  it("names the HTTP status/body of a failed search instead of only Command failed, and prints the skipped count", async () => {
+    const gh = { graphqlJson: async () => { throw err("Command failed: gh api graphql -f query=query($q:String!)\nHTTP 502: Bad Gateway (stall-patrol test)"); } } as any;
+    const skips: any[] = [];
+    await findStalls(gh, ["org/repo"], { now: NOW, onSkip: (s) => skips.push(s) });
+    expect(skips.length).toBeGreaterThan(0);
+    expect(skips[0].reason).toContain("HTTP 502: Bad Gateway");
+    expect(skips[0].reason).not.toMatch(/^Command failed/);
+    const text = await stallPatrol(["--repos", "org/repo"], gh, { now: NOW });
+    expect(text.startsWith("ERROR stall-patrol-skipped repos=")).toBe(true);
+  });
+  it("retries a rate-limited search once after a pause, and scans the repositories when it answers", async () => {
+    let n = 0;
+    const gh = { graphqlJson: async () => { n++; if (n === 1) throw err("Command failed: gh api graphql\nHTTP 403: API rate limit exceeded for user"); return { data: { search: { nodes: [] } } }; } } as any;
+    const skips: any[] = [];
+    const items = await findStalls(gh, ["org/repo"], { now: NOW, onSkip: (s) => skips.push(s) });
+    expect(items).toEqual([]);
+    expect(skips, JSON.stringify(skips)).toEqual([]); // the retry succeeded
+    expect(n).toBeGreaterThanOrEqual(3); // first search twice + the other two
+  });
+});

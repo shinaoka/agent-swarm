@@ -2321,3 +2321,61 @@ describe("re-requesting a step hands over the previous worker's last message (#3
     expect(ctx.ledger.step("p1.1")!.handle?.worker).toBeUndefined(); // the stale binding was dropped
   });
 });
+
+describe("pr_merge matches [[owner_merge]] by author (#322)", () => {
+  const prMerge = (ctx: LeadContext, args: any) => buildLeadTools(ctx).find((t) => t.name === "pr_merge")!.execute("id", args) as any;
+  const text = (r: any): string => String(r?.content?.[0]?.text ?? "");
+  const setup = (author: string, mergeable = "MERGEABLE") => {
+    const ctx = leadCtx({ merges: { merge: async () => "merged" } });
+    (ctx.cfg.project as any).ownerMerge = [{ repo: "*", authorsExcept: ["shinaoka", "app/example-bot"] }];
+    const gh = ctx.gh as unknown as FakeGh;
+    (gh as any).prDiff = async () => "diff --git a/src/a.rs b/src/a.rs\n+++ b/src/a.rs\n+ x";
+    gh.prs.set(21, { number: 21, author, labels: [], headSha: "abcdef1", reviewHeads: ["abcdef1"], mergeable } as any);
+    gh.comments.set(21, [{ author: "reviewer", at: "2026-12-03T10:00:00Z", body: "Verdict: APPROVE\nBlocking items: 0\nHead reviewed: abcdef1" }]);
+    ctx.ledger.createPlan({ title: "track PR", steps: [{ title: "merge it", done_when: { type: "pr_merged", repo: "org/repo-a", pr: 21 } }] }, "lead:demo");
+    return { ctx, gh };
+  };
+  const ownerSays = (ctx: any, body: string) => { ctx.ledger.ownerEvents = () => true; ctx.ledger.ownerEventLookup = () => ({ thread: "$t", time: "2026-12-03T10:00:00Z", body }); };
+
+  it("refuses an outside author's PR without the owner's message, and merges with it", async () => {
+    const { ctx } = setup("outsider");
+    await expect(prMerge(ctx, { repo: "org/repo-a", number: 21 })).rejects.toThrow(/author outsider is not in authors_except.*No step for this PR records an owner message/s);
+    ownerSays(ctx, "org/repo-a#21 OK, merge");
+    ctx.ledger.setStepOwnerEvent("p1.1", "$own", "lead:demo");
+    expect(text(await prMerge(ctx, { repo: "org/repo-a", number: 21 }))).toBe("merged");
+  });
+
+  it("a listed author's PR (and an app author) merges as before", async () => {
+    for (const author of ["shinaoka", "app/example-bot"]) {
+      const { ctx } = setup(author);
+      expect(text(await prMerge(ctx, { repo: "org/repo-a", number: 21 }))).toBe("merged");
+    }
+  });
+
+  it("a repo = '*' rule and a paths rule for the same repository are both checked", async () => {
+    const { ctx } = setup("shinaoka"); // a listed author: the author rule does not apply
+    (ctx.cfg.project as any).ownerMerge = [
+      { repo: "*", authorsExcept: ["shinaoka"] },
+      { repo: "org/repo-a", paths: ["src/a.rs"] },
+    ];
+    await expect(prMerge(ctx, { repo: "org/repo-a", number: 21 })).rejects.toThrow(/org\/repo-a: paths src\/a\.rs.*No step for this PR records an owner message/s);
+  });
+
+  it("a PR of an outside author is refused before any auto-merge could be armed", async () => {
+    const { ctx } = setup("outsider", "BLOCKED");
+    await expect(prMerge(ctx, { repo: "org/repo-a", number: 21 })).rejects.toThrow(/needs the owner's approval to merge.*authors_except/s);
+  });
+
+  it("a step that gets a PR handle of an outside author carries the hold, lifted by the recorded owner message", async () => {
+    const { ctx } = setup("outsider");
+    await callTool(ctx, "task_update", { step: "p1.1", kind: "job" });
+    await callTool(ctx, "task_update", { step: "p1.1", handle: { repo: "org/repo-a", pr: 21 } });
+    const held = ctx.ledger.step("p1.1")!;
+    expect(held.hold?.by).toBe("owner_merge");
+    expect(held.hold?.text).toMatch(/needs the owner's number: author outsider/);
+    ownerSays(ctx, "merge #21");
+    await callTool(ctx, "task_update", { step: "p1.1", owner_event: "$own" });
+    expect(ctx.ledger.step("p1.1")!.hold).toBeUndefined();
+    expect(ctx.ledger.step("p1.1")!.owner_event).toBe("$own");
+  });
+});

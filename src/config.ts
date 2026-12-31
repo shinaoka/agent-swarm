@@ -491,10 +491,11 @@ export function parseProject(text: string): ProjectConfig {
     if (raw === undefined) return undefined;
     if (!Array.isArray(raw)) throw new Error("config: owner_merge must be a list of [[owner_merge]] tables");
     return raw.map((r: any) => {
-      if (typeof r?.repo !== "string" || !/^[\w.-]+\/[\w.-]+$/.test(r.repo)) throw new Error(`config: owner_merge.repo must be owner/name, not ${JSON.stringify(r?.repo)}`);
+      if (typeof r?.repo !== "string" || !(r.repo === "*" || /^[\w.-]+\/[\w.-]+$/.test(r.repo))) throw new Error(`config: owner_merge.repo must be owner/name or "*", not ${JSON.stringify(r?.repo)}`);
+      if (r.authors_except !== undefined && (!Array.isArray(r.authors_except) || r.authors_except.some((x: any) => typeof x !== "string" || !x.trim()))) throw new Error("config: owner_merge.authors_except must be a list of GitHub logins");
       if (r.paths !== undefined && (!Array.isArray(r.paths) || r.paths.some((x: any) => typeof x !== "string" || !x.trim()))) throw new Error("config: owner_merge.paths must be a list of paths");
       if (r.message_after_head !== undefined && typeof r.message_after_head !== "boolean") throw new Error("config: owner_merge.message_after_head must be true or false");
-      return { repo: r.repo, ...(Array.isArray(r.paths) && r.paths.length ? { paths: r.paths.map((x: string) => x.trim()) } : {}), ...(r.message_after_head === true ? { messageAfterHead: true } : {}) };
+      return { repo: r.repo, ...(Array.isArray(r.paths) && r.paths.length ? { paths: r.paths.map((x: string) => x.trim()) } : {}), ...(Array.isArray(r.authors_except) && r.authors_except.length ? { authorsExcept: r.authors_except.map((x: string) => x.trim()) } : {}), ...(r.message_after_head === true ? { messageAfterHead: true } : {}) };
     });
   })();
   return {
