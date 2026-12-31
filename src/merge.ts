@@ -18,9 +18,11 @@ export class OwnRepoMerger implements MergePort {
     return !!(await gh.disableAutoMerge(repo, pr));
   }
 
-  async merge(a: { repo: string; pr: number; head?: string }): Promise<string> {
+  async merge(a: { repo: string; pr: number; head?: string; method?: "squash" | "merge" | "rebase" }): Promise<string> {
     if (!this.d.repos.includes(a.repo)) throw new Error(`refused: ${a.repo} is not one of your own repositories; only those can be merged`);
-    const method = await this.d.gh.defaultMergeMethod(a.repo);
+    // #325: a chosen method (e.g. "merge" for a PR bringing main into an integration branch) is used as given and not
+    // traded for another one when GitHub refuses it; the method that landed is what the merge record carries.
+    const method = a.method ?? (await this.d.gh.defaultMergeMethod(a.repo));
     // Auto-merge outlives the head it was armed for (#293). It is safe only where the branch requires the verdict at the
     // head: a new head then has none and GitHub waits. Where that is not required, or cannot be read, nothing is armed.
     const policy = await (this.d.gh as any).protection?.(a.repo).catch(() => undefined);
@@ -33,7 +35,7 @@ export class OwnRepoMerger implements MergePort {
     }
     let r;
     try {
-      r = await this.d.gh.mergePr(a.repo, a.pr, method, { ...(a.head ? { head: a.head } : {}), auto });
+      r = await this.d.gh.mergePr(a.repo, a.pr, method, { ...(a.head ? { head: a.head } : {}), auto, ...(a.method ? { noFallback: true } : {}) });
     } catch (e) {
       // "base branch policy prohibits the merge" names nothing. GitHub stays the authority, but a refusal an agent cannot
       // attribute costs a run and a round trip: say which required context is red, pending or absent at this head (#68).
@@ -44,10 +46,10 @@ export class OwnRepoMerger implements MergePort {
       throw new Error((detail ? `${why}\n\nWhich requirement blocks (read from the branch's protection and the head's checks):\n${detail}` : why) + next);
     }
     if (r && (r as any).method) return `merged ${a.repo}#${a.pr} by ${(r as any).method} (the repository's default method, ${method}, was refused)`;
-    if (r && (r as any).queued) return `queued ${a.repo}#${a.pr} for auto-merge (${method}): the branch policy refuses the merge now, and GitHub merges it when the last requirement is met. The refusal said: ${(r as any).why.split("\n")[0]}`;
+    if (r && (r as any).queued) return `queued ${a.repo}#${a.pr} for auto-merge (${(r as any).method ?? method}): the branch policy refuses the merge now, and GitHub merges it when the last requirement is met. The refusal said: ${(r as any).why.split("\n")[0]}`;
     try {
       const after = await (this.d.gh as any).pr?.(a.repo, a.pr).catch(() => undefined);
-      this.d.onMerged?.({ repo: a.repo, pr: a.pr, head: after?.headSha ?? "", ...(after?.mergeCommit ? { mergeCommit: String(after.mergeCommit) } : {}), method });
+      this.d.onMerged?.({ repo: a.repo, pr: a.pr, head: after?.headSha ?? "", ...(after?.mergeCommit ? { mergeCommit: String(after.mergeCommit) } : {}), method: (r as any)?.method ?? method });
     } catch { /* the record is best effort: the merge happened either way */ }
     return `merged ${a.repo}#${a.pr} by ${method}`;
   }

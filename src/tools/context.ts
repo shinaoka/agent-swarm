@@ -77,7 +77,7 @@ export interface SharedContext {
 }
 
 /** What a lead may read and write on GitHub: metadata, comments and labels, issues and PRs, tags and releases. No review, no merge, no diff here. */
-export type LeadGithub = Pick<GithubApi, "contributorClass" | "pr" | "issue" | "listOpen" | "comment" | "addLabel" | "assign" | "isOutsideContributor" | "approveRun" | "prEvents" | "commitDate" | "prChecks" | "issueComments" | "releaseGet" | "releasesList" | "protection" | "rerunFailed" | "commitStatuses" | "compare" | "commitParents" | "tagCommit" | "rulesets"> & GithubWriter;
+export type LeadGithub = Pick<GithubApi, "contributorClass" | "pr" | "issue" | "listOpen" | "comment" | "addLabel" | "assign" | "isOutsideContributor" | "approveRun" | "prEvents" | "commitDate" | "prChecks" | "issueComments" | "releaseGet" | "releasesList" | "protection" | "rerunFailed" | "commitStatuses" | "compare" | "commitParents" | "tagCommit" | "rulesets" | "defaultBranch"> & GithubWriter;
 /**
  * The narrowed GitHub client a lead's tools get: reads, comments, labels, issues, PRs, tags and releases; no review, no
  * merge. It is built here rather than inline in the lead so its surface can be tested: two tool bugs (#208 repoFile,
@@ -105,6 +105,7 @@ export function leadGithub(gh: GithubApi & GithubReader & GithubWriter & GithubM
     tagCommit: (r, t) => ((gh as any).tagCommit ? (gh as any).tagCommit(r, t) : Promise.resolve(undefined)),
     compare: (r, base, head) => (gh.compare ? gh.compare(r, base, head) : Promise.reject(new Error("this program cannot read commits and diffs from GitHub"))),
     commitParents: (r, ref) => (gh.commitParents ? gh.commitParents(r, ref) : Promise.reject(new Error("this program cannot read commits and diffs from GitHub"))),
+    defaultBranch: (r: string) => (gh.defaultBranch ? gh.defaultBranch(r) : Promise.resolve("")),
     isOutsideContributor: (r, l) => gh.isOutsideContributor?.(r, l) ?? Promise.resolve(false),
     contributorClass: (r, l) => gh.contributorClass?.(r, l) ?? Promise.resolve({ class: "unreadable" as const, login: l, repo: r, evidence: "this program cannot read memberships" }),
     approveRun: (r, id) => gh.approveRun?.(r, id) ?? Promise.reject(new Error("this program cannot approve runs")),
@@ -127,8 +128,8 @@ export type LeadReader = Pick<GithubReader, "prDiff" | "prDiscussion" | "ciLogs"
 
 /** `pr_merge`: own repository, then GitHub's rules decide. Wired by the merge part (item 3). */
 export interface MergePort {
-  /** `head`: the head the gate checked; the merge is refused when the PR has moved on. */
-  merge(a: { repo: string; pr: number; head?: string }): Promise<string>;
+  /** `head`: the head the gate checked; the merge is refused when the PR has moved on. `method`: #325, the chosen merge method. */
+  merge(a: { repo: string; pr: number; head?: string; method?: "squash" | "merge" | "rebase" }): Promise<string>;
 }
 
 /**

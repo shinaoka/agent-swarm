@@ -208,3 +208,24 @@ describe("auto-merge and the head (#293)", () => {
     await expect(new OwnRepoMerger({ repos: ["org/repo"], gh: gh as any }).merge({ repo: "org/repo", pr: 9 })).rejects.toThrow(/Nothing was armed/);
   });
 });
+
+describe("#325 the caller's merge method is used as given", () => {
+  it("a chosen method reaches GitHub and is not traded for another when refused", async () => {
+    const gh = new FakeGh();
+    const m = new OwnRepoMerger({ repos: ["org/own"], gh });
+    await m.merge({ repo: "org/own", pr: 3, method: "merge" });
+    expect(gh.merges).toEqual([{ repo: "org/own", n: 3, method: "merge" }]);
+    const calls: string[][] = [];
+    const runner = async (a: string[]) => {
+      calls.push(a);
+      if (a.includes("--squash")) throw Object.assign(new Error("Command failed: gh pr merge"), { stderr: "X Pull request #5 is not mergeable: this branch can't be rebased\n" });
+      return "";
+    };
+    const g = new GhCli(1000, runner);
+    await expect(g.mergePr("org/own", 5, "squash", { noFallback: true })).rejects.toThrow(/can't be rebased/);
+    expect(calls.some((a) => a.includes("--merge"))).toBe(false);
+    // without a chosen method the old fallback stands (GitHub refused the repository's default for this head)
+    const r = await g.mergePr("org/own", 5, "squash");
+    expect((r as any).method).toBe("merge");
+  });
+});

@@ -2379,3 +2379,36 @@ describe("pr_merge matches [[owner_merge]] by author (#322)", () => {
     expect(ctx.ledger.step("p1.1")!.owner_event).toBe("$own");
   });
 });
+
+describe("pr_merge needs an explicit method for a branch-into-branch PR (#325)", () => {
+  const prMerge = (ctx: LeadContext, args: any) => buildLeadTools(ctx).find((t) => t.name === "pr_merge")!.execute("id", args) as any;
+  const text = (r: any): string => String(r?.content?.[0]?.text ?? "");
+  const setup = () => {
+    const methods: Array<string | undefined> = [];
+    const ctx = leadCtx({ merges: { merge: async (a: any) => { methods.push(a.method); return "merged"; } } });
+    const gh = ctx.gh as unknown as FakeGh;
+    gh.defaultBranchName = "main";
+    gh.prs.set(30, { number: 30, author: "shinaoka", labels: [], headSha: "abcdef1", reviewHeads: ["abcdef1"], base: "integration" } as any);
+    gh.comments.set(30, [{ author: "reviewer", at: "2026-12-03T10:00:00Z", body: "Verdict: APPROVE\nBlocking items: 0\nHead reviewed: abcdef1" }]);
+    gh.commits.set("abcdef1", { sha: "abcdef1", parents: ["p1", "p2"] });
+    gh.compares.set("p1...main", { status: "diverged", files: [] });
+    gh.compares.set("p2...main", { status: "ahead", files: [] });
+    return { ctx, gh, methods };
+  };
+  it("refuses without method, merges with method=merge and records it", async () => {
+    const { ctx, methods } = setup();
+    await expect(prMerge(ctx, { repo: "org/repo-a", number: 30 })).rejects.toThrow(/brings main into integration.*method="merge"/s);
+    expect(text(await prMerge(ctx, { repo: "org/repo-a", number: 30, method: "merge" }))).toBe("merged");
+    expect(methods).toEqual(["merge"]);
+  });
+  it("a PR whose base is the default branch, or whose head is not a merge of it, merges with the default method", async () => {
+    const a = setup();
+    a.gh.prs.get(30)!.base = "main";
+    expect(text(await prMerge(a.ctx, { repo: "org/repo-a", number: 30 }))).toBe("merged");
+    expect(a.methods).toEqual([undefined]);
+    const b = setup();
+    b.gh.commits.set("abcdef1", { sha: "abcdef1", parents: ["p1"] });
+    expect(text(await prMerge(b.ctx, { repo: "org/repo-a", number: 30 }))).toBe("merged");
+    expect(b.methods).toEqual([undefined]);
+  });
+});

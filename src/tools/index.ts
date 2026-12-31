@@ -1013,8 +1013,8 @@ const workerRequestCancel = (ctx: LeadContext) =>
     });
 
 const prMerge = (ctx: LeadContext) =>
-  mk("pr_merge", "Merge a PR of your own repositories with the repository's own method. The program checks first: a cross-provider review must be done (no `xreview:requested` left), a review must cover the current head (or the `xreview:done` label, or a carried verdict the program can verify — see `review_carry`), and an external contributor's PR is never yours to merge — those belong to the owner. GitHub then enforces the repository's own rules and a refusal is returned with its reason. Upstream is never merged.",
-    Type.Object({ repo: Type.String(), number: Type.Integer(), why: opt(Type.String({ description: "one line for the PR's timeline when the merge is a deliberate exception (the owner said so)" })), disable_auto: opt(Type.Boolean({ description: "disarm an auto-merge an earlier call armed, instead of merging (#293)" })) }),
+  mk("pr_merge", "Merge a PR of your own repositories (the repository's merge method unless `method` names one: squash, merge or rebase). A PR whose head is a merge commit with a parent on the default branch and whose base is not the default branch needs an explicit `method` (a PR bringing main into an integration branch must land as a merge commit; without `method` it is refused). The program checks first: a cross-provider review must be done (no `xreview:requested` left), a review must cover the current head (or the `xreview:done` label, or a carried verdict the program can verify — see `review_carry`), and an external contributor's PR is never yours to merge — those belong to the owner. GitHub then enforces the repository's own rules and a refusal is returned with its reason. Upstream is never merged.",
+    Type.Object({ repo: Type.String(), number: Type.Integer(), method: opt(Type.Union([Type.Literal("squash"), Type.Literal("merge"), Type.Literal("rebase")], { description: "the merge method (default: the repository's own); a PR of one branch into another needs \"merge\"" })), why: opt(Type.String({ description: "one line for the PR's timeline when the merge is a deliberate exception (the owner said so)" })), disable_auto: opt(Type.Boolean({ description: "disarm an auto-merge an earlier call armed, instead of merging (#293)" })) }),
     async (a) => {
       // #293: an auto-merge armed by a refused merge could not be read or undone by any agent. `disable_auto` disarms it.
       if (a.disable_auto) {
@@ -1332,8 +1332,25 @@ const prMerge = (ctx: LeadContext) =>
       if (pr?.mergeable === "CONFLICTING") {
         throw new Error(`refused: ${a.repo}#${a.number} is CONFLICTING (it cannot be merged into ${pr.base}). Nothing was armed: resolve the conflict (merge the base into the branch, or rebase) and call pr_merge again. If an earlier call armed auto-merge, disarm it with pr_merge disable_auto=true.`);
       }
-      const merged = await ctx.merges.merge({ repo: a.repo, pr: a.number, ...(pr?.headSha ? { head: pr.headSha } : {}) });
-      ctx.auditMerge?.({ ...audit, result: "merged" });
+      // #325: a PR that brings one branch into another (head is a merge commit with a parent on the default branch, base
+      // is not the default branch) has to land as a real merge commit: the default method (usually squash) would lose
+      // the merged history and the next merge meets the same conflicts. Without an explicit `method` ask for it.
+      if (!a.method && pr && pr.base && pr.headSha) {
+        const def = await (ctx.gh as any).defaultBranch?.(a.repo).catch(() => "") ?? "";
+        if (def && pr.base !== def) {
+          let mergedIn = false;
+          try {
+            const parents = await ctx.gh.commitParents?.(a.repo, pr.headSha);
+            for (const p of parents?.parents ?? []) {
+              const cmp = await ctx.gh.compare?.(a.repo, p, def);
+              if (cmp && (cmp.status === "ahead" || cmp.status === "identical")) { mergedIn = true; break; }
+            }
+          } catch { /* the commits cannot be read here: no refusal from this rule */ }
+          if (mergedIn) throw new Error(`refused: ${a.repo}#${a.number} brings ${def} into ${pr.base} (its head ${pr.headSha.slice(0, 8)} is a merge commit with a parent on ${def}), and the repository's default merge method would lose that history. Call pr_merge again with method="merge" (or "rebase"/"squash" deliberately); the chosen method is written into the merge record.`);
+        }
+      }
+      const merged = await ctx.merges.merge({ repo: a.repo, pr: a.number, ...(pr?.headSha ? { head: pr.headSha } : {}), ...(a.method ? { method: a.method } : {}) });
+      ctx.auditMerge?.({ ...audit, result: "merged", ...(a.method ? { method: a.method } : {}) });
       // #223: "queued for auto-merge" is not "done": the verdict at the head is on record, but the repository's required
       // `verdict at head` status may still be red (the xreview-labels run failed). Check it, refresh once, and report a
       // status that is still not green instead of leaving the PR waiting silently.

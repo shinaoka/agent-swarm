@@ -111,6 +111,8 @@ export class FakeGh implements GithubApi, GithubReader, GithubWriter, GithubMerg
   merges: Array<{ repo: string; n: number; method: string }> = [];
   mergeRefusal?: string;
   async defaultMergeMethod() { return this.method; }
+  defaultBranchName = "main";
+  async defaultBranch() { return this.defaultBranchName; }
   async mergePr(repo: string, n: number, method: "merge" | "squash" | "rebase") { if (this.mergeRefusal) throw new Error(this.mergeRefusal); this.merges.push({ repo, n, method }); }
   async postReview(_r: string, n: number, b: string, e: string) { this.posted.push(`review ${n} ${e}: ${b}`); }
 }

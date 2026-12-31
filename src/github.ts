@@ -68,6 +68,8 @@ export interface GithubApi {
   commitDate?(repo: string, sha: string): Promise<string>;
   /** Two refs compared: what a carried verdict is verified against (#172). */
   compare?(repo: string, base: string, head: string): Promise<CompareResult>;
+  /** #325: the repository's default branch (`main`). */
+  defaultBranch?(repo: string): Promise<string>;
   /** A commit's full sha and parents (#172): whether a new head is a merge whose first parent is the reviewed head. */
   commitParents?(repo: string, ref: string): Promise<{ sha: string; parents: string[] }>;
   /**
@@ -140,7 +142,7 @@ export interface GithubMerger {
   /** The repository's default merge method, as GitHub reports it for the caller. */
   defaultMergeMethod(repo: string): Promise<MergeMethod>;
   /** `gh pr merge` with `method`. GitHub's refusal is thrown with its own text (it names the missing check or review). */
-  mergePr(repo: string, n: number, method: MergeMethod, o?: MergeOptions): Promise<{ queued: boolean; why?: string } | void>;
+  mergePr(repo: string, n: number, method: MergeMethod, o?: MergeOptions): Promise<{ queued: boolean; why?: string; method?: MergeMethod } | void>;
   /** #293: whether auto-merge is armed on this PR, and the way to disarm it (GraphQL; a REST merge has no such switch). */
   autoMerge?(repo: string, n: number): Promise<{ armed: boolean; head?: string; method?: string }>;
   disableAutoMerge?(repo: string, n: number): Promise<boolean>;
@@ -152,6 +154,8 @@ export interface MergeOptions {
   head?: string;
   /** Whether auto-merge may be armed when a branch policy says "not yet" (#293). */
   auto?: boolean;
+  /** #325: the caller chose the method: do not fall back to another one when GitHub refuses it. */
+  noFallback?: boolean;
 }
 
 /** Where a login stands relative to a repository; `outside` is the only class that asks the owner (issue #64). */
@@ -769,6 +773,13 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
     return String(id);
   }
 
+  /** #325: the default branch of the repository (for a PR that brings one branch into another). */
+  async defaultBranch(repo: string): Promise<string> {
+    const r = checkRepo(repo);
+    const j = (await this.ghJson(["api", `repos/${r}`])) as any;
+    return String(j?.default_branch ?? "");
+  }
+
   async mergePr(repo: string, n: number, method: MergeMethod, o: MergeOptions = {}) {
     // The merge is bound to the head that was checked: a push between the check and the merge makes GitHub refuse it.
     const atHead = o.head ? ["--match-head-commit", o.head] : [];
@@ -777,7 +788,7 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
       const why = String(e?.stderr ?? "").trim() || e.message;
       // The repository's default method can be refused for a head it cannot take (a branch carrying a merge commit cannot be
       // rebased): retry once with squash, then merge commit, and say which one landed (#50, #51).
-      if (/can't be rebased|not mergeable|merge method.*not allowed/i.test(why)) {
+      if (!o.noFallback && /can't be rebased|not mergeable|merge method.*not allowed/i.test(why)) {
         for (const other of ["squash", "merge"] as MergeMethod[]) {
           if (other === method) continue;
           try { await this.gh(["pr", "merge", String(n), "-R", checkRepo(repo), `--${other}`, ...atHead]); return { queued: false, method: other }; }
