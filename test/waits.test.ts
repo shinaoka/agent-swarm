@@ -112,7 +112,7 @@ describe("the program checks what a waiting step waits for (#279)", () => {
     const down = await probeBenchHost("evo2_vpn", now, async () => { throw new Error("ssh: connect to host: No route to host"); });
     expect(down.ok).toBe(false);
     expect(down.error).toMatch(/No route to host/);
-    const got = await probeBenchHost("evo2_vpn", now, async (_h, cmd) => { expect(cmd).toBe(BENCH_PROBE_COMMAND); return "---\n8\n"; });
+    const got = await probeBenchHost("evo2_vpn", now, async (_h, cmd) => { expect(cmd).toBe(BENCH_PROBE_COMMAND); expect(cmd).toContain("nproc --all"); return "---\n8\n"; });
     expect(got).toMatchObject({ ok: true, cores: 8, jobs: {} });
   });
 });

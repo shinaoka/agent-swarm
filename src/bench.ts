@@ -33,7 +33,9 @@ export function parseBenchProbe(out: string, now: Date): BenchProbe {
   return { ok: true, jobs, ...(Number.isFinite(cores) && cores > 0 ? { cores } : {}) };
 }
 
-export const BENCH_PROBE_COMMAND = "squeue -h -o '%i|%T|%r|%C|%j' 2>/dev/null; echo ---; nproc";
+// `nproc --all`: the login's own nproc is the cgroup/affinity limit (2 on evo2), not the host's cores (16). The full-core
+// check needs the host's cores, or every small job would look like a full-core one and stop the readings.
+export const BENCH_PROBE_COMMAND = "squeue -h -o '%i|%T|%r|%C|%j' 2>/dev/null; echo ---; nproc --all";
 
 /** Run the probe on `host` through ssh (a test injects the runner). */
 export async function probeBenchHost(host: string, now: Date, ssh: (host: string, cmd: string) => Promise<string> = defaultSsh): Promise<BenchProbe> {
