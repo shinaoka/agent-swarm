@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { deltaContext, estimateTokens, headingKey, readStoredSession, snapshotOf, stripThinking, writeStoredSession } from "../src/continuing.js";
+import { deltaContext, estimateTokens, headingKey, readStoredSession, sessionMemo, snapshotOf, stripThinking, writeStoredSession } from "../src/continuing.js";
 
 const steps = (lines: string) => `# Open steps (${lines.split("\n").length} of ${lines.split("\n").length})\n${lines}`;
 const ctx = (stepsBody: string, handoff: string, now: string, extra = "") => [steps(stepsBody), `# handoff.md\n\n${handoff}`, extra, `# Now\n${now}`].filter(Boolean).join("\n\n");
@@ -46,6 +46,26 @@ describe("a continuing session is sent only what changed (#309)", () => {
     expect(estimateTokens(back.messages)).toBeGreaterThan(0);
     expect(headingKey("# Open steps (3 of 4; 1 waits)")).toBe("# Open steps");
     expect(readStoredSession(join(dir, "missing"))).toBeUndefined();
+  });
+});
+
+describe("MEMORY.md of a session (#308)", () => {
+  it("starts from the current text, sends each change once, and takes the current text again when the session is fresh", () => {
+    const a = sessionMemo(undefined, "x\ny", true);
+    expect(a).toEqual({ memo: { base: "x\ny", sent: "x\ny" }, text: "" });
+    expect(sessionMemo(a.memo, "x\ny", false)).toEqual({ memo: a.memo, text: "" });
+    const b = sessionMemo(a.memo, "x\nz", false);
+    expect(b.memo).toEqual({ base: "x\ny", sent: "x\nz" });
+    expect(b.text).toContain("- y\n+ z");
+    expect(b.text).not.toContain("- x");
+    expect(sessionMemo(b.memo, "x\nz", false).text).toBe("");
+    // back to the first text: the session must hear that too
+    expect(sessionMemo(b.memo, "x\ny", false).text).toContain("- z\n+ y");
+    // after a compaction the new text is in the system prompt
+    expect(sessionMemo(b.memo, "x\nz", true)).toEqual({ memo: { base: "x\nz", sent: "x\nz" }, text: "" });
+  });
+  it("a session stored before the change has no memo: the current text is its base", () => {
+    expect(sessionMemo(undefined, "x", false)).toEqual({ memo: { base: "x", sent: "x" }, text: "" });
   });
 });
 

@@ -169,6 +169,19 @@ describe("the thinking level reaches the transport (#213)", () => {
 });
 
 describe("a conversation id reaches the transport (#Command Code session header)", () => {
+  it("puts the session id into the request body as prompt_cache_key only when asked (#308)", async () => {
+    for (const bodyCacheKey of [true, false]) {
+      const f = faux();
+      const { o } = opts(f, { requireAck: false, sessionId: "agent-key-1", ...(bodyCacheKey ? { bodyCacheKey } : {}) });
+      const seen: any[] = [];
+      f.reg.setResponses([f.say("done")]);
+      await executeRun({ ...o, streamFn: (model: any, context: any, options: any) => { seen.push(options); return streamSimple(model, context, options); } });
+      expect(seen[0].sessionId).toBe("agent-key-1");
+      if (bodyCacheKey) expect(await seen[0].onPayload({ model: "m", messages: [] })).toEqual({ model: "m", messages: [], prompt_cache_key: "agent-key-1" });
+      else expect(seen[0].onPayload).toBeUndefined();
+      f.reg.unregister();
+    }
+  });
   it("passes sessionId and the configured session header on every request", async () => {
     const f = faux();
     const { o } = opts(f, { requireAck: false, sessionId: "$thread-1", sessionHeader: "CommandCode-Session-Id" });

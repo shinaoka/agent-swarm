@@ -21,7 +21,7 @@ import { Refusal, Spend } from "./spend.js";
 import { RequestBook, describeRequest, formatAnswer } from "./worker-requests.js";
 import { systemPrompt } from "./prompt.js";
 import { cacheLogger } from "./cache-log.js";
-import { compactIfNeeded, continuingEnabled, deltaContext, readStoredSession, snapshotOf, stripThinking, writeStoredSession } from "./continuing.js";
+import { compactIfNeeded, bodyCacheKeyEnabled, continuingEnabled, deltaContext, readStoredSession, sessionMemo, snapshotOf, stripThinking, writeStoredSession } from "./continuing.js";
 import { costFnFor } from "./cost.js";
 import { formatIn } from "./time.js";
 import { DEFAULT_INSTRUCTION_STALE_HOURS, instructionAge, resolveInstructions } from "./instructions.js";
@@ -260,17 +260,20 @@ export function makeRunFn(d: SessionDeps): (lane: string, first: InboundItem[], 
     // changed (a line diff per context section), compact when the session is past the limit.
     const cont = continuingEnabled(cfg.project, "superagent");
     let prior = cont ? readStoredSession(d.stateDir) : undefined;
+    let freshMemo = false; // #308: a compaction replaces the history, so the current MEMORY.md may take its place in the prefix
     if (prior) {
       const compacted = await compactIfNeeded({ messages: prior.messages, dir: d.stateDir, model: runModel, ...(d.streamFn ? { streamFn: d.streamFn } : {}), transcriptPath: d.memory.path(d.memory.transcriptPath(id)), now: () => d.clock().getTime(), onCost: (c) => d.spend.add(c), ...(costFnFor(cfg.project) ? { costOf: costFnFor(cfg.project) } : {}), writeHandoff: (t) => { void d.memory.rewrite("handoff.md", t); }, log: (m) => d.log(`superagent: ${m}`) });
       prior = { ...prior, messages: compacted.messages };
+      freshMemo = compacted.compacted;
     }
     const fullContext = buildContext(d, thread, first, first.find((i) => i.roomId)?.roomId, d.clock(), cfg.project.timezone,
       [lane === DISPATCH_LANE && d.requests ? dispatchContext(cfg.machines, d.requests, cfg.project.timezone, cfg.dispatchKinds) : "", d.portfolio ? portfolioText(d.portfolio()) : ""].filter(Boolean).join("\n\n") || undefined, cfg.project.stall.instructionStaleHours);
     const delta = prior ? deltaContext(prior.snapshot, fullContext) : { text: fullContext, snapshot: snapshotOf(fullContext) };
+    const memo = sessionMemo(prior?.memo, memoryText(d).memo, !prior || freshMemo);
     const outcome: RunOutcome = await executeRun({
       id, model: runModel, streamFn: d.streamFn, tools,
-      systemPrompt: systemPrompt(cfg.project, cfg.rules, cfg.rulesHash, memoryText(d)),
-      context: delta.text, first, inbox, ...(prior ? { history: prior.messages } : {}), ...(cont ? { continueAfterLimit: 1 } : {}),
+      systemPrompt: systemPrompt(cfg.project, cfg.rules, cfg.rulesHash, { memo: memo.memo.base }),
+      context: [delta.text, memo.text].filter(Boolean).join("\n\n"), first, inbox, ...(prior ? { history: prior.messages } : {}), ...(cont ? { continueAfterLimit: 1 } : {}), ...(bodyCacheKeyEnabled(cfg.project, "superagent") ? { bodyCacheKey: true } : {}),
       idleMs: 0, // answer and end; with serial runs an idle conversation would hold the queue
       budget: { toolCalls: cfg.project.budget.toolCallsPerMessage, toolMs: cfg.project.budget.toolSecondsPerMessage * 1000 },
       requireAck: first.some((i) => i.kind === "owner"),
@@ -323,7 +326,7 @@ export function makeRunFn(d: SessionDeps): (lane: string, first: InboundItem[], 
     if (typingTimer) clearInterval(typingTimer);
     if (typingRoom) void d.matrix.typing?.(typingRoom, false).catch(() => {});
     // #309: store the session after the run (thinking stripped); the next run continues from it.
-    if (cont && outcome.messages) writeStoredSession(d.stateDir, { v: 1, updatedAt: d.clock().toISOString(), messages: stripThinking(outcome.messages), snapshot: delta.snapshot });
+    if (cont && outcome.messages) writeStoredSession(d.stateDir, { v: 1, updatedAt: d.clock().toISOString(), messages: stripThinking(outcome.messages), snapshot: delta.snapshot, memo: memo.memo });
     // #180: what the dispatch run left open and without a new answer. A normal end answers those itself (waiting, with a
     // time to look again, so the lead hears something and the stall check has a time to compare); a run that failed says
     // so in its record and leaves their waiting times as they were. Without this, 28 requests sat pending through four
