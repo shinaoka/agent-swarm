@@ -6,7 +6,8 @@ import { AgentdPort, PrepareReport } from "./agentd.js";
 import { OwnerPort, OwnerSurfaceError } from "./koushi-owner.js";
 import { LedgerView, stepKey as stepKeyOf } from "../ledger/ledger.js";
 import type { Step } from "../ledger/types.js";
-import { issueRefs } from "../ai-ready.js";
+import { issueRefs, reviewOnly } from "../ai-ready.js";
+import { providerOfKind } from "../review-rule.js";
 import { kindFamily, modelFamily, modelFamilyOfHint } from "../worker-kinds.js";
 import { checkOwnership, checkSpawn, leadOf, refuse, Refusal, WorkerRecord } from "./rules.js";
 import { Verdict } from "./server.js";
@@ -372,11 +373,26 @@ export class Dispatcher {
     // or two pi workers ran on one step for ten minutes (koushi-matrix p223.4, 2026-12-18, #182).
     if (lead && step) {
       const live = this.d.book.list().filter((w) => w.lead === lead && w.step === step && !w.endedAt && w.slot !== decision.account);
-      const same = live.find((w) => w.kind === kind);
+      // #327: a review by another provider may start while the worker of the same step is only idle (its turn ended):
+      // #182 was about two workers that both write, and a reviewer does not write. The idle fact comes from the session's
+      // own log — "turn end" (or the release line) with no "turn start" after it — the same evidence reapFinished uses.
+      const isReview = reviewOnly(brief, {});
+      const turnEnded = async (w: WorkerRecord): Promise<boolean> => {
+        try {
+          const tail = await this.d.agentd.tail(w.machine, w.name, 80);
+          const marks = tail.split("\n").filter((l) => /turn start|turn end|the worker is released/.test(l));
+          return /turn end|released/.test(marks[marks.length - 1] ?? "");
+        } catch { return false; }
+      };
+      const idle: WorkerRecord[] = [];
+      if (isReview) for (const w of live) if (providerOfKind(w.kind) !== providerOfKind(kind) && await turnEnded(w)) idle.push(w);
+      const blocking = live.filter((w) => !idle.includes(w));
+      if (idle.length) this.d.log?.(`${isReview ? "review" : "worker"} ${kind} for ${lead} ${step} may run beside idle ${idle.map((w) => `${w.name} (${w.kind})`).join(", ")}: its turn ended`);
+      const same = blocking.find((w) => w.kind === kind);
       if (same) return asVerdict(refuse("duplicate_step", `lead ${lead} already runs ${same.name} for step ${step}: one step has one live worker. Follow that one, or kill it first.`));
       const names = (w: WorkerRecord) => new RegExp(`\\b${w.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(brief);
       const replaces = /\breplace[sd]?\b|\breplacement\b/i.test(brief);
-      const kin = live.find((w) => kindFamily(w.kind) === kindFamily(kind));
+      const kin = blocking.find((w) => kindFamily(w.kind) === kindFamily(kind));
       if (kin) {
         // Another kind of the same CLI is a replacement only when the brief replaces that worker by name: "Replaces the
         // earlier request" (what the lane wrote on 2026-12-18) replaces a request, not the worker that was running.
@@ -386,7 +402,7 @@ export class Dispatcher {
         replacee = kin;
       } else {
         // A worker of another CLI is a replacement by the rule: the brief names it or says "replaces".
-        const beside = live[0];
+        const beside = blocking[0];
         if (beside && !(names(beside) || replaces)) {
           return asVerdict(refuse("duplicate_step", `lead ${lead} already runs ${beside.name} (kind ${beside.kind}) for step ${step}; a replacement must name it in the brief (or say "replaces") so both sides know.`));
         }

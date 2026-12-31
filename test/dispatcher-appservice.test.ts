@@ -127,6 +127,21 @@ describe("a worker under the runner", () => {
     expect(notes.some((n) => n.body.includes("here-w3") && n.body.includes("replacement"))).toBe(true);
   });
 
+  it("a review by another provider may start while the implementer of the same step is only idle (#327)", async () => {
+    expect((await spawn({ step: "p4.1", brief: "Implement the fix." })).outcome).toBe("granted"); // claude on here-w1
+    const ask = (brief: string, kind = "remote", slot = "evo-w1") => d.handle("superagent", "worker_spawn", { kind, slot, lead: "a", repos: ["org/repo"], step: "p4.1", brief });
+    // the implementer's turn has not ended: the review is still a duplicate
+    const early: any = await ask("Review only: independent review of PR #21 at head abcdef1; report the verdict in the job thread, post nothing to GitHub.");
+    expect([early.outcome, early.reason]).toEqual(["refused", "duplicate_step"]);
+    // its turn has ended (the session log says so) and no message came: the review may run beside it
+    agentd.tails.set("here-w1", "turn start\nwork\n\nturn end\n");
+    const ok: any = await ask("Review only: independent review of PR #21 at head abcdef1; report the verdict in the job thread, post nothing to GitHub.");
+    expect(ok.outcome).toBe("granted");
+    // a review by the same provider is not the cross-provider review: still a duplicate
+    const sameProvider: any = await ask("Review only: independent review of PR #21 at head abcdef1; report the verdict in the job thread, post nothing to GitHub.", "claude-opus", "here-w3");
+    expect([sameProvider.outcome, sameProvider.reason]).toEqual(["refused", "duplicate_step"]);
+  });
+
   it("a machine over SSH gets the config the same way: the prepare call carries it, the thread is opened as for a local machine", async () => {
     const v: any = await d.handle("superagent", "worker_spawn", { kind: "remote", slot: "evo-w1", lead: "a", repos: ["org/repo"] });
     expect(v.outcome).toBe("granted");
