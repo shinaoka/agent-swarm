@@ -779,21 +779,23 @@ export class LeadDaemon {
     const dir = this.o.stateDir;
     const day = this.clock().toISOString().slice(0, 10);
     let state = readFirstReadState(dir);
-    // First run with the feature on: the PRs already open are recorded (not read) — the first read is for a PR that opens
-    // or gets a new head from now on, not a retroactive read of everything that is under review.
-    if (!existsSync(join(dir, FIRST_READ_FILE))) {
-      const seeded = { v: 1 as const, reads: {} as Record<string, { head: string; at: string; skipped?: string }>, spent: {} as Record<string, number> };
+    // First run with the feature on (no state yet, or none with `since`): the PRs already open are recorded (not read) —
+    // the first read is for a PR that opens or gets a new head from now on, not a retroactive read of everything under
+    // review.
+    if (!state.since) {
+      state.since = this.clock().toISOString();
       for (const repo of this.lead.repos) {
         if (!firstReadAppliesTo(fr, repo)) continue;
         try {
           for (const pr of (await this.gh.listOpen(repo)).prs) {
             if (pr.state && pr.state !== "open") continue;
-            seeded.reads[`${repo}#${pr.number}`] = { head: String(pr.headSha ?? ""), at: this.clock().toISOString(), skipped: "pre-existing" };
+            const key = `${repo}#${pr.number}`;
+            if (!state.reads[key]) state.reads[key] = { head: String(pr.headSha ?? ""), at: this.clock().toISOString(), skipped: "pre-existing" };
           }
         } catch { /* the next tick seeds this repository too */ }
       }
-      writeFirstReadState(dir, seeded);
-      this.log(`first read: recorded ${Object.keys(seeded.reads).length} open PR(s) already there (not read); new PRs and new heads are read from now on`);
+      writeFirstReadState(dir, state);
+      this.log(`first read: starts from ${state.since}; ${Object.keys(state.reads).length} open PR(s) already there recorded (not read)`);
       return;
     }
     if (fr.dailyCost > 0 && (state.spent[day] ?? 0) >= fr.dailyCost) return;
@@ -810,6 +812,15 @@ export class LeadDaemon {
         if (prev && prev.head === pr.headSha) continue;
         if (this.firstReadRunning.has(key)) continue;
         if (started >= 3) break;
+        // A PR that opened before the first read started (its head commit predates `since`): recorded, not read.
+        if (!prev) {
+          const cd = await this.gh.commitDate?.(repo, String(pr.headSha ?? "")).catch(() => "") ?? "";
+          if (cd && Date.parse(cd) <= Date.parse(state.since)) {
+            state.reads[key] = { head: String(pr.headSha ?? ""), at: this.clock().toISOString(), skipped: "head predates the first-read start" };
+            writeFirstReadState(dir, state);
+            continue;
+          }
+        }
         const authorFam = await this.firstReadAuthorFamily(repo, pr.number);
         if (authorFam && authorFam === readerFamily) {
           state.reads[key] = { head: String(pr.headSha ?? ""), at: this.clock().toISOString(), skipped: `author provider ${authorFam} equals the reader's` };

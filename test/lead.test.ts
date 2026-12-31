@@ -990,7 +990,7 @@ describe("a cheap first read of a new PR without a worker (#323)", () => {
     return { f, d, gh, logs };
   };
   const settle = async (d: any) => { await Promise.all([...(d.subagents?.pending ?? [])]); await new Promise((r) => setTimeout(r, 30)); await d.lanes.idle(); };
-  const enabled = (d: any) => writeFirstReadState(d.o.stateDir, { v: 1, reads: {}, spent: {} });
+  const enabled = (d: any) => writeFirstReadState(d.o.stateDir, { v: 1, since: "2000-01-01T00:00:00.000Z", reads: {}, spent: {} });
 
   it("reads a new head once (findings as one message, no worker) and reads the next head again", async () => {
     const { f, d, gh } = setup();
@@ -1028,16 +1028,25 @@ describe("a cheap first read of a new PR without a worker (#323)", () => {
     f.reg.unregister();
   });
 
-  it("the first tick only records the PRs already open (no read); a PR opened after that is read", async () => {
+  it("the first tick only records the PRs already open (no read); a PR opened after that is read, and a head that predates the start is not", async () => {
     const { f, d, gh } = setup();
+    gh.dates.set("abcdef1", "2020-01-01T00:00:00Z");
     await (d as any).firstReadTick();
+    expect(readFirstReadState((d as any).o.stateDir).since).toBeTruthy();
     expect(readFirstReadState((d as any).o.stateDir).reads["org/repo#21"].skipped).toBe("pre-existing");
     expect((d as any).subagents.pending.size).toBe(0);
     gh.prs.set(22, { number: 22, title: "t2", author: "hz-xiaxz", labels: [], headSha: "9999999", state: "open", reviewHeads: ["9999999"] } as any);
+    gh.dates.set("9999999", new Date().toISOString());
     router(f, { parent: [f.say("ok"), f.say("ok")], sub: [f.call("submit_result", { text: "none" })] });
     await (d as any).firstReadTick();
     await settle(d as any);
     expect(readFirstReadState((d as any).o.stateDir).reads["org/repo#22"]).toMatchObject({ head: "9999999" });
+    // an old head (a PR whose branch predates the start) is recorded, not read
+    gh.prs.set(23, { number: 23, title: "t3", author: "hz-xiaxz", labels: [], headSha: "8888888", state: "open", reviewHeads: ["8888888"] } as any);
+    gh.dates.set("8888888", "2020-06-01T00:00:00Z");
+    await (d as any).firstReadTick();
+    await settle(d as any);
+    expect(readFirstReadState((d as any).o.stateDir).reads["org/repo#23"].skipped).toMatch(/predates/);
     f.reg.unregister();
   });
 
@@ -1051,7 +1060,7 @@ describe("a cheap first read of a new PR without a worker (#323)", () => {
     const b = setup();
     const stateDir = (b.d as any).o.stateDir;
     const today = new Date().toISOString().slice(0, 10);
-    writeFirstReadState(stateDir, { v: 1, reads: {}, spent: { [today]: 5 } });
+    writeFirstReadState(stateDir, { v: 1, since: "2000-01-01T00:00:00.000Z", reads: {}, spent: { [today]: 5 } });
     await (b.d as any).firstReadTick();
     await settle(b.d as any);
     expect(readFirstReadState(stateDir).reads["org/repo#21"]).toBeUndefined();

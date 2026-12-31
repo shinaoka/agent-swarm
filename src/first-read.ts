@@ -23,6 +23,8 @@ export interface FirstReadConfig {
 
 export interface FirstReadState {
   v: 1;
+  /** when the first read started to look at new PRs (ISO): the PRs already open then are recorded, not read */
+  since?: string;
   /** `repo#pr` → the head that was read (or why it was skipped); a new head is read again */
   reads: Record<string, { head: string; at: string; skipped?: string }>;
   /** UTC day → dollars spent by first reads */
@@ -37,7 +39,7 @@ export function readFirstReadState(dir: string | undefined): FirstReadState {
   try {
     const s = JSON.parse(readFileSync(join(dir, FIRST_READ_FILE), "utf8")) as FirstReadState;
     if (!s || s.v !== 1 || typeof s.reads !== "object" || typeof s.spent !== "object") return empty;
-    return { v: 1, reads: s.reads ?? {}, spent: s.spent ?? {} };
+    return { v: 1, ...(typeof s.since === "string" && s.since ? { since: s.since } : {}), reads: s.reads ?? {}, spent: s.spent ?? {} };
   } catch { return empty; }
 }
 
