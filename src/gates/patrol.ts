@@ -1,4 +1,4 @@
-import { formatCloses, GithubApi } from "../github.js";
+import { formatCloses, GithubApi, openPrLinks } from "../github.js";
 import { reposArg } from "./ref.js";
 
 /**
@@ -33,18 +33,13 @@ export async function githubPatrol(args: string[], gh: GithubApi, members: strin
       return label;
     };
     // A comment or label change can send the lead only the issue line in the next diff.
-    const linked = new Map<string, string[]>();
+    const links = openPrLinks(prs);
     for (const p of [...prs].sort((a, b) => a.number - b.number)) {
-      for (const ref of p.closes ?? []) {
-        const key = ref.toLowerCase();
-        if (!linked.has(key)) linked.set(key, []);
-        linked.get(key)!.push(`${repo}#${p.number}`);
-      }
       lines.push(`PR ${repo}#${p.number} "${p.title}" by ${p.author} (${await tag(p.author)})${p.draft ? " draft" : ""} checks=${p.checks} review=${p.reviewDecision || "none"} labels=${p.labels.join(",") || "-"} comments=${p.comments}${formatCloses(p)}`);
     }
     for (const t of [...issues].sort((a, b) => a.number - b.number)) {
-      const links = linked.get(`${repo}#${t.number}`.toLowerCase());
-      lines.push(`ISSUE ${repo}#${t.number} "${t.title}" by ${t.author} (${await tag(t.author)}) labels=${t.labels.join(",") || "-"} comments=${t.comments}${links ? ` linked_prs=${links.join(",")}` : ""}`);
+      const ref = `${repo}#${t.number}`;
+      lines.push(`ISSUE ${ref} "${t.title}" by ${t.author} (${await tag(t.author)}) labels=${t.labels.join(",") || "-"} comments=${t.comments}${links(ref)}`);
     }
   }
   return lines.join("\n") + "\n";

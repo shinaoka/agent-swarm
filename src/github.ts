@@ -249,6 +249,23 @@ const PR_FIELDS = "number,title,url,state,isDraft,headRefOid,headRefName,mergeCo
 /** Stable across patrols even if GitHub returns the same links in a different order. */
 export const formatCloses = (p: Pick<PrMeta, "closes">) => p.closes?.length ? ` closes=${[...p.closes].sort().join(",")}` : "";
 
+/** Reverse the links already in an open list. Absence from this bounded list cannot rule out a linked PR. */
+export function openPrLinks(prs: PrMeta[]) {
+  const linked = new Map<string, Set<string>>();
+  for (const p of prs) {
+    if (p.state !== "open") continue;
+    for (const ref of p.closes ?? []) {
+      const key = ref.toLowerCase();
+      if (!linked.has(key)) linked.set(key, new Set());
+      linked.get(key)!.add(`${p.repo}#${p.number}`);
+    }
+  }
+  return (issue: string) => {
+    const refs = linked.get(issue.toLowerCase());
+    return refs ? ` linked_prs=${[...refs].sort().join(",")}` : "";
+  };
+}
+
 export const toPr = (repo: string, j: any): PrMeta => ({
   repo, number: j.number, title: j.title, url: j.url,
   state: j.state === "MERGED" ? "merged" : j.state === "CLOSED" ? "closed" : "open",

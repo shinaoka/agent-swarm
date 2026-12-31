@@ -9,7 +9,7 @@ import { workRoomFor } from "../config.js";
 import { dateOf, ensureDir } from "../util.js";
 import { DoneWhen, Step } from "../ledger/types.js";
 import { stepKey as keyOfStep } from "../ledger/ledger.js";
-import { GithubApi, checkTag, formatCloses, type IssueMeta, type PrMeta } from "../github.js";
+import { GithubApi, checkTag, formatCloses, openPrLinks, type IssueMeta, type PrMeta } from "../github.js";
 import { LedgerError, LedgerView } from "../ledger/ledger.js";
 import { cycleThrough } from "../ledger/flows.js";
 import { canonicalProvider, providerOfKind, reviewProviders } from "../review-rule.js";
@@ -101,9 +101,10 @@ function compactIssue(i: IssueMeta, full = false): string {
 function compactOpen(o: { prs: PrMeta[]; issues: IssueMeta[] }, limit = 30): string {
   const prs = o.prs ?? [];
   const issues = o.issues ?? [];
+  const links = openPrLinks(prs);
   const lines = [
     ...prs.map((p) => `#${p.number} [pr] ${oneLine(p.title)} (${p.draft ? "draft, " : ""}checks ${p.checks ?? "?"}, ${p.author ?? "?"}, ${p.updatedAt ?? "?"})${formatCloses(p)}`),
-    ...issues.map((i) => `#${i.number} [issue] ${oneLine(i.title)} (${(i.labels ?? []).join(",") || "-"}, ${i.author ?? "?"}, ${i.updatedAt ?? "?"})`),
+    ...issues.map((i) => `#${i.number} [issue] ${oneLine(i.title)} (${(i.labels ?? []).join(",") || "-"}, ${i.author ?? "?"}, ${i.updatedAt ?? "?"})${links(`${i.repo}#${i.number}`)}`),
   ];
   const shown = lines.slice(0, Math.max(1, limit));
   return [`${prs.length} open PR(s), ${issues.length} open issue(s)`, ...shown, ...(lines.length > shown.length ? [`… ${lines.length - shown.length} more: gh action=open limit=${lines.length}`] : [])].join("\n");
