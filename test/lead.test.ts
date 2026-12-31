@@ -1110,3 +1110,23 @@ describe("a cheap first read of a new PR without a worker (#323)", () => {
     f.reg.unregister();
   });
 });
+
+describe("the ten-minute check reports a finished measurement job (#279)", () => {
+  it("wakes the lead with the job's state from the shared bench snapshot, once", async () => {
+    const f = faux();
+    const dir = configWithLead();
+    const projectStateDir = tmp();
+    writeFileSync(join(projectStateDir, "bench-queue.json"), JSON.stringify({ at: "2026-12-31T22:00:00Z", ok: true, host: "evo2", jobs: {}, ended: { "101": { lastSeen: "2026-12-31T21:50:00Z", firstMissed: "2026-12-31T22:00:00Z" } } }));
+    const { d } = boot(f, { configDir: dir, projectStateDir });
+    d.ledger.createPlan({ title: "p", steps: [{ title: "measure", kind: "job", handle: { jobs: ["101"] }, done_when: { type: "owner_confirms" } }] }, "lead:demo");
+    d.ledger.setState("p1.1", "waiting", { actor: "lead:demo", waiting_on: "measurement job", until: "2099-01-01T00:00:00Z" });
+    const seens: string[] = [];
+    const answer = (ctx: any) => { seens.push(JSON.stringify(ctx.messages)); return f.say("ok"); };
+    router(f, { parent: [answer, answer, answer, answer, answer, answer], sub: [] });
+    await (d as any).stallTick();
+    await d.lanes.idle();
+    expect(seens.some((s) => s.includes("STALLED") && s.includes("measurement job(s) 101"))).toBe(true);
+    expect(seens.some((s) => s.includes("101: left the queue"))).toBe(true);
+    f.reg.unregister();
+  });
+});

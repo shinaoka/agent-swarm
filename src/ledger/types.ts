@@ -23,7 +23,7 @@ export type DoneWhen =
 export type Actor = "program" | "superagent" | "owner" | string; // string: a worker job or subagent
 
 /** What a step points at: a PR (`repo`, `pr`), an issue, a worker, a request. Its fields are the kind's. */
-export type Handle = Record<string, string | number>;
+export type Handle = Record<string, string | number | string[]>;
 export interface Artifact { pr?: string; role?: string; [k: string]: unknown }
 
 export interface Step {

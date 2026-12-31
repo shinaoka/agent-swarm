@@ -11,6 +11,7 @@ import { GhCli, GithubApi, GithubMerger, GithubReader, GithubWriter, HttpRegistr
 import { Dispatch, Lanes } from "./lanes.js";
 import { World, workerAliveFrom } from "./ledger/checks.js";
 import { goneRequestWaits, StallDeduper, stallCheck } from "./ledger/stall.js";
+import { benchIdleWaits, jobEndedWaits, publishedWaits, readBenchSnapshot } from "./ledger/waits.js";
 import { readQueueSnapshot } from "./queue-snapshot.js";
 import { stepsByIssue } from "./ledger/waiting.js";
 import { compactIfNeeded, bodyCacheKeyEnabled, continuingEnabled, deltaContext, handoffAtStop, readStoredSession, sessionMemo, snapshotOf, stripThinking, writeStoredSession } from "./continuing.js";
@@ -644,6 +645,14 @@ export class LeadDaemon {
     // #309 (part 4): a waiting step whose worker request is no longer in the queue is reported here, not waited on.
     const queue = readQueueSnapshot(this.o.projectStateDir);
     if (queue) rep.stalled.push(...goneRequestWaits(this.ledger, queue.pending));
+    // #279: the three waits the program checks itself (a measurement job ended, a version published, an idle bench with a
+    // waiting step) — the same deduper, one wake per change; an unreadable reading is unknown and wakes nobody.
+    const bench = readBenchSnapshot(this.o.projectStateDir);
+    rep.stalled.push(...jobEndedWaits(this.ledger, bench, this.clock()));
+    const pub = await publishedWaits(this.ledger, this.world.packages, this.clock());
+    rep.stalled.push(...pub.findings);
+    rep.finished.push(...pub.settled);
+    rep.stalled.push(...benchIdleWaits(`lead:${this.lead.id}`, [this.ledger, ...this.ledger.peers()], bench, this.cfg.project.bench, this.clock()));
     // #308: the same finding in the same state (the same key) is not sent again before it is rechecked; the elapsed
     // hours in its detail are not a new state.
     const fresh = this.stallDeduper.fresh(rep.stalled, this.clock().getTime());

@@ -6,3 +6,4 @@ done_when = ["tag_exists", "release_published", "package_published", "children_d
 [handle]
 repo = "string?"
 tag = "string?"
+package = "string?"      # #279: crate@version a waiting step waits for

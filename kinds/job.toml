@@ -9,3 +9,5 @@ request = "string?"      # id of a worker request in flight; a ready step with a
 repo = "string?"
 pr = "integer?"
 stacked_on = "string?"
+jobs = "strings?"        # #279: measurement job ids a waiting step waits for
+package = "string?"      # #279: the crate@version a waiting step waits for (crates.io)

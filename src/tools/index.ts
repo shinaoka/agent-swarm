@@ -58,7 +58,7 @@ const StepSchema = Type.Object({
   done_when: opt(DoneWhenSchema),
   owner: opt(Type.String({ description: "superagent, lead:<name>, a worker job, or owner; default: you" })), owner_of_step: opt(Type.String({ description: "same as owner" })),
   kind: opt(Type.String({ description: "pr | issue | release | job | gate | decision, or a kind of the project: kinds/<kind>.toml says what the handle is and what done_when may be" })),
-  handle: opt(Type.Record(Type.String(), Type.Union([Type.String(), Type.Integer()]), { description: "what carries the step's state, e.g. {repo, pr}; the kind lists the fields" })),
+  handle: opt(Type.Record(Type.String(), Type.Union([Type.String(), Type.Integer(), Type.Array(Type.String())]), { description: "what carries the step's state, e.g. {repo, pr}; the kind lists the fields. A step that waits for a measurement job records the job ids in jobs (a list), and a step that waits for a publication records package = \"crate@version\" (#279)" })),
   parent: opt(Type.String({ description: "the step this one serves: an id here, or sa:<id> in the superagent's ledger" })),
   lane: opt(Type.String({ description: "the resource it ties up; two steps on one lane are not active at once" })),
   exclusive_machine: opt(Type.String({ description: "a machine this step needs to itself (a performance measurement): while the step is open the dispatcher places no other worker there, and the step's worker starts only when the machine is idle. Ends when the step is done, parked or dropped, after 12 h at most" })),
@@ -2352,7 +2352,7 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
         kind: opt(Type.String({ description: "for a step without a kind (migrated): its kind, set once" })),
         link: opt(Type.String()), pr: opt(Type.Integer()),
         done_when: opt(DoneWhenSchema),
-        handle: opt(Type.Record(Type.String(), Type.Union([Type.String(), Type.Integer()]), { description: "set or add handle fields (checked against the kind)" })),
+        handle: opt(Type.Record(Type.String(), Type.Union([Type.String(), Type.Integer(), Type.Array(Type.String())]), { description: "set or add handle fields (checked against the kind); jobs is a list of measurement job ids, package is \"crate@version\" (#279)" })),
         artifact: opt(Type.Record(Type.String(), Type.Unknown(), { description: "an intermediate PR or output, e.g. {pr: 'org/repo#5', role: 'pin'}; it never completes a step" })),
         notes: opt(Type.String()), lane: opt(Type.String()), parent: opt(Type.String()), owner: opt(Type.String()), extra: opt(Type.Record(Type.String(), Type.Unknown())),
         plan: opt(Type.String()), clear_flag: opt(Type.Boolean()), owner_event: opt(Type.String({ description: "the owner's message event id: attached to a plan flag/instruction (with plan), or recorded on a step as its approval (with step; pr_merge checks it under [[owner_merge]])" })),
@@ -2797,7 +2797,7 @@ export function workerTools(w: WorkerPort & { ledger?: { workerRequests(): Array
         if (a.pr === undefined && a.repos?.[0] && gh) {
           // The step's handle issue is the work; the brief may cite PRs and other issues as context (#156).
           let target: { repo?: string; n: number } | undefined;
-          let step: { kind?: string; done_when?: { type?: string }; handle?: Record<string, string | number> } | undefined;
+          let step: { kind?: string; done_when?: { type?: string }; handle?: Record<string, string | number | string[]> } | undefined;
           if (a.lead && a.step && memoryBase) {
             try {
               const lv = new LedgerView(join(memoryBase, `lead-${a.lead.replace(/^lead:/, "")}`), `lead:${a.lead.replace(/^lead:/, "")}`);

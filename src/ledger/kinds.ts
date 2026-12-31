@@ -5,7 +5,7 @@ import { parse } from "smol-toml";
 
 export class KindError extends Error {}
 
-type FieldType = "string" | "integer";
+type FieldType = "string" | "strings" | "integer";
 export interface Kind {
   name: string;
   description: string;
@@ -34,8 +34,9 @@ function parseKind(name: string, text: string): Kind {
   if (!Array.isArray(observe) || observe.some((o: unknown) => !OBSERVE.includes(o as string))) throw new KindError(`\`observe\` may list only ${OBSERVE.join(", ")}`);
   const handle: Kind["handle"] = {};
   for (const [k, v] of Object.entries((t.handle ?? {}) as Record<string, unknown>)) {
-    const m = /^(string|integer)(\?)?$/.exec(String(v));
-    if (!m) throw new KindError(`handle field ${k}: "${v}" is not string, integer, string? or integer?`);
+    // #279: `strings` is a list of ids (handle.jobs = ["123", "456"]).
+    const m = /^(string|strings|integer)(\?)?$/.exec(String(v));
+    if (!m) throw new KindError(`handle field ${k}: "${v}" is not strings, integer, string?, strings? or integer?`);
     handle[k] = { type: m[1] as FieldType, required: !m[2] };
   }
   if (t.default_done_when !== undefined && !t.done_when.includes(t.default_done_when)) throw new KindError("`default_done_when` is not among `done_when`");
@@ -83,7 +84,9 @@ export class Kinds {
         if (complete && f.required) throw new KindError(`kind ${kind.name}: the handle needs ${k}`);
         continue;
       }
-      if (f.type === "string" ? typeof v !== "string" || !v : !Number.isInteger(v)) throw new KindError(`kind ${kind.name}: handle.${k} must be ${f.type === "string" ? "a non-empty string" : "an integer"}`);
+      if (f.type === "string") { if (typeof v !== "string" || !v) throw new KindError(`kind ${kind.name}: handle.${k} must be a non-empty string`); }
+      else if (f.type === "strings") { if (!Array.isArray(v) || !v.length || v.some((x) => typeof x !== "string" || !x)) throw new KindError(`kind ${kind.name}: handle.${k} must be a non-empty list of strings`); }
+      else if (!Number.isInteger(v)) throw new KindError(`kind ${kind.name}: handle.${k} must be an integer`);
     }
   }
 }

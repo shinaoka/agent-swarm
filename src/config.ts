@@ -122,6 +122,8 @@ export interface ProjectConfig {
   ownerMerge?: import("./owner-merge.js").OwnerMergeRule[];
   /** #323: the cheap first read of every new PR/head (see `first-read.ts`); absent: no first reads. */
   firstRead?: import("./first-read.js").FirstReadConfig;
+  /** #279: the measurement host whose job queue the program reads, and the lead that submits measurements (see `ledger/waits.ts`). */
+  bench?: { host?: string; lead?: string };
   /**
    * #309: the agents that keep one continuing session across their runs (`"superagent"`, `"lead:<id>"`), from
    * `[session] enabled = [...]` of the project. Absent: every run starts from a freshly built context, as before. A switch
@@ -550,6 +552,14 @@ export function parseProject(text: string): ProjectConfig {
     ...(sessionBodyCacheKey?.length ? { sessionBodyCacheKey } : {}),
     ...(ownerMerge?.length ? { ownerMerge } : {}),
     ...(firstRead ? { firstRead } : {}),
+    ...(() => {
+      const raw = (t as any).bench;
+      if (raw === undefined) return {};
+      if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new Error("config: [bench] must be a table");
+      const host = raw.host === undefined ? undefined : req(raw.host, "bench.host");
+      const lead = raw.lead === undefined ? undefined : req(raw.lead, "bench.lead");
+      return { bench: { ...(host ? { host } : {}), ...(lead ? { lead } : {}) } };
+    })(),
     ...(mergeReview ? { mergeReview } : {}),
     matrix: {
       backend,

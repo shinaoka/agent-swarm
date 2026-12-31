@@ -26,6 +26,8 @@ import { LedgerView } from "./ledger/ledger.js";
 import { RunGate, mayWake, stage, trickleAllowed, type WakeKind } from "./run-gate.js";
 import { PROBE_EVERY_MS, probeProvider, readHealth, recovered, usableAgainFor, writeHealth } from "./provider-health.js";
 import { StallDeduper, stallCheck } from "./ledger/stall.js";
+import { mergeBenchProbe, readBenchSnapshot, writeBenchSnapshot } from "./ledger/waits.js";
+import { probeBenchHost } from "./bench.js";
 import { MatrixPort, Mention } from "./matrix/types.js";
 import { agentKind } from "./matrix/wake.js";
 import { ThreadLog } from "./matrix/threadlog.js";
@@ -89,6 +91,8 @@ export interface DaemonOptions {
   matrix: MatrixPort;
   gh?: GithubApi & GithubReader;
   packages?: PackageRegistry;
+  /** #279: the measurement host probe (a test injects it); absent: one ssh per tick to `[bench] host`. */
+  benchProbe?: (host: string, now: Date) => Promise<import("./ledger/waits.js").BenchProbe>;
   gateRunner?: GateRunner;
   workers?: WorkerPort;
   resolveModel?: (spec: string) => Model<any>;
@@ -640,7 +644,7 @@ export class Daemon {
       return r.brief;
     })();
     let target: { repo?: string; n: number } | undefined;
-    let step: { kind?: string; done_when?: { type?: string }; handle?: Record<string, string | number> } | undefined;
+    let step: { kind?: string; done_when?: { type?: string }; handle?: Record<string, string | number | string[]> } | undefined;
     let stepState: string | undefined;
     try {
       const view = this.ledger.peerViews().find((v) => v.scope === `lead:${r.lead}`);
@@ -900,8 +904,24 @@ export class Daemon {
   // ---- ledger checks ------------------------------------------------------------
 
   /** The ten-minute check. Wakes lanes only when there is something to act on. */
+  /**
+   * #279: one short ssh to the measurement host per tick, for all leads: the queue snapshot is shared in the project
+   * state (`bench-queue.json`). No connection while a running job uses all cores (a login session disturbs a full-core
+   * measurement): the last reading stands. A failed probe keeps the last good reading and marks it unknown.
+   */
+  async probeBench(): Promise<void> {
+    const b = this.cfg.project.bench;
+    if (!b?.host) return;
+    const prev = readBenchSnapshot(this.o.projectStateDir);
+    if (prev?.ok && prev.cores && Object.values(prev.jobs ?? {}).some((j) => j.state === "running" && (j.cpus ?? 0) >= prev.cores!)) return;
+    const now = this.clock();
+    const probe = this.o.benchProbe ? await this.o.benchProbe(b.host, now) : await probeBenchHost(b.host, now);
+    writeBenchSnapshot(this.o.projectStateDir, mergeBenchProbe(prev, probe, b.host, now));
+  }
+
   async stallTick(): Promise<void> {
     await this.freeStuckLanes();
+    await this.probeBench().catch((e) => this.log(`bench probe: ${(e as Error).message.slice(0, 120)}`));
     const rep = await stallCheck(this.ledger, this.world, this.memory, this.cfg.project.stall, this.clock());
     const byLane = new Map<string, string[]>();
     const add = (thread: string | undefined, line: string, lane?: string) => {

@@ -19,7 +19,13 @@ export interface StallItem {
     /** #231: a `needs_owner` question that never reached #sir, or has waited unanswered, or is already settled. */
     | "owner_question"
     /** #309: a waiting step whose worker request is no longer in the queue (refused, cancelled or answered while waiting). */
-    | "request_gone";
+    | "request_gone"
+    /** #279: a waiting step whose measurement job(s) have ended (or can never start). */
+    | "job_ended"
+    /** #279: a waiting step whose crate@version is now on crates.io. */
+    | "published"
+    /** #279: the measurement host is empty while a step waits for a measurement. */
+    | "bench_idle";
   /** step id, or the instruction's event id */
   id: string;
   /** the thread to wake, when known */
