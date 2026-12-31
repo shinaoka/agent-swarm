@@ -27,6 +27,7 @@ describe("the first_read configuration and helpers (#323)", () => {
 
   it("the reader's family, the skip paths, the task and the sanitised findings", () => {
     expect(modelIdFamily("fireworks/accounts/fireworks/models/glm-5p3-flash")).toBe("glm");
+    expect(modelIdFamily("fireworks/accounts/fireworks/models/kimi-k3p2-flash")).toBe("kimi");
     expect(modelIdFamily("deepseek/deepseek-v4.1-flash")).toBe("pi-deepseek");
     expect(firstReadAppliesTo({ model: "m", repos: ["*"], skip: [], maxDiffKiB: 1, dailyCost: 1 }, "org/repo")).toBe(true);
     expect(firstReadAppliesTo({ model: "m", repos: ["org/a"], skip: [], maxDiffKiB: 1, dailyCost: 1 }, "org/b")).toBe(false);

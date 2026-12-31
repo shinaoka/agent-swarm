@@ -55,6 +55,7 @@ export function modelIdFamily(model: string): string {
   const m = String(model ?? "").toLowerCase();
   if (/deepseek/.test(m)) return "pi-deepseek";
   if (/glm/.test(m)) return "glm";
+  if (/kimi/.test(m)) return "kimi";
   if (/gpt|openai|codex/.test(m)) return "pi-gpt";
   if (/sonnet/.test(m)) return "claude-sonnet";
   if (/opus/.test(m)) return "claude-opus";
