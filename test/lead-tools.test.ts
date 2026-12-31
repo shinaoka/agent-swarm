@@ -2013,6 +2013,29 @@ describe("a release tag needs the owner's confirmed step (#267)", () => {
     const manifest = await callTool(ctx, "gh", { action: "tag", repo: "org/repo-a", tag: "v0.19.3", sha: head, step: "p1.1" }).then(() => "", (e: Error) => e.message);
     expect(manifest).toMatch(/has version 0\.19\.2 in Cargo\.toml, and the tag is v0\.19\.3/);
   });
+
+  it("accepts the version in a member manifest of the crate the owner approved (#329)", async () => {
+    const ctx = leadCtx();
+    ctx.ledger.createPlan({ title: "release", steps: [{ title: "release 0.37.2", done_when: { type: "owner_confirms" } }] }, "lead:demo");
+    const head = "e1e2".repeat(10);
+    ctx.ledger.setState("p1.1", "done", { actor: "program", evidence: "owner confirmed in $ev9" } as any);
+    ctx.ledger.ownerEvents = (id: string) => id === "$ev9";
+    ctx.ledger.ownerEventLookup = () => ({ time: "2026-12-31T13:40:00Z", body: "org/repo-a の v0.37.2 をタグしてよい: publish colmat@0.37.2" });
+    const root = '[workspace]\nmembers = ["faer"]\n\n[workspace.package]\nversion = "0.37.0"\n';
+    const files: Record<string, string | undefined> = { "Cargo.toml": root, "faer/Cargo.toml": '[package]\nname = "colmat"\nversion = "0.37.2"\n' };
+    (ctx as any).gh.repoFile = async (_r: string, path: string) => files[path];
+    const out = String((await callTool(ctx, "gh", { action: "tag", repo: "org/repo-a", tag: "v0.37.2", sha: head, step: "p1.1" })).content?.[0]?.text ?? "");
+    expect(out).toMatch(/^tag v0\.37\.2 created/);
+    // no member manifest has the crate at that version: refused as before
+    files["faer/Cargo.toml"] = '[package]\nname = "colmat"\nversion = "0.37.1"\n';
+    const err = await callTool(ctx, "gh", { action: "tag", repo: "org/repo-a", tag: "v0.37.2", sha: head, step: "p1.1" }).then(() => "", (e: Error) => e.message);
+    expect(err).toMatch(/has version 0\.37\.0 in Cargo\.toml, and the tag is v0\.37\.2/);
+    expect(err).toMatch(/no member manifest has colmat 0\.37\.2/);
+    // the approved crate is a different one: refused even if another member has the version
+    files["faer/Cargo.toml"] = '[package]\nname = "faer"\nversion = "0.37.2"\n';
+    const other = await callTool(ctx, "gh", { action: "tag", repo: "org/repo-a", tag: "v0.37.2", sha: head, step: "p1.1" }).then(() => "", (e: Error) => e.message);
+    expect(other).toMatch(/no member manifest has colmat 0\.37\.2/);
+  });
 });
 
 describe("a relay names an event the owner wrote (#271)", () => {

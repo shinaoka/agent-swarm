@@ -739,7 +739,32 @@ const leadGh = (ctx: LeadContext) =>
           }
           const manifestVersion = typeof manifest === "string" ? /^version\s*=\s*"([^"]+)"/m.exec(manifest)?.[1] : undefined;
           if (manifestVersion && manifestVersion !== version) {
-            throw new Error(`refused: ${r} at ${sha.slice(0, 8)} has version ${manifestVersion} in ${manifestPath}, and the tag is ${tag}: the tag would point at a release that does not exist (merge the version PR first)`);
+            // #329: the published version can live in a member's manifest while the root `[workspace.package] version` stays
+            // behind (colmat-rs keeps the colmat version in faer/Cargo.toml, the root at 0.37.0 in every release). Accept
+            // the tag when the member of the crate the owner approved (`publish <crate>@<version>`, or the plan's publish
+            // step) has this version at the commit; otherwise refuse as before.
+            const approved = /publish\s+([A-Za-z0-9_.-]+)\s*@\s*([^\s,;]+)/i.exec(said);
+            const wantCrate = approved?.[1] ?? crateName;
+            const wantVersion = approved?.[2] ?? version;
+            const readMember = async (dir: string): Promise<{ path: string; name?: string; version?: string } | undefined> => {
+              const t = await readManifest(`${dir}/Cargo.toml`);
+              if (typeof t !== "string") return undefined;
+              return { path: `${dir}/Cargo.toml`, name: /^name\s*=\s*"([^"]+)"/m.exec(t)?.[1], version: /^version\s*=\s*"([^"]+)"/m.exec(t)?.[1] };
+            };
+            const members: Array<{ path: string; name?: string; version?: string }> = [];
+            {
+              const rootManifest = await readManifest("Cargo.toml");
+              const wsSection = typeof rootManifest === "string" ? /\[workspace\][\s\S]*?(?=\n\[|$)/.exec(rootManifest)?.[0] : undefined;
+              const ws = wsSection ? /members\s*=\s*\[([\s\S]*?)\]/.exec(wsSection)?.[1] : undefined;
+              const dirs = (ws ?? "").split(",").map((x) => x.trim().replace(/^["']|["']$/g, "")).filter((d) => d && !/[*?]/.test(d));
+              for (const dir of dirs) { const m = await readMember(dir); if (m) members.push(m); }
+              if (crateName) for (const dir of [`crates/${crateName}`, crateName]) {
+                if (members.some((m) => m.path === `${dir}/Cargo.toml`)) continue;
+                const m = await readMember(dir); if (m) members.push(m);
+              }
+            }
+            const hit = wantCrate && wantVersion === version ? members.find((m) => m.name === wantCrate && m.version === version) : undefined;
+            if (!hit) throw new Error(`refused: ${r} at ${sha.slice(0, 8)} has version ${manifestVersion} in ${manifestPath}, and the tag is ${tag}: the tag would point at a release that does not exist (merge the version PR first${wantCrate ? `; no member manifest has ${wantCrate} ${version}` : ""})`);
           }
           const checks = await ctx.gh.prChecks?.(r, sha).catch(() => []) ?? [];
           const bad = checks.filter((c) => c.bucket !== "pass");
