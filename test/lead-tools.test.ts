@@ -4,8 +4,8 @@ import { describe, expect, it } from "vitest";
 import { buildLeadTools, buildTools, readFromLeadReports, toolNames, TOOL_TABLE, workerTools } from "../src/tools/index.js";
 import { isOwnPrReviewRefusal } from "../src/subagents.js";
 import { DISPATCH_LANE } from "../src/session.js";
-import { LeadContext, NotAvailableYet, ToolContext } from "../src/tools/context.js";
-import { FakeGh, FakeMatrix, issue, makeConfigDir, tmp } from "./helpers.js";
+import { LeadContext, leadGithub, NotAvailableYet, ToolContext } from "../src/tools/context.js";
+import { FakeGh, FakeMatrix, issue, makeConfigDir, pr, tmp } from "./helpers.js";
 import { clearOwnerTokens, GhCli, setOwnerToken } from "../src/github.js";
 import { loadConfig } from "../src/config.js";
 import { Memory } from "../src/memory.js";
@@ -897,6 +897,51 @@ describe("a tracking issue closes when its children do (#113)", () => {
 });
 
 describe("the compact gh results (#125)", () => {
+  it("shows the reporter's linked PR before a long issue body, even without a comment", async () => {
+    const gh = new GhCli(1000, async (args) => {
+      if (args[1] === "repos/org/repo-a/issues/9") return JSON.stringify({ number: 9, title: "Bug", user: { login: "reporter" }, comments: 0, body: "x".repeat(10000) });
+      if (args[1] === "graphql" && args.join(" ").includes("closedByPullRequestsReferences")) {
+        const nodes = [
+          { number: 10, repository: { nameWithOwner: "org/repo-a" }, state: "OPEN", author: { login: "reporter" }, isDraft: false },
+          { number: 11, repository: { nameWithOwner: "org/other" }, state: "OPEN", author: { login: "dev" }, isDraft: true },
+        ];
+        return JSON.stringify({ data: { repository: { issue: { closedByPullRequestsReferences: { nodes, pageInfo: { hasNextPage: false } } } } } });
+      }
+      throw new Error("unexpected read");
+    });
+    const ctx = leadCtx({ gh: leadGithub(gh) });
+    for (const full of [false, true]) {
+      const out = (await callTool(ctx, "gh", { action: "issue", repo: "org/repo-a", number: 9, full })).content[0].text;
+      expect(out).toContain("org/repo-a#10 open by reporter");
+      expect(out).toContain("org/other#11 open draft by dev");
+    }
+  });
+
+  it("keeps closing references in both the PR summary and the open list", async () => {
+    const ctx = leadCtx();
+    const gh = ctx.gh as unknown as FakeGh;
+    gh.prs.set(10, pr({ number: 10, title: "Fix", closes: ["org/repo-a#9"] }));
+    for (const action of ["open", "pr"]) {
+      const out = (await callTool(ctx, "gh", { action, repo: "org/repo-a", number: 10 })).content[0].text;
+      expect(out).toContain("closes=org/repo-a#9");
+    }
+  });
+
+  it("keeps a merged link distinct from work in progress in the superagent's issue view", async () => {
+    const gh = new GhCli(1000, async (args) => {
+      if (args[1] === "repos/org/repo/issues/9") return JSON.stringify({ number: 9, title: "Bug" });
+      if (args[1] !== "graphql") throw new Error("no PR at this number");
+      const nodes = [{ number: 10, repository: { nameWithOwner: "org/repo" }, state: "MERGED", isDraft: false, author: null }];
+      const links = { nodes, pageInfo: { hasNextPage: true } };
+      return JSON.stringify({ data: { repository: { issue: { closedByPullRequestsReferences: links } } } });
+    });
+    const tool = TOOL_TABLE.gh.superagent!({ ...leadCtx(), gh });
+    const out = await tool.execute("id", { action: "issue", repo: "org/repo", number: 9 });
+    expect(JSON.parse((out.content[0] as any).text)).toMatchObject({
+      kind: "issue", linkedPrs: [{ ref: "org/repo#10", state: "merged", draft: false, author: "?" }], moreLinkedPrs: true,
+    });
+  });
+
   it("summarises a PR under 600 characters even with a 10K body, and keeps the body behind a flag", async () => {
     const ctx = leadCtx();
     const gh = ctx.gh as unknown as FakeGh;

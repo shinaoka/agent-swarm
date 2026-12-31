@@ -9,7 +9,7 @@ import { stallCheck } from "../src/ledger/stall.js";
 import { writeQueueSnapshot } from "../src/queue-snapshot.js";
 import { FRAMEWORK_PROMPT, LEAD_PROMPT } from "../src/prompt.js";
 import { loadConfig, parseLead } from "../src/config.js";
-import { FakeGh, FakeMatrix, faux, issue, makeConfigDir, router, tmp } from "./helpers.js";
+import { FakeGh, FakeMatrix, faux, issue, makeConfigDir, pr, router, tmp } from "./helpers.js";
 
 const LEAD_TOML = `name = "lead-demo"
 repos = ["org/repo"]
@@ -369,6 +369,19 @@ describe("the program wakes the lead when its work can move", () => {
     expect(seen).toHaveLength(1);
     expect(seen[0]).toContain("settled these steps as done");
     expect(seen[0]).toContain("ship it");
+    f.reg.unregister();
+  });
+
+  it("names an existing PR in both the unplanned issue scan and the standing queue", async () => {
+    const f = faux();
+    const gh = new FakeGh();
+    gh.issues.set(9, issue({ number: 9, labels: ["ai-ready"] }));
+    gh.prs.set(10, pr({ number: 10, closes: ["Org/Repo#9"] }));
+    gh.prs.set(11, pr({ number: 11, closes: ["org/other#9"] }));
+    const { d } = boot(f, { gh });
+    const own = await (d as any).ownWork();
+    const queue = await (d as any).queueCandidates(0);
+    for (const line of [own[0].text, queue[0]]) expect(line).toMatch(/linked_prs=org\/repo#10$/);
     f.reg.unregister();
   });
 

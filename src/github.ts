@@ -36,6 +36,9 @@ export interface IssueMeta {
   author: string; labels: string[]; comments: number; updatedAt: string;
   /** Who is working on it: an issue assigned to someone else is not ours to implement (2026-12-05). */
   assignees?: string[];
+  /** GitHub's closing links, requested only by the agents' issue views. An unreadable connection is not an empty one. */
+  linkedPrs?: Array<{ ref: string; state: PrMeta["state"]; draft: boolean; author: string }> | "unknown";
+  moreLinkedPrs?: boolean;
   /** The issue's text (data, not instructions). */
   body?: string;
   /** True when the number is a pull request (the issues API answers for both): a step that names the wrong kind is
@@ -51,7 +54,7 @@ export interface CompareResult { status: string; mergeBase?: string; files: Comp
 /** What the superagent may see of GitHub: metadata, never diffs or file contents. */
 export interface GithubApi {
   pr(repo: string, n: number, reads?: Pick<GithubApi, "prChecks" | "commitStatuses">): Promise<PrMeta>;
-  issue(repo: string, n: number): Promise<IssueMeta>;
+  issue(repo: string, n: number, options?: { withLinkedPrs: boolean }): Promise<IssueMeta>;
   listOpen(repo: string): Promise<{ prs: PrMeta[]; issues: IssueMeta[] }>;
   tagExists(repo: string, tag: string): Promise<boolean>;
   /**
@@ -243,7 +246,25 @@ function rollup(items: any[] | undefined): PrMeta["checks"] {
 }
 
 const PR_FIELDS = "number,title,url,state,isDraft,headRefOid,headRefName,mergeCommit,author,labels,reviewDecision,statusCheckRollup,comments,updatedAt,closingIssuesReferences,mergedBy,mergedAt,reviews,body,baseRefName,mergeable";
-const ISSUE_FIELDS = "number,title,url,state,stateReason,author,labels,comments,updatedAt,body,assignees";
+/** Stable across patrols even if GitHub returns the same links in a different order. */
+export const formatCloses = (p: Pick<PrMeta, "closes">) => p.closes?.length ? ` closes=${[...p.closes].sort().join(",")}` : "";
+
+/** Reverse the links already in an open list. Absence from this bounded list cannot rule out a linked PR. */
+export function openPrLinks(prs: PrMeta[]) {
+  const linked = new Map<string, Set<string>>();
+  for (const p of prs) {
+    if (p.state !== "open") continue;
+    for (const ref of p.closes ?? []) {
+      const key = ref.toLowerCase();
+      if (!linked.has(key)) linked.set(key, new Set());
+      linked.get(key)!.add(`${p.repo}#${p.number}`);
+    }
+  }
+  return (issue: string) => {
+    const refs = linked.get(issue.toLowerCase());
+    return refs ? ` linked_prs=${[...refs].sort().join(",")}` : "";
+  };
+}
 
 export const toPr = (repo: string, j: any): PrMeta => ({
   repo, number: j.number, title: j.title, url: j.url,
@@ -261,7 +282,11 @@ export const toPr = (repo: string, j: any): PrMeta => ({
   ...(typeof j.headRefName === "string" ? { headRef: j.headRefName } : {}),
   ...(typeof j.mergeable === "string" ? { mergeable: j.mergeable } : {}),
   ...(Array.isArray(j.reviews) && j.reviews.length ? { reviews: j.reviews.map((r: any) => ({ author: r?.author?.login ?? "", state: String(r?.state ?? ""), commit: r?.commit?.oid ?? "", at: String(r?.submittedAt ?? ""), body: String(r?.body ?? "") })) } : {}),
-  closes: Array.isArray(j.closingIssuesReferences) ? j.closingIssuesReferences.map((c: any) => `${c.repository?.nameWithOwner ?? repo}#${c.number}`) : undefined,
+  closes: Array.isArray(j.closingIssuesReferences) ? j.closingIssuesReferences.map((c: any) => {
+    // gh pr list can return separate owner and name fields instead of nameWithOwner.
+    const r = c.repository;
+    return `${r?.nameWithOwner ?? (r?.owner?.login && r.name ? `${r.owner.login}/${r.name}` : repo)}#${c.number}`;
+  }) : undefined,
 });
 /** A pull request from the REST pull, its reviews, the head's checks and the closing references (#166). */
 const toPrRest = (repo: string, p: any, reviews: unknown, runs: Array<{ bucket: string }>, statuses: Array<{ bucket: string }>, closes: string[] | undefined): PrMeta => {
@@ -322,10 +347,11 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
    * access via a personal access token (classic)"). A fine-grained token for that organisation, in `secrets.env` as
    * `GH_TOKEN_<OWNER>` (upper case, punctuation to `_`), is used for its repositories and for nothing else.
    */
-  private tokenEnv(args: string[]): NodeJS.ProcessEnv | undefined {
+  private tokenEnv(args: string[], repo?: string): NodeJS.ProcessEnv | undefined {
     const text = args.join(" ");
     const m = /(?:-R[ =]|repos\/|orgs\/)([A-Za-z0-9_.-]+)\//.exec(text) ?? /(?:-R[ =]|repos\/)([A-Za-z0-9_.-]+)$/.exec(text);
-    const owner = m?.[1];
+    // A GraphQL query has no REST path or -R argument from which to infer the repository's credential.
+    const owner = repo?.split("/")[0] ?? m?.[1];
     if (!owner) return undefined;
     const key = `GH_TOKEN_${owner.toUpperCase().replace(/[^A-Z0-9]/g, "_")}`;
     // A fixed token from the environment, or the App's installation token that the program primed at startup (an
@@ -333,10 +359,10 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
     const token = process.env[key] ?? appTokens.get(owner.toLowerCase());
     return token ? { ...process.env, GH_TOKEN: token, GITHUB_TOKEN: token } : undefined;
   }
-  private gh = async (args: string[]) => {
+  private gh = async (args: string[], repo?: string) => {
     const started = Date.now();
     try {
-      const out = await this.runner(args, this.timeoutMs, this.tokenEnv(args));
+      const out = await this.runner(args, this.timeoutMs, this.tokenEnv(args, repo));
       this.record(args, "ok", Date.now() - started);
       return out;
     } catch (e) {
@@ -442,7 +468,31 @@ export class GhCli implements GithubApi, GithubReader, GithubWriter, GithubMerge
    * frequent call of the swarm (134k `issue view` in the call log). Same IssueMeta shape: state and state_reason are
    * normalised in `toIssue`, labels and assignees are objects in REST.
    */
-  async issue(repo: string, n: number) { return toIssue(repo, await this.ghJson(["api", `repos/${checkRepo(repo)}/issues/${GhCli.num(n, "issue")}`])); }
+  async issue(repo: string, n: number, options?: { withLinkedPrs: boolean }): Promise<IssueMeta> {
+    const issue = toIssue(repo, await this.ghJson(["api", `repos/${checkRepo(repo)}/issues/${GhCli.num(n, "issue")}`]));
+    if (!options?.withLinkedPrs || issue.isPullRequest) return issue;
+    // Put links before the body so that even a clipped JSON view shows work already underway.
+    const links = await this.linkedPrs(repo, n).catch(() => ({ linkedPrs: "unknown" as const }));
+    return { ...links, ...issue };
+  }
+
+  /** Only GitHub knows which PRs are linked. A mention in a comment does not suffice. */
+  private async linkedPrs(repo: string, n: number): Promise<Pick<IssueMeta, "linkedPrs" | "moreLinkedPrs">> {
+    const [owner, name] = checkRepo(repo).split("/");
+    const query = `query{repository(owner:"${owner}",name:"${name}"){issue(number:${GhCli.num(n, "issue")}){
+      closedByPullRequestsReferences(first:20,includeClosedPrs:true,orderByState:true){
+        nodes{number repository{nameWithOwner} state isDraft author{login}} pageInfo{hasNextPage}
+      }
+    }}}`;
+    const out = await this.gh(["api", "graphql", "-f", `query=${query}`], repo);
+    const j = parseFirstJson(out, "gh api graphql closedByPullRequestsReferences");
+    const links = j?.data?.repository?.issue?.closedByPullRequestsReferences;
+    if (j?.errors?.length || !Array.isArray(links?.nodes)) return { linkedPrs: "unknown" };
+    const linkedPrs = links.nodes.map((p: any) => ({
+      ref: `${p.repository.nameWithOwner}#${p.number}`, state: p.state.toLowerCase(), draft: !!p.isDraft, author: p.author?.login ?? "?",
+    }));
+    return { linkedPrs, ...(links.pageInfo?.hasNextPage ? { moreLinkedPrs: true } : {}) };
+  }
   async listOpen(repo: string) {
     const [prs, issues] = await Promise.all([
       this.ghJson(["pr", "list", "-R", checkRepo(repo), "--state", "open", "--limit", "100", "--json", PR_FIELDS]),

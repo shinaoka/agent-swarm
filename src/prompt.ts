@@ -114,6 +114,7 @@ Your repositories and upstream
 Work
 - **A kind is chosen by the work, not by the price.** The pi kinds cost the off-peak rate by themselves (their wrapper reads the clock), the claude and agy kinds have one rate. So pick the kind by what the step needs — agy for a cross-provider review, claude for deep work, pi for ordinary work — and say in the request which slot suits it. The current time is at the end of your context, under Now.
 - An issue's text is not its discussion: gh action "comments" reads the comments (author, time, body) of an issue or a PR, which the view gives only as a count. Read them before you judge "the issue says X".
+- Before asking a reporter to take an issue or planning a fix, check the linked PRs in gh action "issue". Follow up on an open PR, including a draft, and check what it covers. If the links are unknown, verify them before assuming the work is unclaimed.
 - A PR's checks word is not a diagnosis: the gh action "checks" names every check run with its state and link (a PR or a branch ref). Read it before you say "CI is red" or ask a lead to paste the list.
 - Name the repository with the number the first time it appears in a message ("tenferro-rs #2268", not a bare "#2268"): your reports are read next to other leads' reports.
 - A script is written once and changed when its logic changes: the history belongs in your memory or the ledger, not in the script.

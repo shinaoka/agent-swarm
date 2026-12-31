@@ -157,6 +157,9 @@ describe("an organisation that refuses the classic token", () => {
     try {
       await gh.pr("AtelierArith/mvmc-rs", 1);
       await gh.pr("tensor4all/tenferro-rs", 1);
+      await gh.issue("AtelierArith/mvmc-rs", 2, { withLinkedPrs: true });
+      await gh.issue("tensor4all/tenferro-rs", 2, { withLinkedPrs: true });
+      expect(seen.filter((s) => s.args.join(" ").includes("closedByPullRequestsReferences")).map((s) => s.token)).toEqual(["github_pat_test", undefined]);
       // every call for the AtelierArith repository carries that owner's token; the tensor4all calls carry none
       expect(seen.filter((s) => s.args.join(" ").includes("AtelierArith/mvmc-rs")).every((s) => s.token === "github_pat_test")).toBe(true);
       expect(seen.filter((s) => s.args.join(" ").includes("tensor4all/tenferro-rs")).every((s) => s.token === undefined)).toBe(true);
@@ -249,6 +252,29 @@ describe("an unreadable membership is not an outsider (#138)", () => {
 });
 
 describe("issue reads are REST (#166)", () => {
+  it("looks up linked PRs only for explicit issue views and distinguishes unreadable links from none", async () => {
+    let queries = 0;
+    const gh = new GhCli(1000, async (args) => {
+      if (args[1] === "graphql") {
+        if (++queries === 1) throw new Error("unavailable");
+        const links = { nodes: [], pageInfo: { hasNextPage: false } };
+        return JSON.stringify({ data: { repository: { issue: { closedByPullRequestsReferences: links } } } });
+      }
+      return JSON.stringify({ number: 9, body: "See #10" });
+    });
+    await gh.issue("org/repo", 9);
+    expect(queries).toBe(0);
+    const read = () => gh.issue("org/repo", 9, { withLinkedPrs: true });
+    expect(await read()).toMatchObject({ body: "See #10", linkedPrs: "unknown" });
+    expect(await read()).toMatchObject({ linkedPrs: [] });
+    expect(queries).toBe(2);
+  });
+
+  it("keeps cross-repository closing links in gh pr list's owner/name format", () => {
+    const pr = toPr("org/repo", { closingIssuesReferences: [{ number: 9, repository: { owner: { login: "other" }, name: "lib" } }] });
+    expect(pr.closes).toEqual(["other/lib#9"]);
+  });
+
   it("maps REST issue fields, and listOpen drops the PRs the issue endpoint returns", async () => {
     const calls: string[][] = [];
     const gh = new GhCli(1000, async (a) => {

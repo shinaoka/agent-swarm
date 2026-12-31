@@ -7,7 +7,7 @@ import { ScheduleBook } from "./agent-schedules.js";
 import { primeAppTokens } from "./gh-app-prime.js";
 import { GateRunner, gateExitCode, makeGateRunner } from "./gates/run.js";
 import { OwnRepoMerger } from "./merge.js";
-import { GhCli, GithubApi, GithubMerger, GithubReader, GithubWriter, HttpRegistry, PackageRegistry, hasOwnerToken } from "./github.js";
+import { GhCli, GithubApi, GithubMerger, GithubReader, GithubWriter, HttpRegistry, PackageRegistry, hasOwnerToken, openPrLinks, type PrMeta } from "./github.js";
 import { Dispatch, Lanes } from "./lanes.js";
 import { World, workerAliveFrom } from "./ledger/checks.js";
 import { goneRequestWaits, StallDeduper, stallCheck } from "./ledger/stall.js";
@@ -156,7 +156,7 @@ export interface QueueIssue {
  * features and older first. Eligible are the unassigned and the ones assigned to the owner; another human's work is never
  * taken. A `dropped` step is the lead's recorded decision to skip, so it is not offered again.
  */
-export function queueCandidatesFor(a: { issues: QueueIssue[]; planned: string[]; owner: string; want: number; todo: number }): string[] {
+export function queueCandidatesFor(a: { issues: QueueIssue[]; prs?: PrMeta[]; planned: string[]; owner: string; want: number; todo: number }): string[] {
   const below = a.want - a.todo;
   if (below <= 0) return [];
   const planned = new Set(a.planned);
@@ -171,7 +171,8 @@ export function queueCandidatesFor(a: { issues: QueueIssue[]; planned: string[];
     out.push({ key, title: i.title, age: i.createdAt ?? "", n: i.number, bug: labels.some((l) => l.startsWith("bug")), url: i.url ?? "" });
   }
   out.sort((x, y) => (Number(y.bug) - Number(x.bug)) || (x.age < y.age ? -1 : x.age > y.age ? 1 : x.n - y.n));
-  return out.slice(0, below).map((x) => `- ${x.key} "${x.title}"${x.bug ? " [bug]" : ""} ${x.url}`.trim());
+  const links = openPrLinks(a.prs ?? []);
+  return out.slice(0, below).map((x) => `- ${x.key} "${x.title}"${x.bug ? " [bug]" : ""} ${x.url}`.trim() + links(x.key));
 }
 
 /** A message may open with a line naming what it is: `lead-input: debrief`, `lead-input: patrol-diff <gate>` or `lead-input: worker-event <finished|died> <worker>`. */
@@ -499,13 +500,15 @@ export class LeadDaemon {
       if (s.done_when.type === "issue_closed") planned.add(`${s.done_when.repo}#${s.done_when.issue}`);
     }
     const issues: QueueIssue[] = [];
+    const prs: PrMeta[] = [];
     for (const repo of this.lead.repos) {
       try {
         const r = await this.gh.listOpen(repo);
+        prs.push(...r.prs);
         for (const i of r.issues as unknown as QueueIssue[]) issues.push({ ...i, repo });
       } catch (e) { this.log(`queue: issues of ${repo}: ${(e as Error).message}`); }
     }
-    return queueCandidatesFor({ issues, planned: [...planned], owner: this.cfg.project.github.owner ?? "", want, todo });
+    return queueCandidatesFor({ issues, prs, planned: [...planned], owner: this.cfg.project.github.owner ?? "", want, todo });
   }
 
   private wakeForWork(w: { finished: Step[]; ready: Step[]; own: OwnWork[]; queue?: string[] }): Dispatch | "ignored" | "held" {
@@ -545,7 +548,8 @@ export class LeadDaemon {
     const found: OwnWork[] = [];
     for (const repo of this.lead.repos) {
       try {
-        const { issues } = await this.gh.listOpen(repo);
+        const { issues, prs } = await this.gh.listOpen(repo);
+        const links = openPrLinks(prs);
         for (const i of issues) {
           // #272: the title may carry `#2710` with the bare repository name (no owner), and the step may record the issue in
           // `extra`. Matching only `owner/repo#N` reported an issue as untracked while a step for it was open and queued.
@@ -557,7 +561,8 @@ export class LeadDaemon {
             || (s.done_when.type === "issue_closed" && s.done_when.repo === repo && s.done_when.issue === i.number)
             || (s.state !== "done" && s.state !== "dropped" && this.namesIssueOf(s, repo, i.number))
             || mention.test(text(s)));
-          if (!has) found.push({ key: `issue:${repo}#${i.number}`, text: `issue ${repo}#${i.number} "${i.title}" ${i.url}` });
+          const ref = `${repo}#${i.number}`;
+          if (!has) found.push({ key: `issue:${ref}`, text: `issue ${ref} "${i.title}" ${i.url}${links(ref)}` });
         }
       } catch (e) { this.log(`own work: issues of ${repo}: ${(e as Error).message}`); }
       try {
