@@ -99,8 +99,8 @@ export class SubagentRunner implements SubagentStarter {
     if (a.repos && a.repo && !a.repos.includes(a.repo)) throw new Error(`refused: ${a.repo} is not among the repositories this subagent may read (${a.repos.join(", ") || "none"})`);
     if (role.result === "review" && (!a.repo || a.pr === undefined)) throw new Error("a review needs repo and pr");
     if (!this.d.spend.takeSubagent(a.thread ?? a.lane, subagentsPerThreadPerDay)) throw new Error(`refused: this thread has already started ${subagentsPerThreadPerDay} subagents today (the daily limit)`);
-    // The verdict belongs to the commit that was reviewed: remember the head now.
-    const head = role.result === "review" ? (await this.d.gh.pr(a.repo!, a.pr!)).headSha : "";
+    // The verdict belongs to the commit that was reviewed: remember the head now. A first read names its head too.
+    const head = role.result === "review" || a.role === "first_read" ? (await this.d.gh.pr(a.repo!, a.pr!)).headSha : "";
     // The id must not collide with one this memory already has: `this.n` starts at 0 again after every restart (launchd
     // restarts the superagent routinely), and a reused id made the subagent crash on its own log (#143).
     const day = dateOf(this.d.clock()).replace(/-/g, "");
@@ -383,7 +383,7 @@ export class SubagentRunner implements SubagentStarter {
     // the message can never read as one (it is never posted to GitHub either).
     if (a.role === "first_read") report = firstReadReport({ repo: a.repo ?? "?", pr: a.pr ?? 0, head: head || "?", findings: report.replace(/^Subagent[^\n]*\n/, "") });
     this.d.memory.create(this.d.memory.runLogPath(id), `# ${id}\n\nrole: ${a.role}\ntask: ${a.task}\ntool calls: ${outcome.toolCalls}\n\n${report}\n`);
-    this.d.deliver(a.thread, { kind: "subagent_result", text: report }, a.lane);
+    this.d.deliver(a.thread, { kind: "subagent_result", text: report, ...(a.role === "first_read" ? { from: "first-read" } : {}) }, a.lane);
     try { a.onDone?.({ ok: result !== undefined && outcome.status !== "error", cost: outcome.cost }); } catch (e) { this.d.log?.(`subagent ${id}: onDone failed: ${(e as Error).message}`); }
   }
 }
