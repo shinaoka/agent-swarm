@@ -4,6 +4,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "smol-toml";
 import { parseGateRef } from "./gates/ref.js";
+import { compactionLimits, MIN_COMPACT_AT_TOKENS, type CompactionLimits, type SessionCompaction } from "./session-limits.js";
 
 /** `[models.custom]`: a model pi-ai's registry does not know (or knows differently). */
 /** A time band (UTC, `HH:MM`; `to` may wrap past midnight) with its own rates, e.g. a peak-price band. */
@@ -135,6 +136,11 @@ export interface ProjectConfig {
    * from `[session] body_cache_key = [...]`. A trial per agent: the provider names both ways as equal.
    */
   sessionBodyCacheKey?: string[];
+  /**
+   * #330: when a continuing session is compacted, in the provider's tokens, and how much stays word for word:
+   * `[session] compact_at_tokens`, `keep_tokens`, and the same two per agent in `[session.agents."lead:<id>"]`.
+   */
+  sessionCompaction?: SessionCompaction;
   /** #252: the project's rule about which provider may give the final review (see `review-rule.ts`). */
   mergeReview?: import("./review-rule.js").ReviewRule;
   /**
@@ -497,6 +503,34 @@ export function parseProject(text: string): ProjectConfig {
   };
   const sessionEnabled = sessionAgents("enabled");
   const sessionBodyCacheKey = sessionAgents("body_cache_key");
+  const sessionCompaction = (() => {
+    const raw = (t.session ?? {}) as any;
+    const limits = (o: any, at: string): Partial<CompactionLimits> => {
+      const n = (key: string): number | undefined => {
+        if (o[key] === undefined) return undefined;
+        if (!Number.isInteger(o[key]) || o[key] <= 0) throw new Error(`config: ${at} ${key} must be a positive whole number of tokens, not ${JSON.stringify(o[key])}`);
+        return o[key];
+      };
+      const compactAtTokens = n("compact_at_tokens"), keepTokens = n("keep_tokens");
+      return { ...(compactAtTokens ? { compactAtTokens } : {}), ...(keepTokens ? { keepTokens } : {}) };
+    };
+    const all = limits(raw, "[session]");
+    const agents: Record<string, Partial<CompactionLimits>> = {};
+    if (raw.agents !== undefined && (typeof raw.agents !== "object" || Array.isArray(raw.agents))) throw new Error("config: [session.agents] must hold one table per agent");
+    for (const [agent, o] of Object.entries(raw.agents ?? {})) {
+      const at = `[session.agents.${JSON.stringify(agent)}]`;
+      if (!(agent === "superagent" || /^lead:[\w.-]+$/.test(agent)) || typeof o !== "object" || o === null) throw new Error(`config: ${at} must be a table named superagent or lead:<id>`);
+      for (const key of Object.keys(o)) if (key !== "compact_at_tokens" && key !== "keep_tokens") throw new Error(`config: ${at} has an unknown key ${JSON.stringify(key)}`);
+      agents[agent] = limits(o, at);
+    }
+    const out = { all, agents };
+    for (const agent of ["", ...Object.keys(agents)]) {
+      const l = compactionLimits({ sessionCompaction: out }, agent), at = agent ? `[session.agents.${JSON.stringify(agent)}]` : "[session]";
+      if (l.compactAtTokens < MIN_COMPACT_AT_TOKENS) throw new Error(`config: ${at} compact_at_tokens must be at least ${MIN_COMPACT_AT_TOKENS}: the system prompt and the tools count too`);
+      if (l.keepTokens * 2 > l.compactAtTokens) throw new Error(`config: ${at} keep_tokens must be at most half of compact_at_tokens (${l.keepTokens} of ${l.compactAtTokens})`);
+    }
+    return Object.keys(all).length || Object.keys(agents).length ? out : undefined;
+  })();
   const ownerMerge = (() => {
     const raw = t.owner_merge;
     if (raw === undefined) return undefined;
@@ -550,6 +584,7 @@ export function parseProject(text: string): ProjectConfig {
     ...(reasoningByWake ? { reasoningByWake } : {}),
     ...(sessionEnabled?.length ? { sessionEnabled } : {}),
     ...(sessionBodyCacheKey?.length ? { sessionBodyCacheKey } : {}),
+    ...(sessionCompaction ? { sessionCompaction } : {}),
     ...(ownerMerge?.length ? { ownerMerge } : {}),
     ...(firstRead ? { firstRead } : {}),
     ...(() => {

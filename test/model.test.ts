@@ -169,4 +169,20 @@ enabled = ["someone"]
     expect(s('["lead:koushi"]').sessionEnabled).toBeUndefined();
     expect(() => s('["someone"]')).toThrow(/body_cache_key entries must be superagent or lead:<id>/);
   });
+  it("reads the compaction limits, for all agents and for one (#330)", async () => {
+    const { compactionLimits } = await import("../src/session-limits.js");
+    const s = (v: string) => parseProject(`${custom()}\n[session]\n${v}\n`);
+    const none = parseProject(custom());
+    expect(none.sessionCompaction).toBeUndefined();
+    expect(compactionLimits(none, "superagent")).toEqual({ compactAtTokens: 250_000, keepTokens: 20_000 });
+    const cfg = s('compact_at_tokens = 150000\n[session.agents."lead:hpc"]\ncompact_at_tokens = 100000\nkeep_tokens = 10000');
+    expect(compactionLimits(cfg, "superagent")).toEqual({ compactAtTokens: 150_000, keepTokens: 20_000 });
+    expect(compactionLimits(cfg, "lead:hpc")).toEqual({ compactAtTokens: 100_000, keepTokens: 10_000 });
+    expect(() => s("compact_at_tokens = 20000")).toThrow(/at least 60000/);
+    expect(() => s("compact_at_tokens = 1.5")).toThrow(/positive whole number/);
+    expect(() => s("keep_tokens = 200000")).toThrow(/at most half/);
+    expect(() => s('compact_at_tokens = 100000\n[session.agents."lead:hpc"]\nkeep_tokens = 60000')).toThrow(/lead:hpc.*at most half/);
+    expect(() => s("[session.agents.someone]\nkeep_tokens = 1000")).toThrow(/superagent or lead:<id>/);
+    expect(() => s('[session.agents."lead:hpc"]\nkeep = 1000')).toThrow(/unknown key "keep"/);
+  });
 });
