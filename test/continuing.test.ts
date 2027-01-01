@@ -97,6 +97,38 @@ describe("compaction of a long session (#309)", () => {
   });
 });
 
+describe("the size of a session (#330)", () => {
+  const call = (timestamp: number, usage: object): any => ({ role: "assistant", content: [{ type: "text", text: "a" }], timestamp, usage, stopReason: "stop" });
+  const user = (content: string, timestamp: number): any => ({ role: "user", content, timestamp });
+
+  it("is what the provider counted in the last call, not the length of the text", async () => {
+    const { sessionTokens, estimateTokens } = await import("../src/continuing.js");
+    const messages = [user("short", 1), call(2, { input: 10, output: 1 }), user("more", 3), call(4, { input: 5_000, cacheRead: 95_000, cacheWrite: 0, output: 200 })];
+    expect(sessionTokens(messages)).toBe(100_200);
+    expect(sessionTokens([...messages, call(5, { input: 0, output: 0 })])).toBe(100_200); // a failed call reports nothing
+    expect(sessionTokens([user("short", 1)])).toBe(estimateTokens([user("short", 1)]));
+  });
+
+  it("compacts at the reported size, and not again because of a call from before the compaction", async () => {
+    const { compactIfNeeded, sessionTokens } = await import("../src/continuing.js");
+    const { faux, tmp } = await import("./helpers.js");
+    const f = faux();
+    f.reg.setResponses([f.say("SUMMARY-1"), f.say("SUMMARY-2")]);
+    const deps = { dir: tmp(), model: f.reg.getModel(), transcriptPath: join(tmp(), "t.jsonl"), now: () => 1_000 };
+    const messages = [user("x".repeat(100_000), 1), call(2, { input: 1_000, cacheRead: 119_000, output: 0 })];
+    expect((await compactIfNeeded({ ...deps, messages })).compacted).toBe(false); // the default limit
+    const limits = { compactAtTokens: 100_000, keepTokens: 10_000 };
+    const first = await compactIfNeeded({ ...deps, messages, limits });
+    expect(first.compacted).toBe(true);
+    expect(first.messages).toHaveLength(2); // the summary and the kept call, which still says 120k
+    expect(sessionTokens(first.messages)).toBeLessThan(1_000);
+    expect((await compactIfNeeded({ ...deps, messages: first.messages, limits })).compacted).toBe(false);
+    // a call after the compaction counts again
+    expect((await compactIfNeeded({ ...deps, messages: [...first.messages, call(2_000, { input: 130_000, output: 0 })], limits })).compacted).toBe(true);
+    f.reg.unregister();
+  });
+});
+
 describe("the handoff written at a program stop (#309, part 3)", () => {
   it("writes the last assistant messages of the stored session (no model call), and nothing without a session", async () => {
     const { handoffAtStop, writeStoredSession } = await import("../src/continuing.js");

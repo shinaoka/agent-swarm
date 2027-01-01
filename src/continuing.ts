@@ -3,12 +3,13 @@ import type { Model } from "@mariozechner/pi-ai";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { executeRun, type RunOutcome } from "./run.js";
+import { COMPACT_AT_TOKENS, KEEP_TOKENS, type CompactionLimits } from "./session-limits.js";
 import { Inbox } from "./util.js";
 
 /**
  * #309: one continuing session per agent. The messages of an agent's runs are kept, and the next run starts from them
  * instead of from a freshly built context; it is sent only what changed since the previous run (a line diff per context
- * section) plus the wake reason. The session is compacted when it grows past COMPACT_AT_TOKENS. A switch per agent:
+ * section) plus the wake reason. The session is compacted when it grows past a limit (#330). A switch per agent:
  * `[session] enabled = ["superagent", "lead:koushi"]`.
  */
 export interface SessionSnapshot {
@@ -54,11 +55,29 @@ export function sessionMemo(prev: SessionMemo | undefined, now: string, fresh: b
 }
 
 export const SESSION_FILE = "session.json";
-export const COMPACT_AT_TOKENS = 250_000;
-export const KEEP_TOKENS = 20_000;
+const SUMMARY_HEADING = "# Summary of your earlier session";
 
 /** A rough token count (4 characters per token) of a message list; enough to decide when to compact. */
 export const estimateTokens = (messages: unknown): number => Math.ceil(JSON.stringify(messages).length / 4);
+
+/**
+ * #330: the size of a session in the provider's own count: input (cached or not) and output of its last model call, with
+ * the system prompt and the tools in it. The estimate alone was too low: a session reached 300k to 350k tokens before the
+ * limit of 250k. A call from before the last compaction counted the old history, so it is not used.
+ */
+export function sessionTokens(messages: AgentMessage[]): number {
+  const head = messages[0] as any;
+  const since = typeof head?.content === "string" && head.content.startsWith(SUMMARY_HEADING) ? Number(head.timestamp) || 0 : -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i] as any;
+    if (m?.role !== "assistant" || !m.usage) continue;
+    const u = m.usage;
+    const total = (u.input ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0) + (u.output ?? 0);
+    if (!(total > 0)) continue; // a failed call reports nothing
+    return (Number(m.timestamp) || 0) > since ? total : estimateTokens(messages);
+  }
+  return estimateTokens(messages);
+}
 
 export function readStoredSession(dir: string | undefined): StoredSession | undefined {
   if (!dir) return undefined;
@@ -150,6 +169,8 @@ export function transcriptOf(messages: AgentMessage[], clip = 2000): string {
 
 export interface CompactDeps {
   dir: string;
+  /** #330; absent: COMPACT_AT_TOKENS and KEEP_TOKENS */
+  limits?: CompactionLimits;
   model: Model<any>;
   streamFn?: StreamFn;
   transcriptPath: string;
@@ -171,17 +192,19 @@ Do NOT include the current state of pull requests, workers or worker requests (t
 Be concise: plain text, short paragraphs, no preamble.`;
 
 /**
- * Compaction (#309, part 3): above COMPACT_AT_TOKENS, the older messages are summarised by a model call and only the last
- * ~KEEP_TOKENS stay word for word. The full text before the compaction is kept on disk (sessions/compacted-*.json). Done
+ * Compaction (#309, part 3): above `compactAtTokens`, the older messages are summarised by a model call and only the last
+ * ~`keepTokens` stay word for word. The full text before the compaction is kept on disk (sessions/compacted-*.json). Done
  * when a run starts, so a run always ends within the context window.
  */
 export async function compactIfNeeded(o: CompactDeps & { messages: AgentMessage[] }): Promise<{ messages: AgentMessage[]; compacted: boolean }> {
-  if (estimateTokens(o.messages) < COMPACT_AT_TOKENS) return { messages: o.messages, compacted: false };
+  const { compactAtTokens, keepTokens } = o.limits ?? { compactAtTokens: COMPACT_AT_TOKENS, keepTokens: KEEP_TOKENS };
+  const size = sessionTokens(o.messages);
+  if (size < compactAtTokens) return { messages: o.messages, compacted: false };
   let keepFrom = o.messages.length;
   let kept = 0;
   for (let i = o.messages.length - 1; i >= 0; i--) {
     const t = estimateTokens([o.messages[i]]);
-    if (kept + t > KEEP_TOKENS) break;
+    if (kept + t > keepTokens) break;
     kept += t;
     keepFrom = i;
   }
@@ -206,8 +229,8 @@ export async function compactIfNeeded(o: CompactDeps & { messages: AgentMessage[
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, `compacted-${new Date(o.now()).toISOString().replace(/[:.]/g, "-")}.json`), JSON.stringify({ at: new Date(o.now()).toISOString(), messages: o.messages }));
   } catch { /* the summary is still usable */ }
-  const msg: AgentMessage = { role: "user", content: `# Summary of your earlier session\n\n${summary}\n\n(The last ~${estimateTokens(tail)} tokens of the session follow verbatim; the full earlier transcript is stored by the program.)`, timestamp: o.now() } as unknown as AgentMessage;
-  o.log?.(`session compacted: ${estimateTokens(o.messages)} -> ${estimateTokens([msg, ...tail])} tokens`);
+  const msg: AgentMessage = { role: "user", content: `${SUMMARY_HEADING}\n\n${summary}\n\n(The last ~${estimateTokens(tail)} tokens of the session follow verbatim; the full earlier transcript is stored by the program.)`, timestamp: o.now() } as unknown as AgentMessage;
+  o.log?.(`session compacted at ${size} tokens (limit ${compactAtTokens}): about ${estimateTokens(o.messages)} -> ${estimateTokens([msg, ...tail])} tokens of messages`);
   // #309 (part 3): the handoff is written here, from the summary, and not by every run.
   try { o.writeHandoff?.(`# handoff — written at the session compaction of ${new Date(o.now()).toISOString()}\n\n${summary}\n`); } catch (e) { o.log?.(`the handoff could not be written at compaction: ${(e as Error).message.slice(0, 120)}`); }
   return { messages: [msg, ...tail], compacted: true };

@@ -22,6 +22,7 @@ import { RequestBook, describeRequest, formatAnswer } from "./worker-requests.js
 import { systemPrompt } from "./prompt.js";
 import { cacheLogger } from "./cache-log.js";
 import { compactIfNeeded, bodyCacheKeyEnabled, continuingEnabled, deltaContext, readStoredSession, sessionMemo, snapshotOf, stripThinking, writeStoredSession } from "./continuing.js";
+import { compactionLimits } from "./session-limits.js";
 import { costFnFor } from "./cost.js";
 import { formatIn } from "./time.js";
 import { DEFAULT_INSTRUCTION_STALE_HOURS, instructionAge, resolveInstructions } from "./instructions.js";
@@ -262,7 +263,7 @@ export function makeRunFn(d: SessionDeps): (lane: string, first: InboundItem[], 
     let prior = cont ? readStoredSession(d.stateDir) : undefined;
     let freshMemo = false; // #308: a compaction replaces the history, so the current MEMORY.md may take its place in the prefix
     if (prior) {
-      const compacted = await compactIfNeeded({ messages: prior.messages, dir: d.stateDir, model: runModel, ...(d.streamFn ? { streamFn: d.streamFn } : {}), transcriptPath: d.memory.path(d.memory.transcriptPath(id)), now: () => d.clock().getTime(), onCost: (c) => d.spend.add(c), ...(costFnFor(cfg.project) ? { costOf: costFnFor(cfg.project) } : {}), writeHandoff: (t) => { void d.memory.rewrite("handoff.md", t); }, log: (m) => d.log(`superagent: ${m}`) });
+      const compacted = await compactIfNeeded({ messages: prior.messages, limits: compactionLimits(cfg.project, "superagent"), dir: d.stateDir, model: runModel, ...(d.streamFn ? { streamFn: d.streamFn } : {}), transcriptPath: d.memory.path(d.memory.transcriptPath(id)), now: () => d.clock().getTime(), onCost: (c) => d.spend.add(c), ...(costFnFor(cfg.project) ? { costOf: costFnFor(cfg.project) } : {}), writeHandoff: (t) => { void d.memory.rewrite("handoff.md", t); }, log: (m) => d.log(`superagent: ${m}`) });
       prior = { ...prior, messages: compacted.messages };
       freshMemo = compacted.compacted;
     }
