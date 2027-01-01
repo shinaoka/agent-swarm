@@ -634,6 +634,28 @@ describe("idle-capacity wakes only for work a worker can take (#174)", () => {
   });
 });
 
+describe("the capacity wake offers as many steps as there are free places (#332)", () => {
+  it("with 6 free places and 4 takeable steps, one wake names all 4 and asks for a worker for each", async () => {
+    const f = faux();
+    const workers = { leadWorkers: async () => "", capacity: async () => ({ capacity: { claude: 6 }, occupancy: { running: 2 } }) };
+    const dir = configWithLead();
+    writeFileSync(join(dir, "leads", "demo.toml"), `${LEAD_TOML}target_workers = 8\n`);
+    const { d } = boot(f, { workers, configDir: dir } as any);
+    const steps = [1, 2, 3, 4].map((n) => ({ title: `work ${n}`, kind: "issue", handle: { repo: "org/repo", issue: 100 + n }, done_when: { type: "issue_closed" as const, repo: "org/repo", issue: 100 + n } }));
+    d.ledger.createPlan({ title: "p", steps }, "lead:demo");
+    const sent: string[] = [];
+    const real = d.lanes.dispatch.bind(d.lanes);
+    (d as any).lanes.dispatch = (lane: string, item: any, o: any) => { sent.push(`${lane}:${item.kind}:${item.text}`); return real(lane, item, o); };
+    await (d as any).wakeForFill();
+    const text = sent.join("\n");
+    expect(text).toContain("6 free place(s)");
+    expect(text).toContain("Takeable step(s) (4)");
+    for (let n = 1; n <= 4; n++) expect(text).toContain(`work ${n}`);
+    expect(text).toMatch(/Request a worker for each of them in this run/);
+    f.reg.unregister();
+  });
+});
+
 describe("the issue scan counts decision steps as tracking their issue (#174)", () => {
   it("a decision step with handle {repo, issue} is not reported as untracked", async () => {
     const f = faux();
@@ -1127,6 +1149,25 @@ describe("the ten-minute check reports a finished measurement job (#279)", () =>
     await d.lanes.idle();
     expect(seens.some((s) => s.includes("STALLED") && s.includes("measurement job(s) 101"))).toBe(true);
     expect(seens.some((s) => s.includes("101: left the queue"))).toBe(true);
+    f.reg.unregister();
+  });
+});
+
+describe("a waiting step whose wait is over wakes its lead (#332)", () => {
+  it("a PR merged after the wait began is reported through the stall check, and the step stays waiting", async () => {
+    const f = faux();
+    const gh = new FakeGh();
+    gh.prs.set(77, { number: 77, state: "merged", mergedAt: "2099-01-01T00:00:00Z", updatedAt: "2099-01-01T00:00:00Z" } as any);
+    const { d } = boot(f, { gh });
+    d.ledger.createPlan({ title: "p", steps: [{ title: "merge track", kind: "job", done_when: { type: "owner_confirms" } }] }, "lead:demo");
+    d.ledger.setState("p1.1", "waiting", { actor: "lead:demo", waiting_on: "org/repo#77 merged", until: "2099-01-01T00:00:00Z", on_pr: { repo: "org/repo", pr: 77 } });
+    const seens: string[] = [];
+    const answer = (ctx: any) => { seens.push(JSON.stringify(ctx.messages)); return f.say("ok"); };
+    router(f, { parent: [answer, answer, answer, answer], sub: [] });
+    await (d as any).stallTick();
+    await d.lanes.idle();
+    expect(seens.some((s) => s.includes("STALLED") && s.includes("PR org/repo#77 merged"))).toBe(true);
+    expect(d.ledger.step("p1.1")!.state).toBe("waiting");
     f.reg.unregister();
   });
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Ledger } from "../src/ledger/ledger.js";
-import { benchIdleWaits, FULL_CORE_RECHECK_MS, jobEndedWaits, mergeBenchProbe, packageOf, publishedWaits, readBenchSnapshot, shouldSkipBenchProbe, writeBenchSnapshot, BenchSnapshot } from "../src/ledger/waits.js";
+import { benchIdleWaits, FULL_CORE_RECHECK_MS, jobEndedWaits, mergeBenchProbe, packageOf, publishedWaits, readBenchSnapshot, shouldSkipBenchProbe, waitOverWaits, writeBenchSnapshot, BenchSnapshot } from "../src/ledger/waits.js";
 import { BENCH_PROBE_COMMAND, parseBenchProbe, probeBenchHost } from "../src/bench.js";
 import { tmp } from "./helpers.js";
 
@@ -130,5 +130,60 @@ describe("the program checks what a waiting step waits for (#279)", () => {
     expect(down.error).toMatch(/No route to host/);
     const got = await probeBenchHost("evo2_vpn", now, async (_h, cmd) => { expect(cmd).toBe(BENCH_PROBE_COMMAND); expect(cmd).toContain("nproc --all"); return "---\n8\n"; });
     expect(got).toMatchObject({ ok: true, cores: 8, jobs: {} });
+  });
+});
+
+describe("a wait that is over although its date has not come (#332)", () => {
+  const mk = (o: { on: string; after?: string[]; onPr?: { repo: string; pr: number }; onIssue?: { repo: string; issue: number }; until?: string; extra?: any[] }) => {
+    const dir = tmp();
+    const l = new Ledger(dir, () => new Date("2027-01-01T00:00:00Z"), { scope: "lead:demo" });
+    l.createPlan({ title: "plan", steps: [{ title: "track", kind: "job", done_when: { type: "owner_confirms" } }, ...(o.extra ?? [])] }, "lead:demo");
+    l.setState("p1.1", "waiting", { actor: "lead:demo", waiting_on: o.on, until: o.until ?? "2099-01-01T00:00:00Z", ...(o.onPr ? { on_pr: o.onPr } : {}), ...(o.onIssue ? { on_issue: o.onIssue } : {}) });
+    // the since recorded by setState is the ledger clock: 2027-01-01T00:00:00Z
+    return l;
+  };
+  const gh = (o: { pr?: any; issue?: any; prThrows?: boolean }): any => ({
+    pr: async () => { if (o.prThrows || o.pr === undefined) throw new Error("no pr"); return o.pr; },
+    issue: async () => { if (o.issue === undefined) throw new Error("no issue"); return o.issue; },
+  });
+  it("reports a PR merged after the wait began, and not one merged before it", async () => {
+    const l = mk({ on: "waiting on strided-rs#666 merged" });
+    const merged = { state: "merged", mergedAt: "2027-01-01T01:00:00Z", updatedAt: "2027-01-01T01:00:00Z" };
+    const one = await waitOverWaits(l, gh({ pr: merged }), ["tensor4all/strided-rs"], now);
+    expect(one).toHaveLength(1);
+    expect(one[0].kind).toBe("wait_over");
+    expect(one[0].detail).toMatch(/PR tensor4all\/strided-rs#666 merged at 2027-01-01T01:00:00Z/);
+    // merged before the wait began (since 2027-01-01T00:00:00Z): no finding
+    const before = await waitOverWaits(l, gh({ pr: { ...merged, mergedAt: "2026-12-31T22:00:00Z" } }), ["tensor4all/strided-rs"], now);
+    expect(before).toEqual([]);
+    // still open: no finding
+    expect(await waitOverWaits(l, gh({ pr: { state: "open", updatedAt: "2027-01-01T02:00:00Z" } }), ["tensor4all/strided-rs"], now)).toEqual([]);
+    // unreadable: unknown, no finding
+    expect(await waitOverWaits(l, gh({ prThrows: true }), ["tensor4all/strided-rs"], now)).toEqual([]);
+    expect(await waitOverWaits(l, undefined, ["tensor4all/strided-rs"], now)).toEqual([]);
+  });
+  it("reports an issue closed after the wait began, and every after done; a wait on a person gives none", async () => {
+    const l = mk({ on: "waiting on the release", onIssue: { repo: "org/repo", issue: 7 } });
+    const iss = { state: "closed", completed: true, closedAt: "2027-01-01T03:00:00Z", updatedAt: "2027-01-01T03:00:00Z" };
+    const one = await waitOverWaits(l, gh({ issue: iss }), ["org/repo"], now);
+    expect(one).toHaveLength(1);
+    expect(one[0].detail).toMatch(/issue org\/repo#7 closed \(completed at 2027-01-01T03:00:00Z\)/);
+    // a wait on a person: no number, no target, no finding before its date
+    const p = mk({ on: "the owner's answer about the release" });
+    expect(await waitOverWaits(p, gh({ pr: { state: "merged", mergedAt: "2027-01-01T01:00:00Z" } }), ["org/repo"], now)).toEqual([]);
+    // every step in after is done: one finding
+    const a = new Ledger(tmp(), () => new Date("2027-01-01T00:00:00Z"), { scope: "lead:demo" });
+    a.createPlan({ title: "plan", steps: [
+      { key: "a", title: "first", kind: "job", done_when: { type: "owner_confirms" } },
+      { title: "second", kind: "job", done_when: { type: "owner_confirms" }, after: ["a"] },
+    ] }, "lead:demo");
+    a.setState("p1.2", "waiting", { actor: "lead:demo", waiting_on: "the other step", until: "2099-01-01T00:00:00Z" });
+    expect(await waitOverWaits(a, gh({}), ["org/repo"], now)).toEqual([]); // p1.1 is still open
+    a.setState("p1.1", "done", { actor: "program", evidence: "t" });
+    const f = await waitOverWaits(a, gh({}), ["org/repo"], now);
+    expect(f).toHaveLength(1);
+    expect(f[0].detail).toMatch(/every step in after is done \(p1\.1\)/);
+    // the wait is not changed by the finding
+    expect(a.step("p1.2")!.state).toBe("waiting");
   });
 });

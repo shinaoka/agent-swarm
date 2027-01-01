@@ -209,3 +209,101 @@ export function mergeBenchProbe(prev: BenchSnapshot | undefined, probe: BenchPro
     ...(emptySince ? { emptySince } : {}),
   };
 }
+
+/**
+ * #332: the pull requests and issues a wait is about: its structured target (`waiting.on_pr`/`waiting.on_issue`), or the
+ * `owner/repo#n` / `repo#n` references in the wait's text that name a known repository of the project.
+ */
+export function waitTargets(s: Step, knownRepos: string[]): Array<{ repo: string; n: number }> {
+  const out: Array<{ repo: string; n: number }> = [];
+  const add = (repo: string, n: number) => {
+    if (!Number.isInteger(n) || n <= 0) return;
+    if (!out.some((x) => x.repo.toLowerCase() === repo.toLowerCase() && x.n === n)) out.push({ repo, n });
+  };
+  const w = s.waiting;
+  if (w?.on_pr) add(w.on_pr.repo, w.on_pr.pr);
+  if (w?.on_issue) add(w.on_issue.repo, w.on_issue.issue);
+  const byName = new Map<string, string[]>();
+  for (const r of knownRepos) {
+    const name = r.split("/")[1]?.toLowerCase();
+    if (name) byName.set(name, [...(byName.get(name) ?? []), r]);
+  }
+  for (const m of String(w?.on ?? "").matchAll(/(?:([\w.-]+)\/([\w.-]+)|([\w.-]+))?#(\d+)\b/g)) {
+    const n = Number(m[4]);
+    if (m[1] && m[2]) add(`${m[1]}/${m[2]}`, n);
+    else if (m[3]) for (const r of byName.get(m[3].toLowerCase()) ?? []) add(r, n);
+  }
+  return out;
+}
+
+/**
+ * #332: a wait that is over although its date has not come. One finding per step, without a model call:
+ *   - every step in `after` is done (or dropped) and the step is still `waiting`; or
+ *   - every pull request / issue the wait names is merged or closed, and at least one closed **after the wait began**
+ *     (`waiting.since`; an older wait falls back to its last update).
+ * The finding does not change the state: the text may also wait for something else and the lead decides. A wait on a
+ * person has no reference and gives no finding before its date (#204 stays). An artifact that cannot be read is unknown:
+ * no finding. The key names the wait's start and its references, so a re-set wait is news and the same state is not sent
+ * again within the deduper's recheck time.
+ */
+export async function waitOverWaits(
+  ledger: Ledger,
+  gh: { pr?: (repo: string, n: number) => Promise<{ state: string; mergedAt?: string; updatedAt?: string }>; issue?: (repo: string, n: number) => Promise<{ state: string; completed?: boolean; closedAt?: string; updatedAt?: string }> } | undefined,
+  knownRepos: string[],
+  now: Date,
+): Promise<StallItem[]> {
+  if (!gh) return [];
+  const out: StallItem[] = [];
+  const reads = new Map<string, { settled: boolean; time?: string; what: string } | undefined>();
+  const read = async (repo: string, n: number) => {
+    const key = `${repo}#${n}`;
+    if (reads.has(key)) return reads.get(key);
+    let r: { settled: boolean; time?: string; what: string } | undefined;
+    try {
+      const pr = await gh.pr?.(repo, n).catch(() => undefined);
+      if (pr) {
+        const settled = pr.state === "merged" || pr.state === "closed";
+        r = { settled, ...(pr.mergedAt ? { time: pr.mergedAt } : pr.state === "closed" && pr.updatedAt ? { time: pr.updatedAt } : {}), what: `PR ${key} ${pr.state}${pr.mergedAt ? ` at ${pr.mergedAt}` : pr.state === "closed" && pr.updatedAt ? ` (last updated ${pr.updatedAt})` : ""}` };
+      } else {
+        const i = await gh.issue?.(repo, n).catch(() => undefined);
+        if (i) {
+          r = { settled: i.state === "closed", ...(i.closedAt ?? i.updatedAt ? { time: i.closedAt ?? i.updatedAt } : {}), what: `issue ${key} ${i.state}${i.state === "closed" ? ` (${i.completed ? "completed" : "not planned"}${i.closedAt ? ` at ${i.closedAt}` : i.updatedAt ? `, last updated ${i.updatedAt}` : ""})` : ""}` };
+        }
+      }
+    } catch { /* unknown */ }
+    reads.set(key, r);
+    return r;
+  };
+  for (const s of ledger.steps()) {
+    if (s.state !== "waiting" || !s.waiting) continue;
+    const thread = ledger.plan(s.plan)?.thread;
+    const sinceIso = s.waiting.since ?? s.updated;
+    const since = Date.parse(sinceIso);
+    const ids = s.after ?? [];
+    const afterDone = ids.length > 0 && ids.every((id) => { const d = ledger.step(id); return !!d && (d.state === "done" || d.state === "dropped"); });
+    if (afterDone) {
+      out.push({
+        kind: "wait_over", id: s.id, thread, key: `wait_over:${s.id}:after:${ids.join(",")}:${sinceIso}`,
+        detail: `${s.id} ${s.title}: waits on ${s.waiting.on} until ${s.waiting.until}, but every step in after is done (${ids.join(", ")}) — the wait is over; move the step on, or set waiting again for what is really left`,
+      });
+      continue;
+    }
+    const targets = waitTargets(s, knownRepos);
+    if (!targets.length) continue;
+    const lines: { what: string; time?: string }[] = [];
+    let all = true;
+    for (const t of targets) {
+      const r = await read(t.repo, t.n);
+      if (!r || !r.settled) { all = false; if (r) lines.push(r); else lines.push({ what: `${t.repo}#${t.n} unknown` }); continue; }
+      lines.push({ what: r.what, ...(r.time ? { time: r.time } : {}) });
+    }
+    if (!all) continue;
+    const after = lines.some((l) => l.time && Number.isFinite(since) && Date.parse(l.time) > since);
+    if (!after) continue;
+    out.push({
+      kind: "wait_over", id: s.id, thread, key: `wait_over:${s.id}:refs:${targets.map((t) => `${t.repo}#${t.n}`).join(",")}:${sinceIso}`,
+      detail: `${s.id} ${s.title}: waits until ${s.waiting.until} on ${s.waiting.on}, but ${lines.map((l) => l.what).join("; ")} — the wait is over; move the step on, or set waiting again for what is really left`,
+    });
+  }
+  return out;
+}

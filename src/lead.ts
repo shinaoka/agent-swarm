@@ -11,7 +11,7 @@ import { GhCli, GithubApi, GithubMerger, GithubReader, GithubWriter, HttpRegistr
 import { Dispatch, Lanes } from "./lanes.js";
 import { World, workerAliveFrom } from "./ledger/checks.js";
 import { goneRequestWaits, StallDeduper, stallCheck } from "./ledger/stall.js";
-import { benchIdleWaits, jobEndedWaits, publishedWaits, readBenchSnapshot } from "./ledger/waits.js";
+import { benchIdleWaits, jobEndedWaits, publishedWaits, readBenchSnapshot, waitOverWaits } from "./ledger/waits.js";
 import { readQueueSnapshot } from "./queue-snapshot.js";
 import { stepsByIssue } from "./ledger/waiting.js";
 import { compactIfNeeded, bodyCacheKeyEnabled, continuingEnabled, deltaContext, handoffAtStop, readStoredSession, sessionMemo, snapshotOf, stripThinking, writeStoredSession } from "./continuing.js";
@@ -623,12 +623,16 @@ export class LeadDaemon {
     const now = this.clock().getTime();
     if (now - this.lastFillWake < FILL_WAKE_MS) return;
     this.lastFillWake = now;
-    const offered = new Set(takeable.map(s => s.id));
+    // #332: one wake offers as many steps as there are free places (a target of 8 with 2 running offers up to 6), and asks
+    // for a worker for each in the same run, instead of one step at a time (at most one new worker per fifteen minutes).
+    const freePlaces = free.reduce((a, [, n]) => a + (n as number), 0);
+    const places = Math.max(1, Math.min(target - running, freePlaces));
+    const offered = new Set(takeable.slice(0, places).map(s => s.id));
     const refresh = () => {
       const live = this.takeableSteps().filter(s => offered.has(s.id));
       if (!live.length) return;
-      const names = live.slice(0, 5).map((s) => `${s.id} "${s.title}"`).join(", ") + (live.length > 5 ? `, and ${live.length - 5} more` : "");
-      return `Idle capacity: ${free.map(([k, n]) => `${k} ${n as number} free`).join(", ")}; you run ${running} of a target ${target} worker(s). Takeable step(s): ${names}. Take the next one and request a worker for it.`;
+      const names = live.map((s) => `${s.id} "${s.title}"`).join(", ");
+      return `Idle capacity: ${free.map(([k, n]) => `${k} ${n as number} free`).join(", ")}; you run ${running} of a target ${target} worker(s); ${places} free place(s). Takeable step(s) (${live.length}): ${names}. Request a worker for each of them in this run (one worker_request per step), or as many as the free places allow.`;
     };
     this.gated("step", () => {
       const text = refresh();
@@ -654,6 +658,9 @@ export class LeadDaemon {
     rep.stalled.push(...pub.findings);
     rep.finished.push(...pub.settled);
     rep.stalled.push(...benchIdleWaits(`lead:${this.lead.id}`, [this.ledger, ...this.ledger.peers()], bench, this.cfg.project.bench, this.clock()));
+    // #332: a wait that is over although its date has not come (every step in after done, or every PR/issue it names
+    // merged or closed after the wait began). It does not change the state: the lead decides.
+    rep.stalled.push(...(await waitOverWaits(this.ledger, this.world.gh as any, [...new Set([...this.lead.repos, ...this.lead.upstream, ...((this.cfg.project.repositories as string[] | undefined) ?? [])])], this.clock())));
     // #308: the same finding in the same state (the same key) is not sent again before it is rechecked; the elapsed
     // hours in its detail are not a new state.
     const fresh = this.stallDeduper.fresh(rep.stalled, this.clock().getTime());

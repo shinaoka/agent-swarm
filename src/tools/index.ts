@@ -2347,6 +2347,8 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
         step: opt(Type.String()), to: opt(Type.String({ description: "active | waiting | parked | needs_owner | dropped" })),
         reason: opt(Type.String({ description: "required to park or drop" })), waiting_on: opt(Type.String()), until: opt(Type.String({ description: "ISO 8601 time to check again; required to wait" })),
         on_step: opt(Type.String({ description: "the step in another agent's ledger this wait is about, `lead-<name>/<step>` (e.g. lead-tensor4all-core/p846.7). The program checks that it exists, wakes this step when that one is done or dropped, and refuses a wait that would close a cycle" })),
+        on_pr: opt(Type.Object({ repo: Type.String(), pr: Type.Integer() }, { description: "#332: the pull request this wait is about ({repo: 'owner/name', pr: n}); the program wakes this step when it has merged or closed after the wait began. A wait whose text names a #number needs one of on_pr/on_issue/on_step" })),
+        on_issue: opt(Type.Object({ repo: Type.String(), issue: Type.Integer() }, { description: "#332: the issue this wait is about ({repo: 'owner/name', issue: n}); the program wakes this step when it has closed after the wait began" })),
         review_at: opt(Type.String({ description: "ISO 8601 date the parked step is looked at again; required to park" })),
         question: opt(Type.String()), evidence: opt(Type.String()),
         kind: opt(Type.String({ description: "for a step without a kind (migrated): its kind, set once" })),
@@ -2444,7 +2446,35 @@ function taskTools(ctx: Pick<ToolContext, "ledger" | "memory" | "clock" | "threa
               if (circle) throw new Error(`refused: this wait would close a cycle — ${circle}. Two agents waiting for each other never move; report it to the superagent (#sir) and let it decide who goes first.`);
               onStep = { agent, step: stepId };
             }
-            const s = ledger.setState(a.step, a.to as any, { actor, reason: a.reason, waiting_on: a.waiting_on, until: a.until, review_at: a.review_at, question: a.question, evidence: a.evidence, ...(onStep ? { on_step: onStep } : {}) });
+            // #332: a wait whose text names a pull request or an issue gives its target too, or the program cannot check it.
+            let onPr: { repo: string; pr: number } | undefined;
+            let onIssue: { repo: string; issue: number } | undefined;
+            {
+              const known = [...new Set([...((ctx.cfg.project.repositories as string[] | undefined) ?? []), ...(ctx.repos ?? []), ...(ctx.upstream ?? [])])];
+              const checkRef = (repo: string, what: string) => {
+                if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !known.some((r) => r.toLowerCase() === repo.toLowerCase())) throw new Error(`refused: ${what} names ${repo}, which is not a repository of this project${known.length ? ` (known: ${known.slice(0, 8).join(", ")}${known.length > 8 ? ", …" : ""})` : ""}: name the repository as owner/name`);
+              };
+              if ((a.on_pr || a.on_issue) && a.to !== "waiting") throw new Error(`refused: on_pr/on_issue belong to a waiting step, not ${a.to}`);
+              if (a.on_pr) {
+                if (!Number.isInteger(a.on_pr.pr) || a.on_pr.pr <= 0) throw new Error(`refused: on_pr.pr must be a positive integer, not ${JSON.stringify(a.on_pr.pr)}`);
+                checkRef(a.on_pr.repo, "on_pr");
+                onPr = { repo: a.on_pr.repo, pr: a.on_pr.pr };
+              }
+              if (a.on_issue) {
+                if (!Number.isInteger(a.on_issue.issue) || a.on_issue.issue <= 0) throw new Error(`refused: on_issue.issue must be a positive integer, not ${JSON.stringify(a.on_issue.issue)}`);
+                checkRef(a.on_issue.repo, "on_issue");
+                onIssue = { repo: a.on_issue.repo, issue: a.on_issue.issue };
+              }
+              if (a.to === "waiting" && a.waiting_on && !a.on_step && !onPr && !onIssue) {
+                const m = /(?:([\w.-]+\/[\w.-]+)|([\w.-]+))?#(\d+)\b/.exec(String(a.waiting_on));
+                if (m) {
+                  const repo = m[1] ?? "owner/name";
+                  const n = m[3];
+                  throw new Error(`refused: the wait text names ${m[0]}: record its target so the program can check it — task_update step=${a.step} to=waiting waiting_on=${JSON.stringify(String(a.waiting_on))} until=${JSON.stringify(String(a.until ?? "…"))} on_pr={"repo":"${repo}","pr":${n}} (or on_issue={"repo":"${repo}","issue":${n}}, or on_step="lead-<name>/<step>"). A wait on a person keeps free text and a date, with no target.`);
+                }
+              }
+            }
+            const s = ledger.setState(a.step, a.to as any, { actor, reason: a.reason, waiting_on: a.waiting_on, until: a.until, review_at: a.review_at, question: a.question, evidence: a.evidence, ...(onStep ? { on_step: onStep } : {}), ...(onPr ? { on_pr: onPr } : {}), ...(onIssue ? { on_issue: onIssue } : {}) });
             out.push(`${s.id} is now ${s.state}`);
             // #231: a question the owner must answer is posted to the owner's room by the program, not left to a separate
             // message that may never be written. The event id is recorded on the step, and the patrol reports a question

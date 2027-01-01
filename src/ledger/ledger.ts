@@ -617,7 +617,7 @@ export class Ledger extends LedgerView {
    */
   setState(
     stepId: string, to: StepState,
-    a: { actor: Actor; reason?: string; waiting_on?: string; until?: string; review_at?: string; question?: string; evidence?: string; on_step?: { agent: string; step: string } },
+    a: { actor: Actor; reason?: string; waiting_on?: string; until?: string; review_at?: string; question?: string; evidence?: string; on_step?: { agent: string; step: string }; on_pr?: { repo: string; pr: number }; on_issue?: { repo: string; issue: number } },
   ): Step {
     const s = this.step(stepId);
     if (!s) throw new LedgerError(`no such step: ${stepId}`);
@@ -668,7 +668,7 @@ export class Ledger extends LedgerView {
     }
     this.emit({
       type: "state_changed", step: stepId, to, actor: a.actor, reason: a.reason, evidence: a.evidence, question: a.question,
-      ...(to === "waiting" ? { waiting: { on: a.waiting_on!, until: a.until!, ...(a.on_step ? { on_step: a.on_step } : {}) } } : {}),
+      ...(to === "waiting" ? { waiting: { on: a.waiting_on!, until: a.until!, ...(a.on_step ? { on_step: a.on_step } : {}), ...(a.on_pr ? { on_pr: a.on_pr } : {}), ...(a.on_issue ? { on_issue: a.on_issue } : {}), since: iso(this.clock()) } } : {}),
     });
     if (to === "dropped") {
       // #266: a dropped dependency **releases** its dependents (it is not work any more). The plan used to be flagged as

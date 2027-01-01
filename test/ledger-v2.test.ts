@@ -60,7 +60,8 @@ describe("what the program enforces (each test fails when its enforcement is rem
     await expect(call("task_update", { step: "p1.1", to: "waiting", waiting_on: "CI" })).rejects.toThrow("until");
     await expect(call("task_update", { step: "p1.1", to: "waiting", waiting_on: "CI", until: "2026-02-01T00:00:00Z" })).rejects.toThrow("future");
     await call("task_update", { step: "p1.1", to: "waiting", waiting_on: "CI", until: "2026-03-02T00:00:00Z" });
-    expect(l.step("p1.1")!.waiting).toEqual({ on: "CI", until: "2026-03-02T00:00:00Z" });
+    expect(l.step("p1.1")!.waiting).toMatchObject({ on: "CI", until: "2026-03-02T00:00:00Z" });
+    expect(l.step("p1.1")!.waiting!.since).toMatch(/^\d{4}-\d{2}-\d{2}T/); // #332: when the wait began
   });
 
   it("a park is refused (it is a wait with a date now), and the stall check brings a wait back when its date passes", async () => {
@@ -71,7 +72,7 @@ describe("what the program enforces (each test fails when its enforcement is rem
     await expect(call("task_update", { step: "p1.1", to: "parked", reason: "later", review_at: "2026-03-09T00:00:00Z" })).rejects.toThrow(/not a state any more/);
     await expect(call("task_update", { step: "p1.1", to: "waiting", waiting_on: "the owner" })).rejects.toThrow(/until/);
     await call("task_update", { step: "p1.1", to: "waiting", waiting_on: "the owner", until: "2026-03-09T00:00:00Z" });
-    expect(l.step("p1.1")!.waiting).toEqual({ on: "the owner", until: "2026-03-09T00:00:00Z" });
+    expect(l.step("p1.1")!.waiting).toMatchObject({ on: "the owner", until: "2026-03-09T00:00:00Z" });
     // a wait is silent until its date, then the stall check reports it (the park's own kind is gone with the state)
     expect((await stall(l, world(), new Date("2026-03-08T00:00:00Z"))).stalled.filter((s) => s.id === "p1.1")).toEqual([]);
     expect((await stall(l, world(), new Date("2026-03-10T00:00:00Z"))).stalled.map((s) => s.kind)).toContain("until_passed");

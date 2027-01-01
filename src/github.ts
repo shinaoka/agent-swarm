@@ -34,6 +34,8 @@ export interface IssueMeta {
   repo: string; number: number; title: string; url: string;
   state: "open" | "closed"; completed: boolean;
   author: string; labels: string[]; comments: number; updatedAt: string;
+  /** #332: when the issue was closed (a wait over it compares this with when the wait began). */
+  closedAt?: string;
   /** Who is working on it: an issue assigned to someone else is not ours to implement (2026-12-05). */
   assignees?: string[];
   /** GitHub's closing links, requested only by the agents' issue views. An unreadable connection is not an empty one. */
@@ -329,6 +331,7 @@ const toIssue = (repo: string, j: any): IssueMeta => ({
   completed: String(j.stateReason ?? j.state_reason ?? "").toUpperCase() === "COMPLETED",
   author: (j.author ?? j.user)?.login ?? "", labels: (j.labels ?? []).map((l: any) => (typeof l === "string" ? l : l?.name)).filter(Boolean).sort(),
   comments: Array.isArray(j.comments) ? j.comments.length : (j.comments ?? 0), updatedAt: j.updatedAt ?? j.updated_at,
+  ...((j.closedAt ?? j.closed_at) ? { closedAt: String(j.closedAt ?? j.closed_at) } : {}),
   assignees: (j.assignees ?? []).map((a: any) => a.login ?? a).filter(Boolean).sort(),
   ...(j.pull_request ? { isPullRequest: true } : {}),
   ...(typeof j.body === "string" && j.body.trim() ? { body: j.body } : {}),

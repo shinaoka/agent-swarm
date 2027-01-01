@@ -85,7 +85,8 @@ describe("the stored wait carries the link (#262)", () => {
   it("setState keeps on_step, and a plain wait keeps none", () => {
     const a = mk("lead:a", "A");
     a.l.setState(a.id, "waiting", { actor: "lead:a", waiting_on: "b", until: "2026-12-25T00:00:00Z", on_step: { agent: "lead:b", step: "p2.1" } } as any);
-    expect(a.l.step(a.id)!.waiting).toEqual({ on: "b", until: "2026-12-25T00:00:00Z", on_step: { agent: "lead:b", step: "p2.1" } });
+    expect(a.l.step(a.id)!.waiting).toMatchObject({ on: "b", until: "2026-12-25T00:00:00Z", on_step: { agent: "lead:b", step: "p2.1" } });
+    expect(a.l.step(a.id)!.waiting!.since).toMatch(/^\d{4}-\d{2}-\d{2}T/); // #332: when the wait began
     const c = mk("lead:c", "C");
     c.l.setState(c.id, "waiting", { actor: "lead:c", waiting_on: "the owner", until: "2026-12-25T00:00:00Z" } as any);
     expect(c.l.step(c.id)!.waiting?.on_step).toBeUndefined();

@@ -25,7 +25,9 @@ export interface StallItem {
     /** #279: a waiting step whose crate@version is now on crates.io. */
     | "published"
     /** #279: the measurement host is empty while a step waits for a measurement. */
-    | "bench_idle";
+    | "bench_idle"
+    /** #332: a waiting step whose wait is over (its after is done, or every PR/issue it names is closed after the wait began). */
+    | "wait_over";
   /** step id, or the instruction's event id */
   id: string;
   /** the thread to wake, when known */

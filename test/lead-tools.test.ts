@@ -435,7 +435,7 @@ describe("the steps view is a list, not a dump", () => {
     // #308: several ids at once, compact records with the wait condition and no notes
     const many = JSON.parse((await callTool(ctx, "task_query", { view: "steps", steps: ["p1.1", "p1.2"] })).content[0].text);
     expect(many.map((s: any) => s.step)).toEqual(["p1.1", "p1.2"]);
-    expect(many[1].waiting).toEqual({ on: "the review", until: "2030-03-02T00:00:00Z" });
+    expect(many[1].waiting).toMatchObject({ on: "the review", until: "2030-03-02T00:00:00Z" });
     expect(JSON.stringify(many)).not.toContain("xxxx");
     await expect(callTool(ctx, "task_query", { view: "steps", steps: ["p9.9"] })).rejects.toThrow(/no such step/);
   });
@@ -2478,5 +2478,30 @@ describe("pr_merge needs an explicit method for a branch-into-branch PR (#325)",
     b.gh.commits.set("abcdef1", { sha: "abcdef1", parents: ["p1"] });
     expect(text(await prMerge(b.ctx, { repo: "org/repo-a", number: 30 }))).toBe("merged");
     expect(b.methods).toEqual([undefined]);
+  });
+});
+
+describe("a wait names its target (#332)", () => {
+  it("refuses a wait whose text names a #number without on_pr/on_issue, and records the structured target", async () => {
+    const ctx = leadCtx();
+    ctx.ledger.createPlan({ title: "p", steps: [{ title: "track", kind: "job", done_when: { type: "owner_confirms" } }] }, "lead:demo");
+    const err = await callTool(ctx, "task_update", { step: "p1.1", to: "waiting", waiting_on: "strided-rs#666 merged", until: "2099-01-01T00:00:00Z" }).then(() => "", (e: Error) => e.message);
+    expect(err).toMatch(/refused: the wait text names strided-rs#666/);
+    expect(err).toMatch(/on_pr=\{"repo":"owner\/name","pr":666\}/);
+    const r = String((await callTool(ctx, "task_update", { step: "p1.1", to: "waiting", waiting_on: "strided-rs#666 merged", until: "2099-01-01T00:00:00Z", on_pr: { repo: "org/repo-a", pr: 666 } })).content?.[0]?.text ?? "");
+    expect(r).toMatch(/p1\.1 is now waiting/);
+    const w = ctx.ledger.step("p1.1")!.waiting!;
+    expect(w.on_pr).toEqual({ repo: "org/repo-a", pr: 666 });
+    expect(Date.parse(w.since!)).toBeGreaterThan(0);
+    // a wait on a person without a number needs no target
+    await callTool(ctx, "task_update", { step: "p1.1", to: "waiting", waiting_on: "the owner's answer on the release", until: "2099-01-01T00:00:00Z" });
+    expect(ctx.ledger.step("p1.1")!.waiting!.on).toBe("the owner's answer on the release");
+    expect(ctx.ledger.step("p1.1")!.waiting!.on_pr).toBeUndefined();
+    // on_pr outside the lead's and the project's repositories is refused
+    const bad = await callTool(ctx, "task_update", { step: "p1.1", to: "waiting", waiting_on: "PR merged", until: "2099-01-01T00:00:00Z", on_pr: { repo: "other/x", pr: 2 } }).then(() => "", (e: Error) => e.message);
+    expect(bad).toMatch(/refused: on_pr names other\/x, which is not a repository of this project/);
+    // on_issue belongs to a waiting step only
+    const active = await callTool(ctx, "task_update", { step: "p1.1", to: "active", on_issue: { repo: "org/repo-a", issue: 5 } }).then(() => "", (e: Error) => e.message);
+    expect(active).toMatch(/refused: on_pr\/on_issue belong to a waiting step/);
   });
 });
