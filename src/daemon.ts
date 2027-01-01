@@ -26,7 +26,7 @@ import { LedgerView } from "./ledger/ledger.js";
 import { RunGate, mayWake, stage, trickleAllowed, type WakeKind } from "./run-gate.js";
 import { PROBE_EVERY_MS, probeProvider, readHealth, recovered, usableAgainFor, writeHealth } from "./provider-health.js";
 import { StallDeduper, stallCheck } from "./ledger/stall.js";
-import { mergeBenchProbe, readBenchSnapshot, writeBenchSnapshot } from "./ledger/waits.js";
+import { mergeBenchProbe, readBenchSnapshot, shouldSkipBenchProbe, writeBenchSnapshot } from "./ledger/waits.js";
 import { probeBenchHost } from "./bench.js";
 import { MatrixPort, Mention } from "./matrix/types.js";
 import { agentKind } from "./matrix/wake.js";
@@ -913,8 +913,8 @@ export class Daemon {
     const b = this.cfg.project.bench;
     if (!b?.host) return;
     const prev = readBenchSnapshot(this.o.projectStateDir);
-    if (prev?.ok && prev.cores && Object.values(prev.jobs ?? {}).some((j) => j.state === "running" && (j.cpus ?? 0) >= prev.cores!)) return;
     const now = this.clock();
+    if (shouldSkipBenchProbe(prev, now)) return;
     const probe = this.o.benchProbe ? await this.o.benchProbe(b.host, now) : await probeBenchHost(b.host, now);
     writeBenchSnapshot(this.o.projectStateDir, mergeBenchProbe(prev, probe, b.host, now));
   }

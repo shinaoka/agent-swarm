@@ -14,6 +14,21 @@ import { Step } from "./types.js";
  */
 export const BENCH_SNAPSHOT_FILE = "bench-queue.json";
 
+/**
+ * While a running job uses all cores, the probe is skipped — but only for this long: every measurement job on evo2 is
+ * exclusive (16 of 16 cores), so skipping until the queue changes would freeze the snapshot and the job's end would
+ * never be seen (measured 2027-01-01: a snapshot ten hours old). The queue read is the one short connection the work
+ * rules allow on the host; this only keeps it to one per tick.
+ */
+export const FULL_CORE_RECHECK_MS = 10 * 60_000;
+
+/** #279: skip the probe while a running job uses all cores, unless the last good reading is already old. */
+export function shouldSkipBenchProbe(prev: BenchSnapshot | undefined, now: Date): boolean {
+  if (!prev?.ok || !prev.cores) return false;
+  if (!(now.getTime() - Date.parse(prev.at) < FULL_CORE_RECHECK_MS)) return false;
+  return Object.values(prev.jobs ?? {}).some((j) => j.state === "running" && (j.cpus ?? 0) >= prev.cores!);
+}
+
 export interface BenchJob {
   state: "pending" | "running";
   /** squeue's reason (a pending job's `%r`), e.g. `DependencyNeverSatisfied` or `Priority` */

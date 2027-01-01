@@ -23,9 +23,9 @@ export function parseBenchProbe(out: string, now: Date): BenchProbe {
     const n = String(name ?? "").trim();
     jobs[id.trim()] = {
       state: running ? "running" : "pending",
-      ...(r && r !== "(null)" ? { reason: r } : {}),
+      ...(r && !/^(none|\(null\))$/i.test(r) ? { reason: r } : {}),
       ...(c && Number.isFinite(Number(c)) ? { cpus: Number(c) } : {}),
-      ...(n && n !== "(null)" ? { name: n } : {}),
+      ...(n && !/^(none|\(null\))$/i.test(n) ? { name: n } : {}),
       seenAt: now.toISOString(),
     };
   }

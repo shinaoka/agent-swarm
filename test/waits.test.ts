@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Ledger } from "../src/ledger/ledger.js";
-import { benchIdleWaits, jobEndedWaits, mergeBenchProbe, packageOf, publishedWaits, readBenchSnapshot, writeBenchSnapshot, BenchSnapshot } from "../src/ledger/waits.js";
+import { benchIdleWaits, FULL_CORE_RECHECK_MS, jobEndedWaits, mergeBenchProbe, packageOf, publishedWaits, readBenchSnapshot, shouldSkipBenchProbe, writeBenchSnapshot, BenchSnapshot } from "../src/ledger/waits.js";
 import { BENCH_PROBE_COMMAND, parseBenchProbe, probeBenchHost } from "../src/bench.js";
 import { tmp } from "./helpers.js";
 
@@ -77,6 +77,18 @@ describe("the program checks what a waiting step waits for (#279)", () => {
     expect(benchIdleWaits("lead:hpc", views, empty, { lead: "bench" }, now)).toEqual([]);
   });
 
+  it("skips the probe while a full-core job runs, but not for ever (every job on evo2 is exclusive)", () => {
+    const now = new Date("2027-01-01T01:00:00Z");
+    const full = mergeBenchProbe(undefined, { ok: true, jobs: { 1: { state: "running", cpus: 16, seenAt: now.toISOString() } }, cores: 16 }, "evo2", now);
+    expect(shouldSkipBenchProbe(full, new Date(now.getTime() + 60_000))).toBe(true);
+    expect(shouldSkipBenchProbe(full, new Date(now.getTime() + FULL_CORE_RECHECK_MS + 1))).toBe(false); // stale: probe again
+    const small = mergeBenchProbe(undefined, { ok: true, jobs: { 1: { state: "running", cpus: 1, seenAt: now.toISOString() } }, cores: 16 }, "evo2", now);
+    expect(shouldSkipBenchProbe(small, new Date(now.getTime() + 60_000))).toBe(false);
+    expect(shouldSkipBenchProbe(undefined, now)).toBe(false);
+    const unknown = mergeBenchProbe(full, { ok: false, error: "x" }, "evo2", now);
+    expect(shouldSkipBenchProbe(unknown, new Date(now.getTime() + 60_000))).toBe(false);
+  });
+
   it("folds probes into one shared snapshot: ended jobs, the empty timer, and a failed reading as unknown", () => {
     const t0 = new Date("2027-01-01T00:00:00Z");
     const s1 = mergeBenchProbe(undefined, { ok: true, jobs: { 1: { state: "running", cpus: 8, seenAt: t0.toISOString() } }, cores: 16 }, "evo2", t0);
@@ -109,6 +121,10 @@ describe("the program checks what a waiting step waits for (#279)", () => {
     expect(p.jobs!["101"]).toMatchObject({ state: "pending", reason: "DependencyNeverSatisfied", cpus: 1, name: "bench-p226" });
     expect(p.jobs!["102"]).toMatchObject({ state: "running", cpus: 16 });
     expect(p.jobs!["102"].reason).toBeUndefined();
+    // squeue prints "None" for a running job's reason and name: not a reason
+    const none = parseBenchProbe("103|RUNNING|None|16|None\n---\n16\n", now);
+    expect(none.jobs!["103"].reason).toBeUndefined();
+    expect(none.jobs!["103"].name).toBeUndefined();
     const down = await probeBenchHost("evo2_vpn", now, async () => { throw new Error("ssh: connect to host: No route to host"); });
     expect(down.ok).toBe(false);
     expect(down.error).toMatch(/No route to host/);
